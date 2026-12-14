@@ -1,0 +1,710 @@
+from __future__ import annotations
+
+import asyncio
+import csv
+import json
+import secrets
+from contextlib import asynccontextmanager
+from dataclasses import asdict, replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import websockets
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from src.backtest.report import generate_report
+from src.backtest.simulator import BacktestSimulator
+from src.config import load_config
+from src.data.deriv_account import DerivDemoClient
+from src.data.storage import (
+    DEFAULT_CACHE_DIR,
+    cache_path,
+    dataframe_to_candles,
+    load_candles,
+    resample_m5_to_htf,
+)
+from src.learning.analyzer import analyze_trades, collect_trade_history
+from src.learning.autolearn import AutonomousLearner
+from src.live.executor import DerivDemoExecutor
+from src.live.notifier import AlertNotifier
+from src.live.scanner import LiveLSFScanner
+from src.models import TradeSignal
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+REPORTS_DIR = PROJECT_ROOT / "reports"
+WEB_DIR = PROJECT_ROOT / "web"
+
+SCANNERS: dict[str, LiveLSFScanner] = {}
+EXECUTOR = DerivDemoExecutor()
+NOTIFIER = AlertNotifier()
+LEARNER = AutonomousLearner()
+_LEARN_TASK: asyncio.Task[None] | None = None
+
+# Per-symbol walk-forward validated live overrides (from 6-month 65/35 OOS sweeps)
+LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
+    "R_25": {"entry_mode": "LIMIT_RETRACE", "min_confluence_score": 80, "tp1_r": 1.0, "tp2_r": 2.0},
+    "R_100": {"entry_mode": "LIMIT_RETRACE", "min_confluence_score": 75, "tp1_r": 1.5, "tp2_r": 3.0},
+    "R_10": {"entry_mode": "MARKET", "min_confluence_score": 80, "tp1_r": 1.0, "tp2_r": 2.0},
+}
+
+
+def _on_live_signal(sig: TradeSignal) -> None:
+    """Handle a newly detected live Grade A+ L.S.F. setup."""
+    grade = str(sig.metadata.get("grade", "A+"))
+    STATE.pending_signal = {
+        "id": f"LIVE-{sig.symbol}-{sig.timestamp}",
+        "symbol": sig.symbol,
+        "direction": sig.direction.value,
+        "grade": grade,
+        "score": sig.confluence_score,
+        "entry": round(sig.entry_price, 5),
+        "stop_loss": round(sig.stop_loss, 5),
+        "tp1": round(sig.tp1, 5),
+        "tp2": round(sig.tp2, 5),
+        "lot_size": 1.0,
+        "risk_pct": 1.0,
+        "liquidity": f"M15 {sig.metadata.get('pool_kind', 'Pool')} Swept",
+        "structure": f"H1 {sig.metadata.get('h1_bias', '')} BOS + M5 CHoCH",
+        "flow": sig.reason,
+        "supervisor_verdict": f"LIVE {sig.symbol} SETUP DETECTED ({STATE.execution_mode})",
+        "status": "PENDING",
+    }
+    NOTIFIER.send(
+        f"<b>TradeAnalyzerAI L.S.F. Alert</b>\n"
+        f"{sig.symbol} <b>{sig.direction.value}</b> (Grade {grade} · {sig.confluence_score}/100)\n"
+        f"Entry: {sig.entry_price:.4f} | SL: {sig.stop_loss:.4f} | TP2: {sig.tp2:.4f}"
+    )
+    if STATE.execution_mode == "Demo Autonomous" and not STATE.emergency_stop:
+        asyncio.create_task(_auto_execute_demo(sig))
+
+
+async def _auto_execute_demo(sig: TradeSignal) -> None:
+    try:
+        # Layer 3 Duplicate-Order Guard: max 1 open trade per symbol, max 3 total
+        live_book = await EXECUTOR.get_demo_trades(limit=5)
+        open_trades = live_book.get("open_trades", [])
+        if any(t.get("symbol") == sig.symbol for t in open_trades):
+            if STATE.pending_signal:
+                STATE.pending_signal["status"] = f"SKIPPED (MAX_1_OPEN_{sig.symbol})"
+            return
+        if len(open_trades) >= 3:
+            if STATE.pending_signal:
+                STATE.pending_signal["status"] = "SKIPPED (MAX_3_TOTAL_OPEN)"
+            return
+
+        demo = DerivDemoClient().get_demo_account()
+        risk_usd = round(max(1.0, demo["balance"] * 0.01), 2)
+        profile = LIVE_SYMBOL_PROFILES.get(sig.symbol, {"tp2_r": 2.0})
+        tp_usd = round(risk_usd * float(profile.get("tp2_r", 2.0)), 2)
+        rec = await EXECUTOR.execute_demo_trade(
+            symbol=sig.symbol,
+            direction=sig.direction.value,
+            stake_usd=risk_usd,
+            stop_loss_usd=risk_usd,
+            take_profit_usd=tp_usd,
+        )
+        _DERIV_TRADES_CACHE["ts"] = 0.0
+        _DERIV_ACC_CACHE["ts"] = 0.0
+        if STATE.pending_signal:
+            STATE.pending_signal["status"] = f"AUTO-EXECUTED (#{rec.get('contract_id')})"
+    except Exception as exc:
+        if STATE.pending_signal:
+            STATE.pending_signal["status"] = f"EXEC_ERROR: {exc}"
+
+
+def _hot_apply_learned_profiles(base_cfg) -> None:
+    """Apply verified learned profiles to running scanners in real time (Layer 3 Risk untouched)."""
+    for sym, sc in SCANNERS.items():
+        if sym in LEARNER.profiles:
+            patched = LEARNER.apply_profile_to_config(base_cfg, sym)
+            sc.config = patched
+            sc.engine.lsf = patched.lsf
+            sc.engine.tm = patched.trade_management
+
+
+async def _periodic_autonomous_learning() -> None:
+    """Autonomous background self-learning loop: runs every 6 hours."""
+    while True:
+        try:
+            await asyncio.sleep(6 * 3600)
+            if LEARNER.enabled:
+                cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
+                await asyncio.to_thread(
+                    LEARNER.run_learning_cycle,
+                    cfg,
+                    list(LIVE_SYMBOL_PROFILES.keys()),
+                )
+                _hot_apply_learned_profiles(cfg)
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            await asyncio.sleep(300)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global _LEARN_TASK
+    cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
+    SCANNERS.clear()
+    for sym, overrides in LIVE_SYMBOL_PROFILES.items():
+        if sym not in cfg.symbols:
+            continue
+        sym_lsf = replace(
+            cfg.lsf,
+            entry_mode=overrides["entry_mode"],
+            min_confluence_score=overrides["min_confluence_score"],
+        )
+        sym_tm = replace(
+            cfg.trade_management,
+            tp1_r=overrides["tp1_r"],
+            tp2_r=overrides["tp2_r"],
+        )
+        sym_cfg = replace(cfg, lsf=sym_lsf, trade_management=sym_tm)
+        if sym in LEARNER.profiles:
+            sym_cfg = LEARNER.apply_profile_to_config(sym_cfg, sym)
+        sc = LiveLSFScanner(config=sym_cfg, symbol=sym, on_signal=_on_live_signal)
+        sc.start()
+        SCANNERS[sym] = sc
+    asyncio.create_task(EXECUTOR.warmup())
+    _LEARN_TASK = asyncio.create_task(_periodic_autonomous_learning(), name="autonomous-learner")
+    try:
+        yield
+    finally:
+        if _LEARN_TASK is not None:
+            _LEARN_TASK.cancel()
+        for sc in SCANNERS.values():
+            await sc.stop()
+        SCANNERS.clear()
+        await EXECUTOR.close()
+
+
+app = FastAPI(
+    title="TradeAnalyzerAI — L.S.F. Command Center API",
+    version="0.3.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+VAULT_PATH = PROJECT_ROOT / "data" / "vault.json"
+
+
+class _RuntimeState:
+    def __init__(self) -> None:
+        self.emergency_stop: bool = False
+        self.execution_mode: str = "Demo Autonomous"  # "Demo Autonomous" | "1-Tap Approval"
+        self.pending_signal: dict[str, Any] | None = None
+        self.members: list[dict[str, Any]] = []
+        self.invite_codes: list[dict[str, Any]] = []
+        self._load_vault()
+
+    def _load_vault(self) -> None:
+        if VAULT_PATH.exists():
+            try:
+                raw = json.loads(VAULT_PATH.read_text(encoding="utf-8"))
+                self.members = list(raw.get("members", []))
+                self.invite_codes = list(raw.get("invite_codes", []))
+                return
+            except Exception:
+                pass
+        self.members = []
+        self.invite_codes = []
+
+    def save_vault(self) -> None:
+        VAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        VAULT_PATH.write_text(
+            json.dumps({"members": self.members, "invite_codes": self.invite_codes}, indent=2),
+            encoding="utf-8",
+        )
+
+
+STATE = _RuntimeState()
+
+
+class BacktestRunRequest(BaseModel):
+    symbol: str = Field(default="R_10")
+    months: int = Field(default=6, ge=1, le=12)
+    balance: float = Field(default=1000.0, gt=0)
+    entry_mode: str = Field(default="LIMIT_RETRACE")
+    use_h1_ema_filter: bool = Field(default=True)
+    use_session_filter: bool = Field(default=True)
+    min_confluence_score: int = Field(default=75, ge=50, le=100)
+    tp2_r: float = Field(default=3.0, ge=1.5, le=6.0)
+
+
+class SignalActionRequest(BaseModel):
+    action: str = Field(..., pattern="^(APPROVE|VETO|RESET)$")
+
+
+class EmergencyToggleRequest(BaseModel):
+    active: bool
+
+
+class ModeSwitchRequest(BaseModel):
+    mode: str = Field(..., pattern="^(Demo Autonomous|1-Tap Approval)$")
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
+    cached = [
+        sym
+        for sym in cfg.symbols
+        if cache_path(sym, "M5", PROJECT_ROOT / DEFAULT_CACHE_DIR).exists()
+    ]
+    return {
+        "status": "ok",
+        "deriv_ws_url": cfg.deriv.ws_url,
+        "cached_symbols": cached,
+        "emergency_stop": STATE.emergency_stop,
+        "execution_mode": STATE.execution_mode,
+        "utc": datetime.now(tz=timezone.utc).isoformat(),
+    }
+
+
+_DERIV_ACC_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+@app.get("/api/deriv/account")
+def get_deriv_demo_account(refresh: bool = False) -> dict[str, Any]:
+    import time
+
+    now = time.time()
+    if not refresh and _DERIV_ACC_CACHE["data"] is not None and (now - _DERIV_ACC_CACHE["ts"]) < 30.0:
+        return _DERIV_ACC_CACHE["data"]
+
+    client = DerivDemoClient()
+    if not client.is_configured:
+        return {"connected": False, "reason": "DERIV_PAT / DERIV_APP_ID not configured in .env"}
+    try:
+        data = client.get_demo_account()
+        _DERIV_ACC_CACHE["ts"] = now
+        _DERIV_ACC_CACHE["data"] = data
+        return data
+    except Exception as exc:
+        return {"connected": False, "reason": str(exc)}
+
+
+_DERIV_TRADES_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+@app.get("/api/deriv/trades")
+async def get_deriv_demo_trades(refresh: bool = False) -> dict[str, Any]:
+    import time
+
+    now = time.time()
+    if not refresh and _DERIV_TRADES_CACHE["data"] is not None and (now - _DERIV_TRADES_CACHE["ts"]) < 10.0:
+        return _DERIV_TRADES_CACHE["data"]
+
+    try:
+        data = await EXECUTOR.get_demo_trades(limit=25)
+        _DERIV_TRADES_CACHE["ts"] = now
+        _DERIV_TRADES_CACHE["data"] = data
+        return data
+    except Exception as exc:
+        return {"account_id": None, "open_trades": [], "closed_trades": [], "error": str(exc)}
+
+
+@app.post("/api/deriv/trades/close-all")
+async def close_all_deriv_demo_trades() -> dict[str, Any]:
+    try:
+        res = await EXECUTOR.close_all_demo_contracts()
+        _DERIV_TRADES_CACHE["ts"] = 0.0
+        _DERIV_ACC_CACHE["ts"] = 0.0
+        return res
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/deriv/trades/{contract_id}/close")
+async def close_deriv_demo_trade(contract_id: int) -> dict[str, Any]:
+    try:
+        res = await EXECUTOR.close_demo_contract(contract_id)
+        _DERIV_TRADES_CACHE["ts"] = 0.0
+        _DERIV_ACC_CACHE["ts"] = 0.0
+        return {"closed": True, "sell": res}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/state")
+def get_state() -> dict[str, Any]:
+    cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
+    return {
+        "emergency_stop": STATE.emergency_stop,
+        "execution_mode": STATE.execution_mode,
+        "risk_config": asdict(cfg.risk),
+        "pending_signal": STATE.pending_signal,
+        "members": STATE.members,
+        "invite_codes": STATE.invite_codes,
+    }
+
+
+@app.post("/api/risk/emergency-stop")
+def toggle_emergency_stop(req: EmergencyToggleRequest) -> dict[str, Any]:
+    STATE.emergency_stop = req.active
+    return {"emergency_stop": STATE.emergency_stop}
+
+
+@app.post("/api/mode")
+def set_mode(req: ModeSwitchRequest) -> dict[str, Any]:
+    STATE.execution_mode = req.mode
+    return {"execution_mode": STATE.execution_mode}
+
+
+@app.get("/api/live/status")
+def get_live_scanner_status(symbol: str = "R_25") -> dict[str, Any]:
+    sc = SCANNERS.get(symbol) or next(iter(SCANNERS.values()), None)
+    all_status = {sym: asdict(s.status) for sym, s in SCANNERS.items()}
+    if sc is None:
+        return {"running": False, "warmed_up": False, "scanners": all_status, "live_trades": []}
+    return {
+        **asdict(sc.status),
+        "active_symbols": list(SCANNERS.keys()),
+        "scanners": all_status,
+        "telegram_enabled": NOTIFIER.enabled,
+        "live_trades": EXECUTOR.read_recent_logs(limit=15),
+    }
+
+
+@app.get("/api/live/analysis")
+def get_live_analysis(symbol: str = "R_25") -> dict[str, Any]:
+    sc = SCANNERS.get(symbol) or next(iter(SCANNERS.values()), None)
+    if sc is None:
+        return {"warmed_up": False, "liquidity_pools": [], "analysis_log": []}
+    snap = sc.get_analysis_snapshot()
+    # Merge recent trace events across all active scanners sorted by time desc
+    merged_logs: list[dict[str, Any]] = []
+    for sym, s in SCANNERS.items():
+        for ev in s.analysis_log[:10]:
+            merged_logs.append({**ev, "symbol": sym})
+    merged_logs.sort(key=lambda x: x.get("time", ""), reverse=True)
+    snap["analysis_log"] = merged_logs[:25]
+    return snap
+
+
+@app.post("/api/signal/action")
+async def act_on_signal(req: SignalActionRequest) -> dict[str, Any]:
+    if STATE.pending_signal is None:
+        raise HTTPException(status_code=404, detail="NO_ACTIVE_SIGNAL")
+    if req.action == "APPROVE":
+        if STATE.emergency_stop:
+            raise HTTPException(status_code=409, detail="EMERGENCY_STOP_ACTIVE")
+        sig = STATE.pending_signal
+        try:
+            demo = DerivDemoClient().get_demo_account()
+            risk_usd = round(max(1.0, demo["balance"] * (float(sig.get("risk_pct", 1.0)) / 100.0)), 2)
+            tp_usd = round(risk_usd * 2.0, 2)
+            rec = await EXECUTOR.execute_demo_trade(
+                symbol=sig["symbol"],
+                direction=sig["direction"],
+                stake_usd=risk_usd,
+                stop_loss_usd=risk_usd,
+                take_profit_usd=tp_usd,
+            )
+            STATE.pending_signal["status"] = f"DEMO EXECUTED (#{rec.get('contract_id')})"
+            _DERIV_ACC_CACHE["ts"] = 0.0
+            return {"pending_signal": STATE.pending_signal, "execution": rec}
+        except Exception as exc:
+            STATE.pending_signal["status"] = f"DEMO_ERROR: {exc}"
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+    elif req.action == "VETO":
+        STATE.pending_signal["status"] = "VETOED"
+    else:
+        STATE.pending_signal = None
+    return {"pending_signal": STATE.pending_signal}
+
+
+@app.post("/api/invites/generate")
+def generate_invite() -> dict[str, Any]:
+    token = f"LSF-INV-{secrets.token_hex(2).upper()}-{secrets.token_hex(2).upper()}"
+    entry = {
+        "code": token,
+        "created_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "used": False,
+    }
+    STATE.invite_codes.insert(0, entry)
+    STATE.invite_codes = STATE.invite_codes[:20]
+    STATE.save_vault()
+    return {"invite": entry, "invite_codes": STATE.invite_codes[:8]}
+
+
+def _build_plain_english_playbook(attribution: dict[str, Any], profiles: dict[str, Any], cfg) -> dict[str, Any]:
+    """Generate a jargon-free, full-sentence summary of the bot's active rules & lessons learned."""
+    core_rules = [
+        "Step 1 — Check the Big Picture (1-Hour Trend): The bot first checks whether the market has been moving Up or Down over the last several hours. It only trades in the same direction as the main trend.",
+        "Step 2 — Watch Key Floor & Ceiling Zones (15-Minute Chart): The bot marks recent price floors and ceilings where buyers or sellers previously reacted. It waits for price to briefly poke past one of those zones and snap back inside (a fake breakout).",
+        "Step 3 — Confirm Strong Momentum (5-Minute Chart): After the snap-back, the bot waits for a strong, decisive 5-minute candle moving in the trend direction to prove real buyers or sellers stepped in.",
+        "Step 4 — Confidence Score Check: Every opportunity is scored from 0% to 100% based on trend alignment, zone strength, and candle momentum. Weak setups are automatically skipped.",
+        f"Step 5 — Automatic Safety Protection (Always Locked): Every trade risks at most {cfg.risk.risk_per_trade_pct}% of your balance, always includes an automatic Safety Stop and Profit Target on Deriv, allows at most 1 open trade per market, pauses for the day at -{cfg.risk.daily_loss_lock_pct}% loss, and shuts down completely at -{cfg.risk.max_drawdown_kill_pct}% total drop.",
+    ]
+
+    market_rules: list[dict[str, str]] = []
+    for sym, p in profiles.items():
+        entry_sentence = (
+            "waits for a brief 50% price pullback before entering (to get a better price and tighter safety stop)"
+            if p.get("entry_mode") == "LIMIT_RETRACE"
+            else "enters immediately when the 5-minute confirmation candle closes (because fast moves on this market rarely pull back deeply)"
+        )
+        status_sentence = (
+            "ACTIVE — approved for live Demo auto-trading"
+            if p.get("active")
+            else "PAUSED — held back automatically until unseen test results improve"
+        )
+        tp_mult = p.get("tp2_r", 2.0)
+        market_rules.append(
+            {
+                "symbol": sym,
+                "status": "ACTIVE" if p.get("active") else "PAUSED",
+                "headline": f"{sym}: {status_sentence}",
+                "plain_rule": (
+                    f"Only takes trades with at least {p.get('min_confluence_score', 80)}% confidence, "
+                    f"{entry_sentence}, and aims to make {tp_mult}x the amount risked. "
+                    f"In unseen test data, this rule won {p.get('oos_wr', 0)}% of trades "
+                    f"(making ${p.get('oos_pf', 0)} for every $1 lost)."
+                ),
+            }
+        )
+
+    lessons: list[str] = []
+    for w in attribution.get("whats_working", [])[:3]:
+        lessons.append(
+            f"Keep doing: {w['pattern']} won {w['win_rate']}% across {w['trades']} trades "
+            f"(net ${w['net_pnl']:+.2f})."
+        )
+    for f in attribution.get("whats_failing", [])[:3]:
+        lessons.append(
+            f"Avoid / tighten: {f['pattern']} only won {f['win_rate']}% across {f['trades']} trades "
+            f"(net ${f['net_pnl']:+.2f}) — the bot raises its confidence filter or pauses weak setups here."
+        )
+    if not lessons:
+        lessons.append(
+            "The bot has verified its starting rules across 6 months of Deriv history and will keep refining them every 6 hours as new live Demo trades close."
+        )
+
+    return {
+        "core_rules": core_rules,
+        "market_rules": market_rules,
+        "lessons_learned": lessons,
+    }
+
+
+@app.get("/api/learning/report")
+def get_learning_report() -> dict[str, Any]:
+    cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
+    trades = collect_trade_history()
+    attribution = analyze_trades(trades)
+    return {
+        "enabled": LEARNER.enabled,
+        "last_run_utc": LEARNER.last_run_utc,
+        "attribution": attribution,
+        "profiles": LEARNER.profiles,
+        "playbook": _build_plain_english_playbook(attribution, LEARNER.profiles, cfg),
+        "history": LEARNER.history[:20],
+    }
+
+
+@app.post("/api/learning/run")
+async def run_learning_now() -> dict[str, Any]:
+    cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
+    res = await asyncio.to_thread(
+        LEARNER.run_learning_cycle,
+        cfg,
+        list(LIVE_SYMBOL_PROFILES.keys()),
+    )
+    _hot_apply_learned_profiles(cfg)
+    return res
+
+
+@app.get("/api/reports")
+def list_reports() -> dict[str, Any]:
+    if not REPORTS_DIR.exists():
+        return {"reports": []}
+    items: list[dict[str, Any]] = []
+    for d in sorted(REPORTS_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        m_file = d / "metrics.json"
+        if not d.is_dir() or not m_file.exists():
+            continue
+        try:
+            metrics = json.loads(m_file.read_text(encoding="utf-8"))
+            items.append({"run_id": d.name, "metrics": metrics})
+        except Exception:
+            continue
+    return {"reports": items}
+
+
+@app.get("/api/reports/{run_id}/trades")
+def get_report_trades(run_id: str) -> dict[str, Any]:
+    trades_file = REPORTS_DIR / run_id / "trades.csv"
+    if not trades_file.exists():
+        raise HTTPException(status_code=404, detail=f"Report '{run_id}' not found")
+    rows: list[dict[str, str]] = []
+    with trades_file.open("r", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            rows.append(row)
+    return {"run_id": run_id, "trades": rows}
+
+
+@app.get("/api/candles/{symbol}")
+def get_recent_candles(symbol: str, limit: int = 120) -> dict[str, Any]:
+    c_dir = PROJECT_ROOT / DEFAULT_CACHE_DIR
+    try:
+        df = load_candles(symbol, "M5", c_dir)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    tail = df.tail(max(20, min(limit, 300)))
+    return {
+        "symbol": symbol,
+        "timeframe": "M5",
+        "candles": tail[["epoch", "open", "high", "low", "close"]].to_dict(orient="records"),
+    }
+
+
+@app.post("/api/backtest/run")
+def run_backtest_api(req: BacktestRunRequest) -> dict[str, Any]:
+    cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
+    c_dir = PROJECT_ROOT / DEFAULT_CACHE_DIR
+    try:
+        m5_df = load_candles(req.symbol, "M5", c_dir)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    max_ep = int(m5_df["epoch"].max())
+    min_ep = max_ep - int(req.months * 30 * 86400)
+    m5_df = m5_df[m5_df["epoch"] >= min_ep].reset_index(drop=True)
+    m15_df = resample_m5_to_htf(m5_df, "M15")
+    h1_df = resample_m5_to_htf(m5_df, "H1")
+
+    new_lsf = replace(
+        cfg.lsf,
+        entry_mode=req.entry_mode,
+        use_h1_ema_filter=req.use_h1_ema_filter,
+        use_session_filter=req.use_session_filter,
+        min_confluence_score=req.min_confluence_score,
+    )
+    new_tm = replace(cfg.trade_management, tp2_r=req.tp2_r, tp1_r=min(1.5, req.tp2_r * 0.5))
+    run_cfg = replace(cfg, lsf=new_lsf, trade_management=new_tm)
+
+    sim = BacktestSimulator(run_cfg, symbol=req.symbol, initial_balance=req.balance)
+    result = sim.run(
+        m5_candles=dataframe_to_candles(m5_df, "M5"),
+        m15_candles=dataframe_to_candles(m15_df, "M15"),
+        h1_candles=dataframe_to_candles(h1_df, "H1"),
+    )
+    label = f"{req.symbol}_{req.entry_mode.lower()}_{datetime.now(tz=timezone.utc).strftime('%H%M%S')}"
+    run_dir, _ = generate_report(result, output_dir=REPORTS_DIR, run_label=label)
+    metrics = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
+    return {"run_id": run_dir.name, "metrics": metrics}
+
+
+GRANULARITY_MAP: dict[str, int] = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600}
+
+
+@app.websocket("/ws/live/{symbol}")
+async def live_candle_stream(websocket: WebSocket, symbol: str, timeframe: str = "M5") -> None:
+    """Relay real-time Deriv WebSocket historical + live ticking OHLC candles to the browser."""
+    await websocket.accept()
+    granularity = GRANULARITY_MAP.get(timeframe.upper(), 300)
+    cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
+    deriv_url = cfg.deriv.ws_url
+
+    try:
+        async with websockets.connect(deriv_url, ping_interval=20, ping_timeout=20) as upstream:
+            sub_req = {
+                "ticks_history": symbol,
+                "style": "candles",
+                "granularity": granularity,
+                "count": 2000,
+                "end": "latest",
+                "subscribe": 1,
+            }
+            await upstream.send(json.dumps(sub_req))
+
+            async def _pump_upstream() -> None:
+                async for raw in upstream:
+                    data = json.loads(raw)
+                    if "error" in data:
+                        await websocket.send_json(
+                            {"type": "error", "message": data["error"].get("message", "Deriv error")}
+                        )
+                        return
+
+                    if "candles" in data:
+                        candles = [
+                            {
+                                "time": int(c["epoch"]),
+                                "open": float(c["open"]),
+                                "high": float(c["high"]),
+                                "low": float(c["low"]),
+                                "close": float(c["close"]),
+                            }
+                            for c in data["candles"]
+                        ]
+                        await websocket.send_json(
+                            {
+                                "type": "history",
+                                "symbol": symbol,
+                                "timeframe": timeframe.upper(),
+                                "candles": candles,
+                            }
+                        )
+                    elif "ohlc" in data:
+                        o = data["ohlc"]
+                        await websocket.send_json(
+                            {
+                                "type": "ohlc",
+                                "symbol": symbol,
+                                "timeframe": timeframe.upper(),
+                                "candle": {
+                                    "time": int(o["open_time"]),
+                                    "open": float(o["open"]),
+                                    "high": float(o["high"]),
+                                    "low": float(o["low"]),
+                                    "close": float(o["close"]),
+                                },
+                                "tick_epoch": int(o.get("epoch", o["open_time"])),
+                            }
+                        )
+
+            async def _watch_client() -> None:
+                while True:
+                    await websocket.receive_text()
+
+            pump_task = asyncio.create_task(_pump_upstream())
+            watch_task = asyncio.create_task(_watch_client())
+            _, pending = await asyncio.wait(
+                {pump_task, watch_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for t in pending:
+                t.cancel()
+    except WebSocketDisconnect:
+        return
+    except Exception as exc:
+        try:
+            await websocket.send_json({"type": "error", "message": str(exc)})
+        except Exception:
+            pass
+
+
+if WEB_DIR.exists():
+    app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+
+
+@app.get("/")
+def serve_index() -> FileResponse:
+    index = WEB_DIR / "index.html"
+    if not index.exists():
+        raise HTTPException(status_code=404, detail="Web UI not built yet")
+    return FileResponse(index)

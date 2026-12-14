@@ -1,0 +1,268 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import websockets
+
+from src.data.deriv_account import DerivDemoClient
+from src.models import Direction
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+LIVE_LOG_PATH = PROJECT_ROOT / "data" / "live_trades.jsonl"
+
+DEFAULT_MULTIPLIERS: dict[str, int] = {
+    "R_10": 400,
+    "R_25": 160,
+    "R_50": 80,
+    "R_75": 50,
+    "R_100": 40,
+    "frxEURUSD": 50,
+}
+
+
+class DerivDemoExecutor:
+    """Stage 2 Demo-Only Order Executor with a persistent, pre-authenticated Demo WebSocket.
+
+    Keeping a warm Demo WebSocket avoids the ~2s REST+OTP+TLS handshake on every Close/Buy,
+    dropping order & close latency to ~150ms. Hard-locked to `account_type == "demo"`.
+    """
+
+    def __init__(self, demo_client: DerivDemoClient | None = None) -> None:
+        self.client = demo_client or DerivDemoClient()
+        self._ws: websockets.ClientConnection | None = None
+        self._lock = asyncio.Lock()
+        self._demo_account: dict[str, Any] | None = None
+
+    def _extract_ws_url(self, otp_payload: dict[str, Any]) -> str:
+        data = otp_payload.get("data", otp_payload)
+        if isinstance(data, dict):
+            for key in ("ws_url", "url", "websocket_url"):
+                if data.get(key):
+                    return str(data[key])
+            if data.get("otp"):
+                return f"wss://api.derivws.com/trading/v1/options/ws/demo?otp={data['otp']}"
+        raise RuntimeError(f"Unexpected Deriv OTP response format: {otp_payload}")
+
+    def _get_cached_demo(self, force_refresh: bool = False) -> dict[str, Any]:
+        if force_refresh or self._demo_account is None:
+            demo = self.client.get_demo_account()
+            if demo.get("account_type") != "demo":
+                raise PermissionError("STAGE_2_DEMO_LOCK: Refusing non-demo execution.")
+            self._demo_account = demo
+        return self._demo_account
+
+    async def _ensure_ws(self) -> websockets.ClientConnection:
+        if self._ws is not None and self._ws.state.name == "OPEN":
+            return self._ws
+        demo = self._get_cached_demo()
+        otp_resp = await asyncio.to_thread(self.client.create_demo_ws_otp, demo["account_id"])
+        ws_url = self._extract_ws_url(otp_resp)
+        self._ws = await websockets.connect(ws_url, ping_interval=20, ping_timeout=20)
+        return self._ws
+
+    async def _rpc(self, payload: dict[str, Any], timeout: float = 12.0) -> dict[str, Any]:
+        """Send one JSON-RPC request over the warm persistent Demo WebSocket (auto-reconnects once)."""
+        async with self._lock:
+            for attempt in range(2):
+                try:
+                    ws = await self._ensure_ws()
+                    await ws.send(json.dumps(payload))
+                    raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
+                    return json.loads(raw)
+                except Exception:
+                    if self._ws is not None:
+                        try:
+                            await self._ws.close()
+                        except Exception:
+                            pass
+                        self._ws = None
+                    if attempt == 1:
+                        raise
+            raise RuntimeError("Demo WebSocket RPC failed")
+
+    async def warmup(self) -> None:
+        """Pre-open the authenticated Demo WebSocket on server startup so closes are instant."""
+        try:
+            async with self._lock:
+                await self._ensure_ws()
+        except Exception:
+            pass
+
+    async def close(self) -> None:
+        if self._ws is not None:
+            try:
+                await self._ws.close()
+            except Exception:
+                pass
+            self._ws = None
+
+    async def verify_demo_session(self) -> dict[str, Any]:
+        demo = self._get_cached_demo(force_refresh=True)
+        pong = await self._rpc({"ping": 1})
+        return {
+            "verified": True,
+            "account_id": demo["account_id"],
+            "balance": demo["balance"],
+            "ping_response": pong.get("ping", "ok"),
+        }
+
+    async def execute_demo_trade(
+        self,
+        symbol: str,
+        direction: str,
+        stake_usd: float,
+        stop_loss_usd: float,
+        take_profit_usd: float,
+        multiplier: int | None = None,
+    ) -> dict[str, Any]:
+        demo = self._get_cached_demo()
+        stake = round(max(1.0, float(stake_usd)), 2)
+        sl_usd = round(max(1.0, min(float(stop_loss_usd), stake)), 2)
+        tp_usd = round(max(1.0, float(take_profit_usd)), 2)
+        mult = multiplier if multiplier is not None else DEFAULT_MULTIPLIERS.get(symbol, 400)
+        contract_type = "MULTUP" if direction.upper() == Direction.LONG.value else "MULTDOWN"
+
+        prop_resp = await self._rpc(
+            {
+                "proposal": 1,
+                "amount": stake,
+                "basis": "stake",
+                "contract_type": contract_type,
+                "currency": demo["currency"],
+                "multiplier": mult,
+                "underlying_symbol": symbol,
+                "limit_order": {"stop_loss": sl_usd, "take_profit": tp_usd},
+            }
+        )
+        if "error" in prop_resp:
+            raise RuntimeError(f"Deriv Proposal Error: {prop_resp['error'].get('message')}")
+
+        proposal_id = prop_resp["proposal"]["id"]
+        ask_price = prop_resp["proposal"]["ask_price"]
+
+        buy_resp = await self._rpc({"buy": proposal_id, "price": ask_price})
+        if "error" in buy_resp:
+            raise RuntimeError(f"Deriv Buy Error: {buy_resp['error'].get('message')}")
+
+        buy = buy_resp["buy"]
+        record = {
+            "utc": datetime.now(tz=timezone.utc).isoformat(),
+            "account_id": demo["account_id"],
+            "account_type": "demo",
+            "symbol": symbol,
+            "direction": direction.upper(),
+            "contract_type": contract_type,
+            "contract_id": buy.get("contract_id"),
+            "buy_price": buy.get("buy_price"),
+            "stop_loss_usd": sl_usd,
+            "take_profit_usd": tp_usd,
+            "multiplier": mult,
+            "balance_after": buy.get("balance_after"),
+            "longcode": buy.get("longcode", ""),
+        }
+        self._append_log(record)
+        return record
+
+    async def get_demo_trades(self, limit: int = 25) -> dict[str, Any]:
+        demo = self._get_cached_demo()
+        port_resp = await self._rpc({"portfolio": 1})
+        contracts = port_resp.get("portfolio", {}).get("contracts", [])
+
+        open_trades: list[dict[str, Any]] = []
+        for c in contracts:
+            cid = c.get("contract_id")
+            detail: dict[str, Any] = {}
+            if cid is not None:
+                poc = await self._rpc({"proposal_open_contract": 1, "contract_id": cid})
+                detail = poc.get("proposal_open_contract", {}) or {}
+
+            limit_ord = detail.get("limit_order") or {}
+            sl_info = limit_ord.get("stop_loss") or {}
+            tp_info = limit_ord.get("take_profit") or {}
+            open_trades.append(
+                {
+                    "contract_id": cid,
+                    "symbol": detail.get("underlying_symbol") or c.get("symbol") or "—",
+                    "contract_type": c.get("contract_type", "—"),
+                    "buy_price": float(c.get("buy_price", 0.0)),
+                    "entry_spot": float(detail["entry_spot"]) if detail.get("entry_spot") is not None else None,
+                    "current_spot": float(detail["current_spot"]) if detail.get("current_spot") is not None else None,
+                    "stop_loss_price": float(sl_info["value"]) if sl_info.get("value") is not None else None,
+                    "take_profit_price": float(tp_info["value"]) if tp_info.get("value") is not None else None,
+                    "stop_loss_usd": sl_info.get("order_amount"),
+                    "take_profit_usd": tp_info.get("order_amount"),
+                    "profit": float(detail.get("profit", 0.0)),
+                    "profit_percentage": float(detail.get("profit_percentage", 0.0)),
+                    "purchase_time": int(c.get("purchase_time", 0)),
+                    "currency": c.get("currency", demo["currency"]),
+                    "is_valid_to_sell": bool(detail.get("is_valid_to_sell", 1)),
+                }
+            )
+
+        pt_resp = await self._rpc(
+            {"profit_table": 1, "description": 1, "limit": limit, "sort": "DESC"}
+        )
+        txs = pt_resp.get("profit_table", {}).get("transactions", [])
+        closed_trades = [
+            {
+                "contract_id": t.get("contract_id"),
+                "shortcode": t.get("shortcode", "—"),
+                "buy_price": float(t.get("buy_price", 0.0)),
+                "sell_price": float(t.get("sell_price", 0.0)),
+                "profit": round(float(t.get("sell_price", 0.0)) - float(t.get("buy_price", 0.0)), 2),
+                "purchase_time": int(t.get("purchase_time", 0)),
+                "sell_time": int(t.get("sell_time", 0)),
+            }
+            for t in txs
+        ]
+        return {
+            "account_id": demo["account_id"],
+            "open_trades": open_trades,
+            "closed_trades": closed_trades,
+        }
+
+    async def close_demo_contract(self, contract_id: int) -> dict[str, Any]:
+        """Close one open Demo contract over the persistent warm WebSocket (~150ms)."""
+        resp = await self._rpc({"sell": int(contract_id), "price": 0})
+        if "error" in resp:
+            raise RuntimeError(f"Deriv Sell Error: {resp['error'].get('message')}")
+        return resp.get("sell", {})
+
+    async def close_all_demo_contracts(self) -> dict[str, Any]:
+        """Close ALL currently open Demo contracts over the warm WebSocket."""
+        port_resp = await self._rpc({"portfolio": 1})
+        contracts = port_resp.get("portfolio", {}).get("contracts", [])
+        closed: list[dict[str, Any]] = []
+        errors: list[str] = []
+        for c in contracts:
+            cid = c.get("contract_id")
+            if cid is None:
+                continue
+            try:
+                res = await self.close_demo_contract(int(cid))
+                closed.append({"contract_id": cid, "sold_for": res.get("sold_for")})
+            except Exception as exc:
+                errors.append(f"#{cid}: {exc}")
+        return {"closed_count": len(closed), "closed": closed, "errors": errors}
+
+    def _append_log(self, record: dict[str, Any]) -> None:
+        LIVE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with LIVE_LOG_PATH.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+
+    @staticmethod
+    def read_recent_logs(limit: int = 20) -> list[dict[str, Any]]:
+        if not LIVE_LOG_PATH.exists():
+            return []
+        lines = LIVE_LOG_PATH.read_text(encoding="utf-8").splitlines()
+        out: list[dict[str, Any]] = []
+        for line in reversed(lines[-limit:]):
+            try:
+                out.append(json.loads(line))
+            except Exception:
+                continue
+        return out

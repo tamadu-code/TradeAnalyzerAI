@@ -1,0 +1,350 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+WAT = timezone(timedelta(hours=1))
+
+import pandas as pd
+import websockets
+
+from src.config import AppConfig
+from src.data.storage import dataframe_to_candles, resample_m5_to_htf
+from src.engine.lsf_engine import LSFEngine
+from src.models import Candle, TradeSignal
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class LiveScannerStatus:
+    symbol: str
+    running: bool = False
+    warmed_up: bool = False
+    h1_bias: str = "NEUTRAL"
+    h1_ema_trend: str = "NEUTRAL"
+    active_m15_pools: int = 0
+    last_price: float | None = None
+    last_m5_epoch: int | None = None
+    m5_bars_closed: int = 0
+    signals_detected: int = 0
+    last_heartbeat_utc: str | None = None
+    last_error: str | None = None
+    recent_signals: list[dict[str, Any]] = field(default_factory=list)
+
+
+class LiveLSFScanner:
+    """24/7 async background scanner feeding closed M5/M15/H1 Deriv candles into LSFEngine."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        symbol: str = "R_10",
+        on_signal: Callable[[TradeSignal], Any] | None = None,
+    ) -> None:
+        self.config = config
+        self.symbol = symbol
+        self.symbol_cfg = config.get_symbol(symbol)
+        self.on_signal = on_signal
+
+        self.engine = LSFEngine(
+            symbol=symbol,
+            lsf_config=config.lsf,
+            tm_config=config.trade_management,
+            session_start_utc=self.symbol_cfg.session_start_utc,
+            session_end_utc=self.symbol_cfg.session_end_utc,
+        )
+        self.status = LiveScannerStatus(symbol=symbol)
+        self._task: asyncio.Task[None] | None = None
+        self._stop_event = asyncio.Event()
+
+        self._m15_bucket: list[Candle] = []
+        self._h1_bucket: list[Candle] = []
+        self._current_forming: Candle | None = None
+        self.analysis_log: list[dict[str, Any]] = []
+
+    def _log_event(self, stage: str, message: str, epoch: int | None = None) -> None:
+        ts = (
+            datetime.fromtimestamp(epoch, tz=WAT).strftime("%I:%M:%S %p WAT")
+            if epoch
+            else datetime.now(tz=WAT).strftime("%I:%M:%S %p WAT")
+        )
+        self.analysis_log.insert(0, {"time": ts, "stage": stage, "message": message})
+        self.analysis_log = self.analysis_log[:30]
+
+    def get_analysis_snapshot(self) -> dict[str, Any]:
+        """Return full internal L.S.F. state for live chart overlays and step-by-step trace."""
+        pools = [
+            {
+                "kind": p.kind.value,
+                "label": ("EQH" if p.kind.value == "BSL" else "EQL") if p.is_equal_level else p.kind.value,
+                "price": round(p.price, 5),
+                "touches": p.touches,
+                "epoch": p.created_epoch,
+            }
+            for p in self.engine.m15_liquidity.pools[-8:]
+            if not p.swept
+        ]
+        pending = self.engine._pending_sweep
+        pending_dict = (
+            {
+                "pool_kind": pending.pool_kind.value,
+                "pool_price": round(pending.pool_price, 5),
+                "sweep_extreme": round(pending.sweep_extreme, 5),
+                "direction": pending.direction.value,
+                "bars_elapsed": self.engine._bars_since_sweep,
+                "bars_max": self.config.lsf.sweep_validity_m5_bars,
+            }
+            if pending is not None
+            else None
+        )
+        h1_sh = self.engine.h1_structure.last_swing_high
+        h1_sl = self.engine.h1_structure.last_swing_low
+        m5_sh = self.engine.m5_structure.last_swing_high
+        m5_sl = self.engine.m5_structure.last_swing_low
+
+        return {
+            "symbol": self.symbol,
+            "warmed_up": self.status.warmed_up,
+            "h1_bias": self.engine.h1_bias.value,
+            "h1_ema_fast": round(self.engine.h1_ema_fast.value, 5) if self.engine.h1_ema_fast.value else None,
+            "h1_ema_slow": round(self.engine.h1_ema_slow.value, 5) if self.engine.h1_ema_slow.value else None,
+            "h1_ema_trend": self.engine.h1_ema_trend.value,
+            "h1_swing_high": round(h1_sh.price, 5) if h1_sh else None,
+            "h1_swing_low": round(h1_sl.price, 5) if h1_sl else None,
+            "m5_bos_high": round(m5_sh.price, 5) if m5_sh else None,
+            "m5_bos_low": round(m5_sl.price, 5) if m5_sl else None,
+            "m5_atr": round(self.engine.m5_atr.value, 5) if self.engine.m5_atr.value else None,
+            "liquidity_pools": pools,
+            "pending_sweep": pending_dict,
+            "analysis_log": self.analysis_log[:20],
+        }
+
+    def start(self) -> None:
+        if self._task is None or self._task.done():
+            self._stop_event.clear()
+            self._task = asyncio.create_task(self._run_loop(), name=f"lsf-scanner-{self.symbol}")
+
+    async def stop(self) -> None:
+        self._stop_event.set()
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+        self.status.running = False
+
+    def warmup_from_candles(self, raw_candles: list[dict[str, Any]]) -> None:
+        """Warm up H1, M15, and M5 state from historical Deriv candles (excluding forming bar)."""
+        if len(raw_candles) < 20:
+            return
+        # Exclude the very last candle because it may still be forming
+        closed_raw = raw_candles[:-1]
+        m5_df = pd.DataFrame(
+            [
+                {
+                    "epoch": int(c["epoch"]),
+                    "open": float(c["open"]),
+                    "high": float(c["high"]),
+                    "low": float(c["low"]),
+                    "close": float(c["close"]),
+                    "close_epoch": int(c["epoch"]) + 300,
+                }
+                for c in closed_raw
+            ]
+        ).sort_values("epoch").reset_index(drop=True)
+
+        m15_df = resample_m5_to_htf(m5_df, "M15")
+        h1_df = resample_m5_to_htf(m5_df, "H1")
+
+        m5_list = dataframe_to_candles(m5_df, "M5")
+        m15_list = dataframe_to_candles(m15_df, "M15")
+        h1_list = dataframe_to_candles(h1_df, "H1")
+
+        m15_i = 0
+        h1_i = 0
+        for bar in m5_list:
+            ce = bar.close_epoch or (bar.epoch + 300)
+            while h1_i < len(h1_list) and (h1_list[h1_i].close_epoch or 0) <= ce:
+                self.engine.on_h1_close(h1_list[h1_i])
+                h1_i += 1
+            while m15_i < len(m15_list) and (m15_list[m15_i].close_epoch or 0) <= ce:
+                self.engine.on_m15_close(m15_list[m15_i])
+                m15_i += 1
+            # Warm up indicators/swings without firing historical trades
+            self.engine.on_m5_close(bar)
+
+        last = raw_candles[-1]
+        self._current_forming = Candle(
+            epoch=int(last["epoch"]),
+            open=float(last["open"]),
+            high=float(last["high"]),
+            low=float(last["low"]),
+            close=float(last["close"]),
+            timeframe="M5",
+            close_epoch=int(last["epoch"]) + 300,
+        )
+        self.status.warmed_up = True
+        self.status.last_price = self._current_forming.close
+        self.status.last_m5_epoch = m5_list[-1].epoch
+        self._sync_telemetry()
+        bias_txt = "Going Up" if self.status.h1_bias == "LONG" else ("Going Down" if self.status.h1_bias == "SHORT" else "Sideways")
+        self._log_event(
+            "READY",
+            f"Loaded recent price history · 1-Hour Trend: {bias_txt} · Watching {self.status.active_m15_pools} key price zones",
+            epoch=m5_list[-1].close_epoch,
+        )
+
+    def process_ohlc_tick(self, ohlc: dict[str, Any]) -> TradeSignal | None:
+        """Process a live Deriv `ohlc` tick; trigger L.S.F. evaluation strictly on bar close."""
+        open_time = int(ohlc["open_time"])
+        tick_bar = Candle(
+            epoch=open_time,
+            open=float(ohlc["open"]),
+            high=float(ohlc["high"]),
+            low=float(ohlc["low"]),
+            close=float(ohlc["close"]),
+            timeframe="M5",
+            close_epoch=open_time + 300,
+        )
+        self.status.last_price = tick_bar.close
+        self.status.last_heartbeat_utc = datetime.now(tz=timezone.utc).isoformat()
+
+        if self._current_forming is None:
+            self._current_forming = tick_bar
+            return None
+
+        # Same M5 bar still forming -> just update forming OHLC
+        if open_time == self._current_forming.epoch:
+            self._current_forming = tick_bar
+            return None
+
+        # New M5 open_time arrived -> previous bar is now 100% CLOSED!
+        closed_m5 = self._current_forming
+        self._current_forming = tick_bar
+        return self._on_closed_m5(closed_m5)
+
+    def _on_closed_m5(self, closed_m5: Candle) -> TradeSignal | None:
+        self.status.m5_bars_closed += 1
+        self.status.last_m5_epoch = closed_m5.epoch
+        ce = closed_m5.close_epoch or (closed_m5.epoch + 300)
+
+        # Aggregate closed M15 and H1 bars cleanly on exact UTC boundaries
+        self._m15_bucket.append(closed_m5)
+        if ce % 900 == 0:
+            m15_bar = self._aggregate(self._m15_bucket, "M15", 900)
+            self._m15_bucket.clear()
+            sweeps = self.engine.on_m15_close(m15_bar)
+            for sw in sweeps:
+                move_txt = "dipped below a key floor and bounced back" if sw.direction.value == "LONG" else "spiked above a key ceiling and dropped back"
+                watch_txt = "BUY (Up)" if sw.direction.value == "LONG" else "SELL (Down)"
+                self._log_event(
+                    "OPPORTUNITY",
+                    f"Price {move_txt} near {sw.pool_price:.3f} — watching for a {watch_txt} confirmation",
+                    epoch=ce,
+                )
+
+        self._h1_bucket.append(closed_m5)
+        if ce % 3600 == 0:
+            h1_bar = self._aggregate(self._h1_bucket, "H1", 3600)
+            self._h1_bucket.clear()
+            prev_bias = self.engine.h1_bias
+            new_bias = self.engine.on_h1_close(h1_bar)
+            if new_bias != prev_bias:
+                new_txt = "Going Up" if new_bias.value == "LONG" else ("Going Down" if new_bias.value == "SHORT" else "Sideways")
+                self._log_event(
+                    "TREND SHIFT",
+                    f"1-Hour market direction changed to: {new_txt}",
+                    epoch=ce,
+                )
+
+        sig = self.engine.on_m5_close(closed_m5)
+        self._sync_telemetry()
+        bias_txt = "Going Up" if self.status.h1_bias == "LONG" else ("Going Down" if self.status.h1_bias == "SHORT" else "Sideways")
+        self._log_event(
+            "CHECKING",
+            f"Checked 5-min price ({closed_m5.close:.3f}) · Trend: {bias_txt} · Watching {self.status.active_m15_pools} key zones"
+            + (" · Potential trade forming!" if self.engine._pending_sweep else " · Waiting for a clean setup"),
+            epoch=ce,
+        )
+
+        if sig is not None:
+            self.status.signals_detected += 1
+            act = "BUY (Price Up)" if sig.direction.value == "LONG" else "SELL (Price Down)"
+            self._log_event("TRADE FOUND", f"High-confidence {act} setup at {sig.entry_price:.3f} (Score {sig.confluence_score}/100)", epoch=ce)
+            sig_dict = {
+                "symbol": sig.symbol,
+                "direction": sig.direction.value,
+                "entry": sig.entry_price,
+                "stop_loss": sig.stop_loss,
+                "tp1": sig.tp1,
+                "tp2": sig.tp2,
+                "score": sig.confluence_score,
+                "reason": sig.reason,
+                "timestamp": sig.timestamp,
+            }
+            self.status.recent_signals.insert(0, sig_dict)
+            self.status.recent_signals = self.status.recent_signals[:10]
+            if self.on_signal is not None:
+                self.on_signal(sig)
+        return sig
+
+    def _aggregate(self, bars: list[Candle], tf: str, step: int) -> Candle:
+        bucket_start = (bars[0].epoch // step) * step
+        return Candle(
+            epoch=bucket_start,
+            open=bars[0].open,
+            high=max(b.high for b in bars),
+            low=min(b.low for b in bars),
+            close=bars[-1].close,
+            timeframe=tf,
+            close_epoch=bucket_start + step,
+        )
+
+    def _sync_telemetry(self) -> None:
+        self.status.h1_bias = self.engine.h1_bias.value
+        self.status.h1_ema_trend = self.engine.h1_ema_trend.value
+        self.status.active_m15_pools = len(self.engine.m15_liquidity.pools)
+
+    async def _run_loop(self) -> None:
+        self.status.running = True
+        url = self.config.deriv.ws_url
+        while not self._stop_event.is_set():
+            try:
+                async with websockets.connect(url, ping_interval=20, ping_timeout=20) as ws:
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "ticks_history": self.symbol,
+                                "style": "candles",
+                                "granularity": 300,
+                                "count": 400,
+                                "end": "latest",
+                                "subscribe": 1,
+                            }
+                        )
+                    )
+                    self.status.last_error = None
+                    async for raw in ws:
+                        if self._stop_event.is_set():
+                            break
+                        data = json.loads(raw)
+                        if "error" in data:
+                            self.status.last_error = data["error"].get("message", "Deriv error")
+                            break
+                        if "candles" in data and not self.status.warmed_up:
+                            self.warmup_from_candles(data["candles"])
+                        elif "ohlc" in data:
+                            self.process_ohlc_tick(data["ohlc"])
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                self.status.last_error = str(exc)
+                logger.warning("LiveLSFScanner reconnecting after error: %s", exc)
+                await asyncio.sleep(5.0)
+        self.status.running = False

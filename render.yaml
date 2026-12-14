@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: trade-analyzer-ai
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: DERIV_WS_URL
+        value: wss://api.derivws.com/trading/v1/options/ws/public
+      - key: DERIV_API_BASE
+        value: https://api.derivws.com/trading/v1/options
+      - key: DERIV_ACCOUNT_MODE
+        value: demo
+      - key: DERIV_PAT
+        sync: false
+      - key: DERIV_APP_ID
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false

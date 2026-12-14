@@ -1,0 +1,133 @@
+# Stage 1 Default Strategy & Risk Configuration (L.S.F. Framework)
+# All parameters are deterministic and zero-lookahead.
+
+deriv:
+  app_id: null
+  ws_url: "wss://api.derivws.com/trading/v1/options/ws/public"
+  request_count: 5000
+  request_delay_sec: 1.0
+  max_retries: 6
+
+symbols:
+  R_10:
+    name: "Volatility 10 Index"
+    spread: 0.35          # Realistic average spread in index points
+    slippage: 0.05        # Conservative slippage in index points
+    commission_per_unit: 0.0
+    point_value: 1.0      # $1 PnL per 1.0 price move per 1.0 unit
+    min_size: 0.01
+    size_step: 0.01
+    session_start_utc: null  # 24/7 synthetic market
+    session_end_utc: null
+  R_25:
+    name: "Volatility 25 Index"
+    spread: 0.45
+    slippage: 0.05
+    commission_per_unit: 0.0
+    point_value: 1.0
+    min_size: 0.01
+    size_step: 0.01
+    session_start_utc: null
+    session_end_utc: null
+  R_75:
+    name: "Volatility 75 Index"
+    spread: 12.0
+    slippage: 2.0
+    commission_per_unit: 0.0
+    point_value: 1.0
+    min_size: 0.001
+    size_step: 0.001
+    session_start_utc: null
+    session_end_utc: null
+  R_100:
+    name: "Volatility 100 Index"
+    spread: 0.80
+    slippage: 0.10
+    commission_per_unit: 0.0
+    point_value: 1.0
+    min_size: 0.01
+    size_step: 0.01
+    session_start_utc: null
+    session_end_utc: null
+  frxEURUSD:
+    name: "EUR/USD"
+    spread: 0.00012       # 1.2 pips realistic spread
+    slippage: 0.00003     # 0.3 pips conservative slippage
+    commission_per_unit: 0.0
+    point_value: 1.0      # $1 PnL per 1.0 price move per 1.0 base unit (100,000 units = 1 std lot)
+    min_size: 100.0
+    size_step: 100.0
+    session_start_utc: 7     # London + NY Killzones (07:00 - 17:00 UTC)
+    session_end_utc: 17
+  frxGBPUSD:
+    name: "GBP/USD"
+    spread: 0.00016       # 1.6 pips realistic spread
+    slippage: 0.00004
+    commission_per_unit: 0.0
+    point_value: 1.0
+    min_size: 100.0
+    size_step: 100.0
+    session_start_utc: 7
+    session_end_utc: 17
+  frxUSDJPY:
+    name: "USD/JPY"
+    spread: 0.015         # 1.5 pips realistic spread
+    slippage: 0.004
+    commission_per_unit: 0.0
+    point_value: 0.0067   # ~$10 per pip per 100k units (~150 USD/JPY)
+    min_size: 100.0
+    size_step: 100.0
+    session_start_utc: 7
+    session_end_utc: 17
+  frxXAUUSD:
+    name: "Gold / USD"
+    spread: 0.35          # $0.35 realistic spread per oz
+    slippage: 0.08
+    commission_per_unit: 0.0
+    point_value: 1.0
+    min_size: 0.01
+    size_step: 0.01
+    session_start_utc: 7
+    session_end_utc: 17
+
+lsf:
+  atr_period: 14
+  h1_pivot_left: 3
+  h1_pivot_right: 3
+  m15_pivot_left: 3
+  m15_pivot_right: 3
+  m5_pivot_left: 2
+  m5_pivot_right: 2
+  require_h1_bias: true
+  use_h1_ema_filter: true
+  h1_ema_fast: 20
+  h1_ema_slow: 50
+  use_session_filter: true
+  eq_tolerance_atr: 0.15       # Cluster M15 swings within 0.15 * ATR as EQH/EQL
+  max_active_pools: 20         # Max active un-swept M15 liquidity pools tracked
+  sweep_validity_m5_bars: 6    # M5 confirmation must occur within 6 M5 bars (30m) of M15 sweep
+  min_sweep_wick_ratio: 0.25   # Minimum wick-to-range ratio on the sweeping M15 candle
+  min_displacement_atr: 1.0    # M5 confirmation candle body >= 1.0 * M5 ATR(14)
+  min_body_ratio: 0.50         # M5 confirmation candle body / full range >= 0.50
+  require_fvg: false           # Optional strict 3-candle FVG requirement
+  entry_mode: "MARKET"         # Walk-forward #1 on R_10 ("MARKET" or "LIMIT_RETRACE")
+  retrace_ratio: 0.50          # Pullback depth when using LIMIT_RETRACE
+  limit_expiry_m5_bars: 6      # Cancel unfilled limit order after 6 M5 bars (30m)
+  min_confluence_score: 80     # Minimum 0-100 L.S.F. confluence score (Grade A+)
+  sl_buffer_atr: 0.20          # Buffer beyond sweep extreme in M5 ATR(14) multiples
+  max_sl_atr: 6.0              # Reject excessively wide stop losses (> 6 * M5 ATR)
+  min_sl_atr: 0.5              # Reject unrealistically tight stop losses (< 0.5 * M5 ATR)
+
+trade_management:
+  tp1_r: 1.0                   # Take partial profit at 1.0R
+  tp1_close_pct: 0.50          # Close 50% at TP1
+  move_sl_to_be_at_tp1: true   # Move remaining position SL to entry (breakeven) after TP1
+  tp2_r: 2.0                   # Final take profit at 2.0R (Walk-forward #1)
+
+risk:
+  risk_per_trade_pct: 1.0      # Fixed 1.0% equity risk per trade
+  min_rr_ratio: 1.5            # Hardcoded minimum R:R to final target
+  daily_loss_lock_pct: 3.0     # Auto-pause trading for the rest of the UTC day at -3.0%
+  max_drawdown_kill_pct: 10.0  # Permanent kill-switch at -10.0% from equity peak
+  max_open_trades_per_symbol: 1
+  max_total_open_trades: 3

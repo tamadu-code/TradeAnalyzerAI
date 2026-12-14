@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TradeAnalyzerAI — L.S.F. Command Center</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Desktop Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">LSF</div>
+        <div>
+          <div class="brand-name">TradeAnalyzerAI</div>
+          <div class="brand-sub">Autonomous L.S.F. Engine</div>
+        </div>
+      </div>
+      <nav class="nav-list">
+        <button class="nav-item active" data-view="command">Live Dashboard</button>
+        <button class="nav-item" data-view="learning">Bot Learning</button>
+        <button class="nav-item" data-view="backtest">Strategy Tester</button>
+        <button class="nav-item" data-view="vault">Safety &amp; Friends</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="ws-pill" id="wsStatusPill">
+          <span class="dot"></span>
+          <span>Deriv WS · Ready</span>
+        </div>
+        <div class="user-badge">
+          <div class="avatar">OW</div>
+          <div>
+            <div class="user-name">Owner Admin</div>
+            <div class="user-role">Invite-Only · Non-Commercial</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main-col">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="mobile-brand">TradeAnalyzerAI</span>
+          <div class="mode-switch" id="modeSwitch">
+            <button class="mode-btn" data-mode="1-Tap Approval">Ask Me First</button>
+            <button class="mode-btn active" data-mode="Demo Autonomous">Auto-Trade (Demo)</button>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <button class="kill-btn" id="killSwitchBtn">STOP ALL TRADING</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- VIEW 1: COMMAND CENTER -->
+        <section class="view active" id="view-command">
+          <div class="kpi-grid" id="commandKpis">
+            <div class="card kpi-card">
+              <div class="kpi-label">Demo Balance</div>
+              <div class="kpi-val mono" id="kpiEquity">—</div>
+              <div class="kpi-sub" id="kpiReturn">Connecting to Deriv...</div>
+            </div>
+            <div class="card kpi-card">
+              <div class="kpi-label">Profit Score (Test)</div>
+              <div class="kpi-val mono" id="kpiPF">—</div>
+              <div class="kpi-sub" id="kpiWinRate">Above 1.0 = profitable</div>
+            </div>
+            <div class="card kpi-card">
+              <div class="kpi-label">Daily Safety Limit</div>
+              <div class="kpi-val mono" id="kpiDailyRisk">—</div>
+              <div class="bar"><div class="bar-fill cyan" id="kpiDailyBar" style="width: 0%"></div></div>
+            </div>
+            <div class="card kpi-card">
+              <div class="kpi-label">Emergency Loss Shield</div>
+              <div class="kpi-val mono" id="kpiDD">—</div>
+              <div class="bar"><div class="bar-fill emerald" id="kpiDDBar" style="width: 0%"></div></div>
+            </div>
+          </div>
+
+          <div class="split-workspace">
+            <!-- Live Candlestick Panel -->
+            <div class="card chart-card">
+              <div class="card-head chart-head-wrap">
+                <div>
+                  <div class="live-title-row">
+                    <h2 class="card-title" id="chartTitle">R_10 · M5</h2>
+                    <span class="live-badge" id="liveBadge"><span class="dot"></span>CONNECTING</span>
+                    <span class="live-price mono" id="livePrice">—</span>
+                  </div>
+                  <div class="card-sub">Real-Time Deriv Official WebSocket Stream (TradingView Engine)</div>
+                </div>
+                <div class="chart-controls">
+                  <div class="pill-group" id="symbolPills">
+                    <button class="pill active" data-symbol="R_10">R_10</button>
+                    <button class="pill" data-symbol="R_25">R_25</button>
+                    <button class="pill" data-symbol="R_100">R_100</button>
+                    <button class="pill" data-symbol="frxEURUSD">EUR/USD</button>
+                    <button class="pill" data-symbol="frxGBPUSD">GBP/USD</button>
+                    <button class="pill" data-symbol="frxUSDJPY">USD/JPY</button>
+                    <button class="pill" data-symbol="frxXAUUSD">Gold</button>
+                  </div>
+                  <div class="pill-group" id="tfPills">
+                    <button class="pill" data-tf="M1">M1</button>
+                    <button class="pill active" data-tf="M5">M5</button>
+                    <button class="pill" data-tf="M15">M15</button>
+                    <button class="pill" data-tf="H1">H1</button>
+                  </div>
+                </div>
+              </div>
+              <div class="chart-wrap" id="tvChartContainer"></div>
+              <div class="overlay-legend mono">
+                <span class="leg"><i class="sw cyan"></i>Trade Price</span>
+                <span class="leg"><i class="sw red"></i>Safety Stop (Max Loss)</span>
+                <span class="leg"><i class="sw green"></i>Profit Target</span>
+                <label class="leg-toggle"><input type="checkbox" id="toggleOverlays" /> Show Key Price Zones</label>
+              </div>
+            </div>
+
+            <!-- Live Bot Status & Trade Decision Card -->
+            <div class="card signal-card">
+              <div class="card-head">
+                <div>
+                  <div class="badge-row">
+                    <span class="badge long" id="sigDir">WAITING</span>
+                    <span class="badge cyan" id="sigSymbol">R_25</span>
+                    <span class="badge status" id="sigStatus">WATCHING MARKET</span>
+                  </div>
+                  <h2 class="card-title" style="margin-top:6px;">Auto-Trading Assistant</h2>
+                </div>
+                <div class="score-ring">
+                  <div class="score-num mono" id="sigScore">—</div>
+                  <div class="score-grade" id="sigGrade">Confidence</div>
+                </div>
+              </div>
+
+              <div class="lsf-checks">
+                <div class="lsf-item"><span class="lsf-tag">1</span><span id="sigLiq">Connecting to live market...</span></div>
+                <div class="lsf-item"><span class="lsf-tag">2</span><span id="sigStr">Checking overall market direction...</span></div>
+                <div class="lsf-item"><span class="lsf-tag">3</span><span id="sigFlow">Waiting for a high-confidence trade</span></div>
+              </div>
+
+              <div class="price-grid mono">
+                <div class="price-box"><span>Trade Price</span><strong id="sigEntry">—</strong></div>
+                <div class="price-box danger"><span>Safety Stop</span><strong id="sigSL">—</strong></div>
+                <div class="price-box profit"><span>1st Profit Goal</span><strong id="sigTP1">—</strong></div>
+                <div class="price-box profit"><span>Main Profit Goal</span><strong id="sigTP2">—</strong></div>
+              </div>
+
+              <div class="supervisor-box">
+                <div class="sup-label">What the Bot Is Doing Right Now</div>
+                <div class="sup-text" id="sigVerdict">Watching prices every 5 minutes for a safe setup...</div>
+              </div>
+
+              <div class="action-row">
+                <button class="btn-approve" id="btnApprove" disabled>PLACE TRADE</button>
+                <button class="btn-veto" id="btnVeto" disabled>SKIP TRADE</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Live Open Trades, Closed History & Backtest Audit Blotter -->
+          <div class="card table-card">
+            <div class="card-head chart-head-wrap">
+              <div class="pill-group" id="blotterTabs">
+                <button class="pill active" data-tab="open">Active Trades (<span id="openCount">0</span>)</button>
+                <button class="pill" data-tab="closed">Past Trades (<span id="closedCount">0</span>)</button>
+                <button class="pill" data-tab="trace">What the Bot Is Thinking</button>
+                <button class="pill" data-tab="backtest">Past Test Results</button>
+              </div>
+              <div class="chart-controls">
+                <span class="card-sub mono" id="activeRunLabel">—</span>
+                <button class="pill" id="closeAllTradesBtn" style="border-color:var(--coral);color:var(--coral);">Close All</button>
+                <button class="pill" id="refreshTradesBtn">Refresh</button>
+              </div>
+            </div>
+
+            <!-- Open Trades Tab -->
+            <div class="table-scroll blotter-pane" id="pane-open">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Contract ID</th>
+                    <th>Symbol</th>
+                    <th>Type</th>
+                    <th>Stake</th>
+                    <th>Entry Spot</th>
+                    <th>Current Spot</th>
+                    <th>Live PnL</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="openTradesBody">
+                  <tr><td colspan="8" class="muted center">Loading live Deriv Demo positions...</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Closed History Tab -->
+            <div class="table-scroll blotter-pane" id="pane-closed" style="display:none;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Contract ID</th>
+                    <th>Details</th>
+                    <th>Buy Price</th>
+                    <th>Sell Price</th>
+                    <th>Realized PnL</th>
+                    <th>Closed (Nigeria Time)</th>
+                  </tr>
+                </thead>
+                <tbody id="closedTradesBody">
+                  <tr><td colspan="6" class="muted center">Loading closed Demo history...</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Bot Analysis Trace Tab -->
+            <div class="table-scroll blotter-pane" id="pane-trace" style="display:none;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Time (Nigeria · WAT)</th>
+                    <th>Stage</th>
+                    <th>Bot Reasoning &amp; Analysis Step</th>
+                  </tr>
+                </thead>
+                <tbody id="analysisTraceBody">
+                  <tr><td colspan="3" class="muted center">Waiting for live scanner events...</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Backtest Trades Tab -->
+            <div class="table-scroll blotter-pane" id="pane-backtest" style="display:none;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>UTC Exit</th>
+                    <th>Dir</th>
+                    <th>Entry</th>
+                    <th>Exit</th>
+                    <th>Reason</th>
+                    <th>R-Mult</th>
+                    <th>PnL</th>
+                  </tr>
+                </thead>
+                <tbody id="recentTradesBody">
+                  <tr><td colspan="8" class="muted center">Loading backtest trades...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: AUTONOMOUS BOT LEARNING -->
+        <section class="view" id="view-learning">
+          <div class="card">
+            <div class="card-head chart-head-wrap">
+              <div>
+                <h2 class="card-title">Autonomous Self-Learning Engine</h2>
+                <div class="card-sub" id="learnSubtitle">Reviews past wins &amp; losses every 6 hours, tests improvements on unseen data, and auto-applies verified rules (Safety Limits stay locked).</div>
+              </div>
+              <div class="chart-controls">
+                <span class="badge long">AUTO-LEARNING ON</span>
+                <button class="btn-primary sm" id="runLearnBtn">Run Learning Cycle Now</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Full Trading Rules (Plain English Playbook)</h2>
+                <div class="card-sub">Exactly how the bot decides when to buy, sell, or stay out</div>
+              </div>
+              <span class="badge cyan">5-STEP SYSTEM</span>
+            </div>
+            <div class="risk-list" id="coreRulesList">
+              <div class="muted" style="font-size:13px;">Loading rules...</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">What the Bot Has Learned So Far</h2>
+                <div class="card-sub">Plain-English summary of wins to maintain and mistakes to avoid</div>
+              </div>
+            </div>
+            <div class="risk-list" id="lessonsLearnedList">
+              <div class="muted" style="font-size:13px;">Loading lessons...</div>
+            </div>
+          </div>
+
+          <div class="split-workspace equal">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">What Is Working (Keep Doing)</h2>
+                  <div class="card-sub">Patterns with strong win rates &amp; positive profit</div>
+                </div>
+                <span class="badge long">SUCCESS</span>
+              </div>
+              <div class="risk-list" id="workingList">
+                <div class="muted" style="font-size:13px;">Loading learning insights...</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Where It Failed (Fix / Avoid)</h2>
+                  <div class="card-sub">Weak patterns the bot automatically tightens or skips</div>
+                </div>
+                <span class="badge short">FIXES</span>
+              </div>
+              <div class="risk-list" id="failingList">
+                <div class="muted" style="font-size:13px;">Loading learning insights...</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="split-workspace equal">
+            <div class="card">
+              <div class="card-head">
+                <h2 class="card-title">Active Learned Rules Per Market</h2>
+              </div>
+              <div class="risk-list mono" id="learnedProfilesList"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2 class="card-title">Autonomous Self-Correction History</h2>
+              </div>
+              <div class="risk-list" id="learnHistoryList"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: BACKTEST LAB -->
+        <section class="view" id="view-backtest">
+          <div class="card control-card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Stage 1.5 Zero-Lookahead Backtest Lab</h2>
+                <div class="card-sub">Replay 6 months of Deriv M5/M15/H1 candles in ~2 seconds</div>
+              </div>
+            </div>
+            <form class="bt-form" id="backtestForm">
+              <label>Symbol
+                <select id="btSymbol">
+                  <option value="R_10">Volatility 10 (R_10)</option>
+                  <option value="R_25">Volatility 25 (R_25)</option>
+                  <option value="R_75">Volatility 75 (R_75)</option>
+                  <option value="R_100">Volatility 100 (R_100)</option>
+                  <option value="frxEURUSD">EUR/USD (frxEURUSD)</option>
+                  <option value="frxGBPUSD">GBP/USD (frxGBPUSD)</option>
+                  <option value="frxUSDJPY">USD/JPY (frxUSDJPY)</option>
+                  <option value="frxXAUUSD">Gold / USD (frxXAUUSD)</option>
+                </select>
+              </label>
+              <label>Entry Mode
+                <select id="btEntryMode">
+                  <option value="LIMIT_RETRACE">FVG / 50% Limit Retrace</option>
+                  <option value="MARKET">Market Close</option>
+                </select>
+              </label>
+              <label>Min Confluence Grade
+                <input type="number" id="btMinScore" value="75" min="55" max="95" step="5" />
+              </label>
+              <label>TP2 Target (R)
+                <input type="number" id="btTp2" value="3.0" min="1.5" max="5.0" step="0.5" />
+              </label>
+              <label class="chk-label">
+                <input type="checkbox" id="btEma" checked /> H1 EMA20/50 Regime Filter
+              </label>
+              <label class="chk-label">
+                <input type="checkbox" id="btSession" checked /> London/NY Session Filter
+              </label>
+              <button type="submit" class="btn-primary" id="btRunBtn">Run Backtest</button>
+            </form>
+          </div>
+
+          <div class="split-workspace">
+            <div class="card chart-card">
+              <div class="card-head">
+                <h2 class="card-title">Equity Curve &amp; Drawdown</h2>
+                <select id="reportSelect" class="report-select"></select>
+              </div>
+              <div class="chart-wrap">
+                <canvas id="equityCanvas"></canvas>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-head">
+                <h2 class="card-title">Monthly PnL Breakdown</h2>
+              </div>
+              <div class="monthly-grid" id="monthlyGrid"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: RISK & INVITE-ONLY VAULT -->
+        <section class="view" id="view-vault">
+          <div class="split-workspace equal">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Layer 3 Hardcoded Risk Guardian</h2>
+                  <div class="card-sub">AI Supervisor cannot override these limits</div>
+                </div>
+                <span class="badge long">ENFORCED</span>
+              </div>
+              <div class="risk-list mono" id="riskConfigList"></div>
+              <button class="kill-btn full" id="killSwitchBtn2" style="margin-top:16px;">
+                EMERGENCY STOP ALL TRADING
+              </button>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Private Invite-Only Vault (Owner + Friends)</h2>
+                  <div class="card-sub">Isolated encrypted API keys · Non-commercial</div>
+                </div>
+                <button class="btn-primary sm" id="genInviteBtn">+ Invite Code</button>
+              </div>
+              <div class="invite-list" id="inviteCodesList"></div>
+              <h3 class="sub-heading">Active Members</h3>
+              <div class="member-list" id="membersList"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Mobile Bottom Tab Bar -->
+  <nav class="mobile-tabs">
+    <button class="mob-tab active" data-view="command">Live</button>
+    <button class="mob-tab" data-view="learning">Learning</button>
+    <button class="mob-tab" data-view="backtest">Tester</button>
+    <button class="mob-tab" data-view="vault">Safety</button>
+  </nav>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
