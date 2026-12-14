@@ -904,7 +904,7 @@ window.toggleMember = async function(memberId) {
           <tr class="mono">
             <td>${ev.time}</td>
             <td><span class="badge ${ev.stage === "SIGNAL" ? "long" : ev.stage === "LIQUIDITY" ? "status" : "cyan"}">${ev.symbol ? `${ev.symbol} · ` : ""}${ev.stage}</span></td>
-            <td style="font-family:Inter,sans-serif;">${ev.message}</td>
+            <td style="font-family:Inter,sans-serif;white-space:normal;min-width:220px;">${ev.message}</td>
           </tr>`).join("")
         : `<tr><td colspan="3" class="muted center">Waiting for live scanner events...</td></tr>`;
     } catch { /* ignore transient poll errors */ }
