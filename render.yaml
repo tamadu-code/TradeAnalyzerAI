@@ -3,7 +3,7 @@ services:
     name: trade-analyzer-ai
     runtime: docker
     dockerfilePath: ./Dockerfile
-    plan: starter
+    plan: free
     healthCheckPath: /api/health
     envVars:
       - key: DERIV_WS_URL
