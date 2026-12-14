@@ -427,15 +427,51 @@
             <div class="card">
               <div class="card-head">
                 <div>
-                  <h2 class="card-title">Private Invite-Only Vault (Owner + Friends)</h2>
-                  <div class="card-sub">Isolated encrypted API keys · Non-commercial</div>
+                  <h2 class="card-title">Private Invite-Only Friends Vault</h2>
+                  <div class="card-sub">Generate a single-use link to invite a friend — each friend connects their own Deriv account</div>
                 </div>
-                <button class="btn-primary sm" id="genInviteBtn">+ Invite Code</button>
+                <button type="button" class="btn-primary sm" id="genInviteBtn">+ Invite Code</button>
               </div>
               <div class="invite-list" id="inviteCodesList"></div>
-              <h3 class="sub-heading">Active Members</h3>
+              <h3 class="sub-heading">Connected Friends</h3>
               <div class="member-list" id="membersList"></div>
             </div>
+          </div>
+
+          <!-- Friend Onboarding Form -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Join With an Invite Code &amp; Connect Your Own Deriv Account</h2>
+                <div class="card-sub">Invited friends enter their code and Deriv credentials here. Tokens are verified live and stored securely on the server (never shown in the browser).</div>
+              </div>
+              <span class="badge cyan">FRIEND SETUP</span>
+            </div>
+            <form class="bt-form" id="joinVaultForm">
+              <label>Invite Code
+                <input type="text" id="joinCode" placeholder="LSF-INV-XXXX-XXXX" required style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font-size:13px;" />
+              </label>
+              <label>Your Name
+                <input type="text" id="joinName" placeholder="e.g. Chidi" required style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font-size:13px;" />
+              </label>
+              <label>Deriv Access Token (pat_...)
+                <input type="password" id="joinPat" placeholder="pat_..." required style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font-size:13px;" />
+              </label>
+              <label>Deriv Native App ID
+                <input type="text" id="joinAppId" placeholder="Your Native App ID" required style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font-size:13px;" />
+              </label>
+              <label>Account Type
+                <select id="joinMode">
+                  <option value="demo">Demo Account (Recommended)</option>
+                  <option value="real">Real Live Account</option>
+                </select>
+              </label>
+              <label>Max Risk Per Trade (%)
+                <input type="number" id="joinRisk" value="0.5" min="0.25" max="1.0" step="0.25" />
+              </label>
+              <button type="submit" class="btn-approve" id="joinSubmitBtn">Verify &amp; Connect Account</button>
+            </form>
+            <div id="joinFeedback" class="card-sub" style="margin-top:10px;"></div>
           </div>
         </section>
       </main>

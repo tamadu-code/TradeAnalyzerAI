@@ -108,6 +108,43 @@ async def _auto_execute_demo(sig: TradeSignal) -> None:
             stop_loss_usd=risk_usd,
             take_profit_usd=tp_usd,
         )
+        # Also execute for every active invited friend who connected their own Deriv account
+        for member in list(STATE.members):
+            if not member.get("active"):
+                continue
+            secret_creds = STATE.member_secrets.get(member["id"])
+            if not secret_creds:
+                continue
+            try:
+                f_client = DerivDemoClient(
+                    env={
+                        "DERIV_API_BASE": "https://api.derivws.com/trading/v1/options",
+                        "DERIV_PAT": secret_creds["deriv_pat"],
+                        "DERIV_APP_ID": secret_creds["deriv_app_id"],
+                        "DERIV_ACCOUNT_MODE": member.get("account_mode", "demo"),
+                    }
+                )
+                f_exec = DerivDemoExecutor(demo_client=f_client)
+                f_accounts = f_client.get_accounts()
+                target_acc = next(
+                    (a for a in f_accounts if a.get("account_id") == member.get("account_id")),
+                    None,
+                )
+                if target_acc and str(target_acc.get("account_type", "")).lower() == "demo":
+                    f_bal = float(target_acc.get("balance", 0.0))
+                    f_risk = round(max(1.0, f_bal * (float(member.get("risk_pct", 0.5)) / 100.0)), 2)
+                    f_tp = round(f_risk * float(profile.get("tp2_r", 2.0)), 2)
+                    await f_exec.execute_demo_trade(
+                        symbol=sig.symbol,
+                        direction=sig.direction.value,
+                        stake_usd=f_risk,
+                        stop_loss_usd=f_risk,
+                        take_profit_usd=f_tp,
+                    )
+                    await f_exec.close()
+            except Exception:
+                continue
+
         _DERIV_TRADES_CACHE["ts"] = 0.0
         _DERIV_ACC_CACHE["ts"] = 0.0
         if STATE.pending_signal:
@@ -207,6 +244,7 @@ class _RuntimeState:
         self.execution_mode: str = "Demo Autonomous"  # "Demo Autonomous" | "1-Tap Approval"
         self.pending_signal: dict[str, Any] | None = None
         self.members: list[dict[str, Any]] = []
+        self.member_secrets: dict[str, dict[str, str]] = {}
         self.invite_codes: list[dict[str, Any]] = []
         self._load_vault()
 
@@ -215,17 +253,26 @@ class _RuntimeState:
             try:
                 raw = json.loads(VAULT_PATH.read_text(encoding="utf-8"))
                 self.members = list(raw.get("members", []))
+                self.member_secrets = dict(raw.get("member_secrets", {}))
                 self.invite_codes = list(raw.get("invite_codes", []))
                 return
             except Exception:
                 pass
         self.members = []
+        self.member_secrets = {}
         self.invite_codes = []
 
     def save_vault(self) -> None:
         VAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
         VAULT_PATH.write_text(
-            json.dumps({"members": self.members, "invite_codes": self.invite_codes}, indent=2),
+            json.dumps(
+                {
+                    "members": self.members,
+                    "member_secrets": self.member_secrets,
+                    "invite_codes": self.invite_codes,
+                },
+                indent=2,
+            ),
             encoding="utf-8",
         )
 
@@ -254,6 +301,15 @@ class EmergencyToggleRequest(BaseModel):
 
 class ModeSwitchRequest(BaseModel):
     mode: str = Field(..., pattern="^(Demo Autonomous|1-Tap Approval)$")
+
+
+class JoinVaultRequest(BaseModel):
+    invite_code: str = Field(..., min_length=4)
+    name: str = Field(..., min_length=2, max_length=40)
+    deriv_pat: str = Field(..., min_length=10)
+    deriv_app_id: str = Field(..., min_length=4)
+    account_mode: str = Field(default="demo", pattern="^(demo|real)$")
+    risk_pct: float = Field(default=0.5, ge=0.25, le=1.0)
 
 
 @app.get("/api/health")
@@ -438,7 +494,72 @@ def generate_invite() -> dict[str, Any]:
     STATE.invite_codes.insert(0, entry)
     STATE.invite_codes = STATE.invite_codes[:20]
     STATE.save_vault()
-    return {"invite": entry, "invite_codes": STATE.invite_codes[:8]}
+    return {"invite": entry, "invite_codes": STATE.invite_codes[:10]}
+
+
+@app.post("/api/vault/join")
+def join_invite_vault(req: JoinVaultRequest) -> dict[str, Any]:
+    code = req.invite_code.strip().upper()
+    inv = next((c for c in STATE.invite_codes if c["code"].upper() == code and not c.get("used")), None)
+    if inv is None:
+        raise HTTPException(status_code=400, detail="Invalid or already-used invite code.")
+
+    # Verify the friend's Deriv PAT + Native App ID live before saving
+    client = DerivDemoClient(
+        env={
+            "DERIV_API_BASE": "https://api.derivws.com/trading/v1/options",
+            "DERIV_PAT": req.deriv_pat.strip(),
+            "DERIV_APP_ID": req.deriv_app_id.strip(),
+            "DERIV_ACCOUNT_MODE": req.account_mode,
+        }
+    )
+    try:
+        accounts = client.get_accounts()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Could not connect to Deriv: {exc}") from exc
+
+    matched = next(
+        (a for a in accounts if str(a.get("account_type", "")).lower() == req.account_mode),
+        None,
+    )
+    if matched is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"No active Deriv '{req.account_mode}' account found for this token.",
+        )
+
+    member_id = f"usr-{secrets.token_hex(4)}"
+    member = {
+        "id": member_id,
+        "name": req.name.strip(),
+        "account_id": matched["account_id"],
+        "account_mode": req.account_mode,
+        "balance": float(matched.get("balance", 0.0)),
+        "currency": matched.get("currency", "USD"),
+        "risk_pct": round(float(req.risk_pct), 2),
+        "active": True,
+        "joined_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+    }
+    inv["used"] = True
+    inv["used_by"] = member["name"]
+    STATE.members.append(member)
+    # Keep raw token strictly server-side — never returned in /api/state
+    STATE.member_secrets[member_id] = {
+        "deriv_pat": req.deriv_pat.strip(),
+        "deriv_app_id": req.deriv_app_id.strip(),
+    }
+    STATE.save_vault()
+    return {"joined": True, "member": member}
+
+
+@app.post("/api/vault/members/{member_id}/toggle")
+def toggle_vault_member(member_id: str) -> dict[str, Any]:
+    member = next((m for m in STATE.members if m.get("id") == member_id), None)
+    if member is None:
+        raise HTTPException(status_code=404, detail="Member not found")
+    member["active"] = not bool(member.get("active", True))
+    STATE.save_vault()
+    return {"member": member}
 
 
 def _build_plain_english_playbook(attribution: dict[str, Any], profiles: dict[str, Any], cfg) -> dict[str, Any]:

@@ -328,15 +328,33 @@ function renderState(state) {
 
   document.getElementById("inviteCodesList").innerHTML = state.invite_codes.length
     ? state.invite_codes
-        .map(c => `<div class="invite-row mono"><span>${c.code}</span><span class="muted">${c.created_utc}</span></div>`)
+        .map(c => {
+          const link = `${location.origin}/?invite=${encodeURIComponent(c.code)}`;
+          return `<div class="invite-row mono">
+            <div>
+              <strong>${c.code}</strong>
+              <span class="badge ${c.used ? "short" : "long"}" style="margin-left:6px;">${c.used ? `USED (${c.used_by || "Friend"})` : "READY"}</span>
+            </div>
+            ${c.used ? `<span class="muted">${c.created_utc}</span>` : `<button type="button" class="pill" onclick="copyInviteLink('${link}', this)">Copy Link</button>`}
+          </div>`;
+        })
         .join("")
-    : `<div class="muted" style="font-size:12px;">No invite codes generated yet. Click "+ Invite Code" to create one.</div>`;
+    : `<div class="muted" style="font-size:12px;">No invite codes generated yet. Click "+ Invite Code" to create one for a friend.</div>`;
 
   document.getElementById("membersList").innerHTML = state.members.length
     ? state.members
-        .map(m => `<div class="member-row"><div><strong>${m.name}</strong> <span class="muted">(${m.account})</span></div><span class="badge cyan">${m.risk_pct}% Risk</span></div>`)
+        .map(m => `<div class="member-row">
+          <div>
+            <strong>${m.name}</strong>
+            <span class="muted mono"> (${m.account_id} · ${(m.account_mode || "demo").toUpperCase()} · $${Number(m.balance || 0).toFixed(2)})</span>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <span class="badge cyan">${m.risk_pct}% Risk</span>
+            <button type="button" class="pill" onclick="toggleMember('${m.id}')">${m.active ? "Pause" : "Resume"}</button>
+          </div>
+        </div>`)
         .join("")
-    : `<div class="muted" style="font-size:12px;">Only your live Deriv Demo account is connected.</div>`;
+    : `<div class="muted" style="font-size:12px;">Only your live Deriv Demo account is connected so far.</div>`;
 }
 
 async function drawCandles(symbol) {
@@ -738,10 +756,80 @@ async function init() {
     }
   });
 
-  document.getElementById("genInviteBtn").addEventListener("click", async () => {
-    await api("/api/invites/generate", { method: "POST" });
+window.copyInviteLink = async function(link, btnEl) {
+  try {
+    await navigator.clipboard.writeText(link);
+    if (btnEl) {
+      btnEl.textContent = "Copied!";
+      setTimeout(() => { btnEl.textContent = "Copy Link"; }, 1800);
+    }
+  } catch {
+    prompt("Copy and send this invite link to your friend:", link);
+  }
+};
+
+window.toggleMember = async function(memberId) {
+  try {
+    await api(`/api/vault/members/${encodeURIComponent(memberId)}/toggle`, { method: "POST" });
     renderState(await api("/api/state"));
+  } catch (err) {
+    alert("Could not update member: " + err.message);
+  }
+};
+
+  document.getElementById("genInviteBtn").addEventListener("click", async e => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "Generating...";
+    try {
+      await api("/api/invites/generate", { method: "POST" });
+      renderState(await api("/api/state"));
+    } catch (err) {
+      alert("Could not generate invite code: " + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "+ Invite Code";
+    }
   });
+
+  document.getElementById("joinVaultForm").addEventListener("submit", async e => {
+    e.preventDefault();
+    const btn = document.getElementById("joinSubmitBtn");
+    const fb = document.getElementById("joinFeedback");
+    btn.disabled = true;
+    btn.textContent = "Verifying with Deriv...";
+    fb.textContent = "";
+    try {
+      const res = await api("/api/vault/join", {
+        method: "POST",
+        body: JSON.stringify({
+          invite_code: document.getElementById("joinCode").value,
+          name: document.getElementById("joinName").value,
+          deriv_pat: document.getElementById("joinPat").value,
+          deriv_app_id: document.getElementById("joinAppId").value,
+          account_mode: document.getElementById("joinMode").value,
+          risk_pct: Number(document.getElementById("joinRisk").value),
+        }),
+      });
+      fb.className = "card-sub pos";
+      fb.textContent = `Connected ${res.member.name} (${res.member.account_id} · $${res.member.balance.toFixed(2)} ${res.member.currency})!`;
+      document.getElementById("joinVaultForm").reset();
+      renderState(await api("/api/state"));
+    } catch (err) {
+      fb.className = "card-sub neg";
+      fb.textContent = "Connection failed: " + err.message;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Verify & Connect Account";
+    }
+  });
+
+  // If opened via an ?invite=LSF-INV-... link, jump directly to Safety & Friends and prefill code
+  const urlInvite = new URLSearchParams(location.search).get("invite");
+  if (urlInvite) {
+    document.getElementById("joinCode").value = urlInvite;
+    setView("vault");
+  }
 
   document.getElementById("backtestForm").addEventListener("submit", async e => {
     e.preventDefault();
