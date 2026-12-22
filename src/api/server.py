@@ -1043,7 +1043,14 @@ async def stream_backtest_api(req: BacktestRunRequest) -> StreamingResponse:
     )
 
 
-GRANULARITY_MAP: dict[str, int] = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600}
+GRANULARITY_MAP: dict[str, int] = {
+    "M1": 60,
+    "M5": 300,
+    "M15": 900,
+    "H1": 3600,
+    "H4": 14400,
+    "D1": 86400,
+}
 
 
 @app.websocket("/ws/live/{symbol}")
@@ -1051,6 +1058,7 @@ async def live_candle_stream(websocket: WebSocket, symbol: str, timeframe: str =
     """Relay real-time Deriv WebSocket historical + live ticking OHLC candles to the browser."""
     await websocket.accept()
     granularity = GRANULARITY_MAP.get(timeframe.upper(), 300)
+    candle_count = 365 if granularity >= 86400 else (720 if granularity >= 14400 else 2000)
     cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
     deriv_url = cfg.deriv.ws_url
 
@@ -1060,7 +1068,7 @@ async def live_candle_stream(websocket: WebSocket, symbol: str, timeframe: str =
                 "ticks_history": symbol,
                 "style": "candles",
                 "granularity": granularity,
-                "count": 2000,
+                "count": candle_count,
                 "end": "latest",
                 "subscribe": 1,
             }

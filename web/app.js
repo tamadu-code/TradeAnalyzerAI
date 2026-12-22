@@ -23,7 +23,7 @@ const FRIENDLY_SYMBOLS = {
   cryBTCUSD: "Bitcoin / USD",
 };
 
-const FRIENDLY_TFS = { M1: "1m", M5: "5m", M15: "15m", H1: "1h" };
+const FRIENDLY_TFS = { M1: "1m", M5: "5m", M15: "15m", H1: "1h", H4: "4h", D1: "1D" };
 
 function friendlySymbol(sym) {
   return FRIENDLY_SYMBOLS[sym] || sym;
