@@ -1569,8 +1569,11 @@ async function init() {
           fb.className = "card-sub mt5-pos";
           fb.textContent = `Connected Deriv account ${oauthAccount || ""} via 1-Click OAuth!`;
         } else {
+          const errDetail = urlParams.get("msg");
           fb.className = "card-sub mt5-neg";
-          fb.textContent = oauthStatus === "cancelled" ? "Deriv sign-in was cancelled." : "Could not complete Deriv sign-in.";
+          fb.textContent = oauthStatus === "cancelled"
+            ? "Deriv sign-in was cancelled."
+            : (errDetail ? `Deriv sign-in error: ${errDetail}` : "Could not complete Deriv sign-in.");
         }
       }
       setView("safety");

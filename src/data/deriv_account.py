@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
 import os
+import secrets
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -41,22 +45,85 @@ def load_dotenv(env_path: Path | None = None) -> dict[str, str]:
 
 
 OAUTH_TOKEN_PREFIX = "oauth:"
+OAUTH2_TOKEN_PREFIX = "oauth2:"
 DERIV_V3_WS_BASE = "wss://ws.derivws.com/websockets/v3"
+DERIV_OAUTH2_AUTH_URL = "https://auth.deriv.com/oauth2/auth"
+DERIV_OAUTH2_TOKEN_URL = "https://auth.deriv.com/oauth2/token"
+
+
+def is_pkce_client_id(app_id: str) -> bool:
+    """Return True for new Deriv Developer Portal alphanumeric OAuth 2.0 client_ids (PKCE flow)."""
+    aid = (app_id or "").strip()
+    return bool(aid) and not aid.isdigit()
+
+
+def is_oauth2_bearer_token(token: str) -> bool:
+    """Return True if `token` is a new Deriv OAuth 2.0 Bearer access token (uses v1 REST + OTP WS)."""
+    return (token or "").strip().startswith(OAUTH2_TOKEN_PREFIX)
 
 
 def is_oauth_token(token: str) -> bool:
-    """Return True if `token` is a Deriv OAuth / classic WS API token rather than a v1 REST `pat_`."""
+    """Return True if `token` is a legacy Deriv WS v3 OAuth/API token (uses `ws.derivws.com/websockets/v3`)."""
     t = (token or "").strip()
     if not t:
         return False
-    return t.startswith(OAUTH_TOKEN_PREFIX) or not t.startswith("pat_")
+    if t.startswith(OAUTH2_TOKEN_PREFIX) or t.startswith("pat_"):
+        return False
+    return True
 
 
 def strip_oauth_prefix(token: str) -> str:
     t = (token or "").strip()
+    if t.startswith(OAUTH2_TOKEN_PREFIX):
+        return t[len(OAUTH2_TOKEN_PREFIX):].strip()
     if t.startswith(OAUTH_TOKEN_PREFIX):
         return t[len(OAUTH_TOKEN_PREFIX):].strip()
     return t
+
+
+def generate_pkce_pair() -> tuple[str, str]:
+    """Generate a RFC 7636 PKCE `(code_verifier, code_challenge)` pair using S256."""
+    verifier = secrets.token_urlsafe(48)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def exchange_deriv_oauth2_code(
+    code: str,
+    client_id: str,
+    redirect_uri: str,
+    code_verifier: str,
+) -> dict[str, Any]:
+    """Exchange an authorization `code` + PKCE `code_verifier` at `https://auth.deriv.com/oauth2/token`."""
+    form = urllib.parse.urlencode(
+        {
+            "grant_type": "authorization_code",
+            "client_id": client_id.strip(),
+            "code": code.strip(),
+            "redirect_uri": redirect_uri.strip(),
+            "code_verifier": code_verifier.strip(),
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        DERIV_OAUTH2_TOKEN_URL,
+        data=form,
+        method="POST",
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+            "User-Agent": "TradeAnalyzerAI/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+            if not payload.get("access_token"):
+                raise RuntimeError(f"Deriv token endpoint did not return access_token: {payload}")
+            return payload
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Deriv OAuth token exchange HTTP {exc.code}: {detail}") from exc
 
 
 async def verify_deriv_oauth_token_async(token: str, app_id: str) -> dict[str, Any]:
@@ -113,6 +180,10 @@ class DerivDemoClient:
         self.mode = cfg.get("DERIV_ACCOUNT_MODE", "demo").lower()
 
     @property
+    def is_oauth2_bearer(self) -> bool:
+        return is_oauth2_bearer_token(self.pat)
+
+    @property
     def is_oauth(self) -> bool:
         return is_oauth_token(self.pat)
 
@@ -122,16 +193,19 @@ class DerivDemoClient:
 
     @property
     def is_configured(self) -> bool:
-        return bool(self.pat and self.app_id)
+        return bool(self.pat and (self.is_oauth2_bearer or self.app_id))
 
     def _headers(self) -> dict[str, str]:
-        return {
-            "Authorization": f"Bearer {self.pat}",
-            "Deriv-App-ID": self.app_id,
+        bearer = self.raw_oauth_token if self.is_oauth2_bearer else self.pat
+        headers = {
+            "Authorization": f"Bearer {bearer}",
             "Accept": "application/json",
             "Content-Type": "application/json",
             "User-Agent": "TradeAnalyzerAI/0.2",
         }
+        if not self.is_oauth2_bearer and self.app_id:
+            headers["Deriv-App-ID"] = self.app_id
+        return headers
 
     def get_accounts(self) -> list[dict[str, Any]]:
         if not self.is_configured:

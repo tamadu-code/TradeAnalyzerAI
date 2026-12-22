@@ -7,6 +7,7 @@ import logging
 import os
 import secrets
 import time
+import urllib.parse
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
@@ -26,8 +27,13 @@ from src.backtest.report import generate_report
 from src.backtest.simulator import BacktestSimulator
 from src.config import load_config
 from src.data.deriv_account import (
+    DERIV_OAUTH2_AUTH_URL,
+    OAUTH2_TOKEN_PREFIX,
     OAUTH_TOKEN_PREFIX,
     DerivDemoClient,
+    exchange_deriv_oauth2_code,
+    generate_pkce_pair,
+    is_pkce_client_id,
     verify_deriv_oauth_token_async,
 )
 from src.data.deriv_client import DerivCandleFetcher
@@ -841,11 +847,14 @@ def auth_me(request: Request) -> dict[str, Any]:
 def deriv_oauth_config(request: Request) -> dict[str, Any]:
     oauth_id = _get_deriv_oauth_app_id()
     base = _public_base_url(request)
+    pkce = is_pkce_client_id(oauth_id)
+    callback_url = f"{base}/api/oauth/deriv/callback"
     return {
         "enabled": bool(oauth_id),
+        "flow": "oauth2_pkce" if pkce else "legacy_implicit",
         "app_id": oauth_id or None,
-        "authorize_url": f"https://oauth.deriv.com/oauth2/authorize?app_id={oauth_id}&l=EN" if oauth_id else None,
-        "callback_url": f"{base}/api/oauth/deriv/callback",
+        "authorize_url": DERIV_OAUTH2_AUTH_URL if pkce else (f"https://oauth.deriv.com/oauth2/authorize?app_id={oauth_id}&l=EN" if oauth_id else None),
+        "callback_url": callback_url,
     }
 
 
@@ -880,10 +889,38 @@ def deriv_oauth_launch(
     clean_mode = "real" if mode.lower() == "real" else "demo"
     clean_src = "android" if src.lower() == "android" else "web"
     is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
-    resp = RedirectResponse(
-        url=f"https://oauth.deriv.com/oauth2/authorize?app_id={oauth_id}&l=EN",
-        status_code=302,
-    )
+    base = _public_base_url(request)
+    callback_url = f"{base}/api/oauth/deriv/callback"
+
+    if is_pkce_client_id(oauth_id):
+        verifier, challenge = generate_pkce_pair()
+        csrf_state = secrets.token_urlsafe(24)
+        qs = urllib.parse.urlencode(
+            {
+                "response_type": "code",
+                "client_id": oauth_id,
+                "redirect_uri": callback_url,
+                "scope": "trade",
+                "state": csrf_state,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            }
+        )
+        auth_url = f"{DERIV_OAUTH2_AUTH_URL}?{qs}"
+        resp = RedirectResponse(url=auth_url, status_code=302)
+        pkce_blob = AUTH_STORE.crypto.encrypt(
+            json.dumps({"v": verifier, "s": csrf_state, "r": callback_url})
+        )
+        if pkce_blob:
+            resp.set_cookie(
+                "tta_oauth_pkce", pkce_blob, httponly=True, samesite="lax", secure=is_https, max_age=600, path="/"
+            )
+    else:
+        resp = RedirectResponse(
+            url=f"https://oauth.deriv.com/oauth2/authorize?app_id={oauth_id}&l=EN",
+            status_code=302,
+        )
+
     resp.set_cookie("tta_oauth_mode", clean_mode, httponly=True, samesite="lax", secure=is_https, max_age=600, path="/")
     resp.set_cookie("tta_oauth_src", clean_src, httponly=True, samesite="lax", secure=is_https, max_age=600, path="/")
     if st:
@@ -893,9 +930,9 @@ def deriv_oauth_launch(
 
 @app.get("/api/oauth/deriv/callback")
 async def deriv_oauth_callback(request: Request) -> Response:
-    """Official Deriv OAuth callback: verifies token over WS, encrypts & saves to user, redirects cleanly."""
+    """Official Deriv OAuth callback: supports both OAuth 2.0 PKCE (`code`) and legacy (`acct1`/`token1`)."""
     oauth_id = _get_deriv_oauth_app_id()
-    accounts = _parse_deriv_oauth_query(request.query_params)
+    qp = request.query_params
     pref_mode = (request.cookies.get("tta_oauth_mode") or "demo").lower()
     src = (request.cookies.get("tta_oauth_src") or "web").lower()
 
@@ -910,51 +947,131 @@ async def deriv_oauth_callback(request: Request) -> Response:
             user = AUTH_STORE.get_user_by_id(str(hp.get("uid", "")))
 
     def _clear_oauth_cookies(r: Response) -> Response:
-        for k in ("tta_oauth_mode", "tta_oauth_src", "tta_oauth_handoff"):
+        for k in ("tta_oauth_mode", "tta_oauth_src", "tta_oauth_handoff", "tta_oauth_pkce"):
             r.delete_cookie(k, path="/")
         return r
 
-    if not accounts:
-        if src == "android":
-            return _clear_oauth_cookies(
-                HTMLResponse(
-                    "<html><body style='background:#0B0E11;color:#E6EDF3;font-family:sans-serif;padding:32px;text-align:center;'>"
-                    "<h2>Deriv Sign-In Cancelled</h2><p>No account tokens were returned. You can close this tab and try again.</p>"
-                    "<a href='tradeanalyzer://oauth-done?status=cancelled' style='display:inline-block;margin-top:16px;padding:12px 22px;background:#2979FF;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold;'>Return to TradeAnalyzerAI</a>"
-                    "</body></html>"
-                )
-            )
-        return _clear_oauth_cookies(RedirectResponse(url="/?oauth=cancelled", status_code=302))
-
-    if user is None:
-        return _clear_oauth_cookies(RedirectResponse(url="/?oauth=login_required", status_code=302))
-
-    chosen = _pick_oauth_account(accounts, pref_mode)
-    try:
-        verified = await verify_deriv_oauth_token_async(chosen["token"], oauth_id)
-    except Exception as exc:
-        err_msg = str(exc)[:140]
+    def _err_resp(msg: str, status_code: int = 400) -> Response:
         if src == "android":
             return _clear_oauth_cookies(
                 HTMLResponse(
                     f"<html><body style='background:#0B0E11;color:#E6EDF3;font-family:sans-serif;padding:32px;text-align:center;'>"
-                    f"<h2>Connection Failed</h2><p>{err_msg}</p>"
+                    f"<h2>Connection Failed</h2><p>{msg}</p>"
                     f"<a href='tradeanalyzer://oauth-done?status=error' style='display:inline-block;margin-top:16px;padding:12px 22px;background:#2979FF;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold;'>Return to App</a>"
                     f"</body></html>",
-                    status_code=400,
+                    status_code=status_code,
                 )
             )
-        return _clear_oauth_cookies(RedirectResponse(url="/?oauth=error", status_code=302))
+        q = urllib.parse.urlencode({"oauth": "error", "msg": msg[:180]})
+        return _clear_oauth_cookies(RedirectResponse(url=f"/?{q}", status_code=302))
 
-    AUTH_STORE.update_user_broker(
-        user_id=user["id"],
-        deriv_pat=f"{OAUTH_TOKEN_PREFIX}{chosen['token']}",
-        deriv_app_id=oauth_id,
-        deriv_account_id=verified["account_id"],
-        account_mode=verified["account_type"],
-        deriv_currency=verified["currency"],
-        deriv_balance=float(verified["balance"]),
-    )
+    # 0. Handle provider error redirect (e.g. user denied consent)
+    if qp.get("error"):
+        err_desc = str(qp.get("error_description") or qp.get("error"))
+        if qp.get("error") == "access_denied":
+            if src == "android":
+                return _clear_oauth_cookies(
+                    HTMLResponse(
+                        "<html><body style='background:#0B0E11;color:#E6EDF3;font-family:sans-serif;padding:32px;text-align:center;'>"
+                        "<h2>Deriv Sign-In Cancelled</h2><p>You cancelled authorization. You can return to the app anytime.</p>"
+                        "<a href='tradeanalyzer://oauth-done?status=cancelled' style='display:inline-block;margin-top:16px;padding:12px 22px;background:#2979FF;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold;'>Return to TradeAnalyzerAI</a>"
+                        "</body></html>"
+                    )
+                )
+            return _clear_oauth_cookies(RedirectResponse(url="/?oauth=cancelled", status_code=302))
+        return _err_resp(err_desc)
+
+    if user is None:
+        return _clear_oauth_cookies(RedirectResponse(url="/?oauth=login_required", status_code=302))
+
+    # 1. Modern Deriv OAuth 2.0 Authorization Code + PKCE Flow (`?code=...&state=...`)
+    auth_code = str(qp.get("code", "") or "").strip()
+    if auth_code:
+        pkce_raw = request.cookies.get("tta_oauth_pkce")
+        try:
+            pkce = json.loads(AUTH_STORE.crypto.decrypt(pkce_raw) or "{}")
+        except Exception:
+            pkce = {}
+        expected_state = str(pkce.get("s", ""))
+        got_state = str(qp.get("state", "") or "").strip()
+        verifier = str(pkce.get("v", ""))
+        redirect_uri = str(pkce.get("r", f"{_public_base_url(request)}/api/oauth/deriv/callback"))
+        if not verifier or (expected_state and got_state != expected_state):
+            return _err_resp("OAuth security check (PKCE/state) expired. Please tap Connect With Deriv again.")
+
+        try:
+            tok_payload = await asyncio.to_thread(
+                exchange_deriv_oauth2_code,
+                auth_code,
+                oauth_id,
+                redirect_uri,
+                verifier,
+            )
+            access_token = str(tok_payload["access_token"]).strip()
+            stored_token = f"{OAUTH2_TOKEN_PREFIX}{access_token}"
+            client = DerivDemoClient(
+                env={
+                    "DERIV_API_BASE": "https://api.derivws.com/trading/v1/options",
+                    "DERIV_PAT": stored_token,
+                    "DERIV_APP_ID": oauth_id,
+                    "DERIV_ACCOUNT_MODE": pref_mode,
+                }
+            )
+            acct_list = await asyncio.to_thread(client.get_accounts)
+            if not acct_list:
+                return _err_resp("No Deriv trading accounts found on this login.")
+            matched = next(
+                (a for a in acct_list if str(a.get("account_type", "")).lower() == pref_mode),
+                acct_list[0],
+            )
+            verified = {
+                "account_id": str(matched["account_id"]),
+                "account_type": str(matched.get("account_type", pref_mode)).lower(),
+                "currency": str(matched.get("currency", "USD")).upper(),
+                "balance": float(matched.get("balance", 0.0)),
+            }
+        except Exception as exc:
+            return _err_resp(str(exc)[:180])
+
+        AUTH_STORE.update_user_broker(
+            user_id=user["id"],
+            deriv_pat=stored_token,
+            deriv_app_id=oauth_id,
+            deriv_account_id=verified["account_id"],
+            account_mode=verified["account_type"],
+            deriv_currency=verified["currency"],
+            deriv_balance=float(verified["balance"]),
+        )
+    else:
+        # 2. Legacy Implicit Flow (`?acct1=...&token1=...&cur1=...`)
+        accounts = _parse_deriv_oauth_query(qp)
+        if not accounts:
+            if src == "android":
+                return _clear_oauth_cookies(
+                    HTMLResponse(
+                        "<html><body style='background:#0B0E11;color:#E6EDF3;font-family:sans-serif;padding:32px;text-align:center;'>"
+                        "<h2>Deriv Sign-In Cancelled</h2><p>No account tokens were returned. You can close this tab and try again.</p>"
+                        "<a href='tradeanalyzer://oauth-done?status=cancelled' style='display:inline-block;margin-top:16px;padding:12px 22px;background:#2979FF;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold;'>Return to TradeAnalyzerAI</a>"
+                        "</body></html>"
+                    )
+                )
+            return _clear_oauth_cookies(RedirectResponse(url="/?oauth=cancelled", status_code=302))
+
+        chosen = _pick_oauth_account(accounts, pref_mode)
+        try:
+            verified = await verify_deriv_oauth_token_async(chosen["token"], oauth_id)
+        except Exception as exc:
+            return _err_resp(str(exc)[:180])
+
+        AUTH_STORE.update_user_broker(
+            user_id=user["id"],
+            deriv_pat=f"{OAUTH_TOKEN_PREFIX}{chosen['token']}",
+            deriv_app_id=oauth_id,
+            deriv_account_id=verified["account_id"],
+            account_mode=verified["account_type"],
+            deriv_currency=verified["currency"],
+            deriv_balance=float(verified["balance"]),
+        )
 
     if src == "android":
         acct = verified["account_id"]

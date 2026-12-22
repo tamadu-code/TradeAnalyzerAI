@@ -437,12 +437,33 @@ def test_mt5_inbuilt_strategies_and_trendline_overlay(tmp_path: Path) -> None:
 
 def test_deriv_oauth_token_and_account_selection() -> None:
     from src.api.server import _parse_deriv_oauth_query, _pick_oauth_account
-    from src.data.deriv_account import is_oauth_token, strip_oauth_prefix
+    from src.data.deriv_account import (
+        DerivDemoClient,
+        generate_pkce_pair,
+        is_oauth2_bearer_token,
+        is_oauth_token,
+        is_pkce_client_id,
+        strip_oauth_prefix,
+    )
 
     assert is_oauth_token("oauth:a1-sampletoken") is True
     assert is_oauth_token("a1-sampletoken") is True
     assert is_oauth_token("pat_abc123456789") is False
+    assert is_oauth_token("oauth2:eyJabc123") is False
+    assert is_oauth2_bearer_token("oauth2:eyJabc123") is True
     assert strip_oauth_prefix("oauth:a1-sampletoken") == "a1-sampletoken"
+    assert strip_oauth_prefix("oauth2:eyJabc123") == "eyJabc123"
+    assert is_pkce_client_id("35eFz90O8IlPZAUMBWCvC") is True
+    assert is_pkce_client_id("1089") is False
+
+    verifier, challenge = generate_pkce_pair()
+    assert len(verifier) >= 43 and len(challenge) >= 40 and "=" not in challenge
+
+    c_oauth2 = DerivDemoClient(env={"DERIV_PAT": "oauth2:tok123", "DERIV_APP_ID": "35eFz90O8IlPZAUMBWCvC"})
+    assert c_oauth2.is_oauth2_bearer is True
+    assert c_oauth2.is_oauth is False
+    assert c_oauth2._headers()["Authorization"] == "Bearer tok123"
+    assert "Deriv-App-ID" not in c_oauth2._headers()
 
     parsed = _parse_deriv_oauth_query(
         {
