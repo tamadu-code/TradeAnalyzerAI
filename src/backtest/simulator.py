@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Callable
 
 from src.config import AppConfig
 from src.engine.forex_session import ForexSessionConfig, ForexSessionSweepEngine
@@ -67,6 +69,7 @@ class BacktestSimulator:
         m5_candles: list[Candle],
         m15_candles: list[Candle],
         h1_candles: list[Candle],
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> BacktestResult:
         if not m5_candles:
             raise ValueError("m5_candles cannot be empty")
@@ -117,10 +120,15 @@ class BacktestSimulator:
         h1_idx = 0
         n_m15 = len(m15_candles)
         n_h1 = len(h1_candles)
+        total_bars = len(m5_candles)
+        emit_every = max(1, total_bars // 60)
+        wins_so_far = 0
+        losses_so_far = 0
 
         for i, bar in enumerate(m5_candles):
             bar_close_ep = bar.close_epoch if bar.close_epoch is not None else bar.epoch + 300
             guardian.on_timestamp(bar_close_ep)
+            latest_trade_event: dict[str, Any] | None = None
 
             # 1a. Check pending LIMIT orders for fills on this bar
             if pending_orders:
@@ -171,6 +179,18 @@ class BacktestSimulator:
                     closed_rec = self._update_position(pos, bar, bar_close_ep, guardian)
                     if closed_rec is not None:
                         closed_trades.append(closed_rec)
+                        if closed_rec.pnl > 0:
+                            wins_so_far += 1
+                        elif closed_rec.pnl < 0:
+                            losses_so_far += 1
+                        latest_trade_event = {
+                            "trade_id": closed_rec.trade_id,
+                            "direction": closed_rec.direction.value,
+                            "pnl": round(closed_rec.pnl, 2),
+                            "r_multiple": round(closed_rec.r_multiple, 2),
+                            "exit_reason": closed_rec.exit_reason,
+                            "date": datetime.fromtimestamp(bar_close_ep, tz=timezone.utc).strftime("%b %d, %Y"),
+                        }
                         equity_curve.append((bar_close_ep, guardian.equity))
                     else:
                         still_open.append(pos)
@@ -247,6 +267,28 @@ class BacktestSimulator:
             # Sample equity curve hourly (every 12 M5 bars)
             if i % 12 == 0:
                 equity_curve.append((bar_close_ep, guardian.equity))
+
+            if progress_cb is not None and (
+                latest_trade_event is not None or i % emit_every == 0 or i == total_bars - 1
+            ):
+                n_tr = len(closed_trades)
+                progress_cb(
+                    {
+                        "stage": "replaying",
+                        "pct": round(((i + 1) / total_bars) * 100.0, 1),
+                        "bars_done": i + 1,
+                        "total_bars": total_bars,
+                        "current_date": datetime.fromtimestamp(bar_close_ep, tz=timezone.utc).strftime("%b %d, %Y"),
+                        "equity": round(guardian.equity, 2),
+                        "net_pnl": round(guardian.equity - self.initial_balance, 2),
+                        "trades": n_tr,
+                        "wins": wins_so_far,
+                        "losses": losses_so_far,
+                        "win_rate_pct": round((wins_so_far / n_tr) * 100.0, 1) if n_tr else 0.0,
+                        "equity_point": {"epoch": bar_close_ep, "equity": round(guardian.equity, 2)},
+                        "latest_trade": latest_trade_event,
+                    }
+                )
 
         # Force-close any open positions at the final bar's close
         last_bar = m5_candles[-1]

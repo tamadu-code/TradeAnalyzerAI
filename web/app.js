@@ -10,6 +10,44 @@ let latestAnalysis = null;
 let latestOpenTrades = [];
 let showAnalysisLevels = false;
 
+const FRIENDLY_SYMBOLS = {
+  R_10: "Volatility 10",
+  R_25: "Volatility 25",
+  R_75: "Volatility 75",
+  R_100: "Volatility 100",
+  frxEURUSD: "EUR / USD",
+  frxGBPUSD: "GBP / USD",
+  frxUSDJPY: "USD / JPY",
+  frxXAUUSD: "Gold / USD",
+};
+
+const FRIENDLY_TFS = { M1: "1m", M5: "5m", M15: "15m", H1: "1h" };
+
+function friendlySymbol(sym) {
+  return FRIENDLY_SYMBOLS[sym] || sym;
+}
+
+function plainExitReason(code) {
+  const map = {
+    TP2: "Main Profit Goal Reached",
+    TP1_FULL: "1st Profit Goal Reached",
+    STOP_LOSS: "Safety Stop Hit",
+    BREAKEVEN_SL: "Closed at Break-Even",
+    END_OF_DATA: "End of Test Period",
+  };
+  return map[code] || code || "Closed";
+}
+
+function plainShortcode(sc) {
+  if (!sc) return "Trade";
+  const m = String(sc).match(/^(MULTUP|MULTDOWN)_(R_\d+|FRX[A-Z]+|[A-Z0-9]+)_/i);
+  if (!m) return sc;
+  const dir = m[1].toUpperCase() === "MULTUP" ? "BUY (Price Up)" : "SELL (Price Down)";
+  let sym = m[2];
+  if (sym.toUpperCase().startsWith("FRX")) sym = "frx" + sym.slice(3).toUpperCase();
+  return `${dir} · ${friendlySymbol(sym)}`;
+}
+
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     headers: { "Content-Type": "application/json" },
@@ -107,7 +145,7 @@ function updateSignalPriceLines() {
           color: "rgba(100, 116, 139, 0.7)",
           lineWidth: 1,
           lineStyle: 3,
-          title: "M5 BOS HIGH",
+          title: "Breakout Ceiling",
         })
       );
     }
@@ -118,7 +156,7 @@ function updateSignalPriceLines() {
           color: "rgba(100, 116, 139, 0.7)",
           lineWidth: 1,
           lineStyle: 3,
-          title: "M5 BOS LOW",
+          title: "Breakout Floor",
         })
       );
     }
@@ -129,7 +167,7 @@ function updateSignalPriceLines() {
           color: "#A855F7",
           lineWidth: 1,
           lineStyle: 2,
-          title: `SWEEP EXT (${latestAnalysis.pending_sweep.direction})`,
+          title: `Price Spike (${latestAnalysis.pending_sweep.direction === "LONG" ? "Up" : "Down"})`,
         })
       );
     }
@@ -146,7 +184,7 @@ function updateSignalPriceLines() {
             color: "#06B6D4",
             lineWidth: 2,
             lineStyle: 0,
-            title: `OPEN #${t.contract_id} ENTRY (${t.profit >= 0 ? "+" : ""}$${t.profit.toFixed(2)})`,
+            title: `Active Trade #${t.contract_id} (${t.profit >= 0 ? "+" : ""}$${t.profit.toFixed(2)})`,
           })
         );
       }
@@ -157,7 +195,7 @@ function updateSignalPriceLines() {
             color: "#EF4444",
             lineWidth: 2,
             lineStyle: 0,
-            title: `SL (#${t.contract_id})`,
+            title: `Safety Stop (#${t.contract_id})`,
           })
         );
       }
@@ -168,20 +206,20 @@ function updateSignalPriceLines() {
             color: "#10B981",
             lineWidth: 2,
             lineStyle: 0,
-            title: `TP (#${t.contract_id})`,
+            title: `Profit Goal (#${t.contract_id})`,
           })
         );
       }
     });
 
-  // 3. Plot active pending L.S.F. signal (Entry, SL, TP1, TP2)
+  // 3. Plot active pending signal (Entry, Safety Stop, 1st Goal, Main Goal)
   if (latestState && latestState.pending_signal && latestState.pending_signal.symbol === currentSymbol) {
     const s = latestState.pending_signal;
     priceLines.push(
-      candleSeries.createPriceLine({ price: s.entry, color: "#06B6D4", lineWidth: 1, lineStyle: 2, title: "SIG ENTRY" }),
-      candleSeries.createPriceLine({ price: s.stop_loss, color: "#EF4444", lineWidth: 1, lineStyle: 0, title: "SIG SL" }),
-      candleSeries.createPriceLine({ price: s.tp1, color: "#10B981", lineWidth: 1, lineStyle: 2, title: "SIG TP1" }),
-      candleSeries.createPriceLine({ price: s.tp2, color: "#10B981", lineWidth: 2, lineStyle: 0, title: "SIG TP2" })
+      candleSeries.createPriceLine({ price: s.entry, color: "#06B6D4", lineWidth: 1, lineStyle: 2, title: "Trade Price" }),
+      candleSeries.createPriceLine({ price: s.stop_loss, color: "#EF4444", lineWidth: 1, lineStyle: 0, title: "Safety Stop" }),
+      candleSeries.createPriceLine({ price: s.tp1, color: "#10B981", lineWidth: 1, lineStyle: 2, title: "1st Goal" }),
+      candleSeries.createPriceLine({ price: s.tp2, color: "#10B981", lineWidth: 2, lineStyle: 0, title: "Main Goal" })
     );
   }
 }
@@ -197,7 +235,7 @@ function connectLiveChart(symbol, timeframe) {
   const title = document.getElementById("chartTitle");
   const priceEl = document.getElementById("livePrice");
   const wsPill = document.getElementById("wsStatusPill");
-  title.textContent = `${symbol} · ${timeframe}`;
+  title.textContent = `${friendlySymbol(symbol)} · ${FRIENDLY_TFS[timeframe] || timeframe}`;
   badge.className = "live-badge";
   badge.innerHTML = `<span class="dot"></span>CONNECTING`;
 
@@ -240,7 +278,7 @@ function connectLiveChart(symbol, timeframe) {
       if (last) priceEl.textContent = last.close.toFixed(precision);
       badge.className = "live-badge connected";
       badge.innerHTML = `<span class="dot"></span>LIVE`;
-      if (wsPill) wsPill.innerHTML = `<span class="dot"></span><span>Deriv WS · Live (${symbol})</span>`;
+      if (wsPill) wsPill.innerHTML = `<span class="dot"></span><span>Live Feed · ${friendlySymbol(symbol)}</span>`;
     } else if (msg.type === "ohlc" && candleSeries) {
       candleSeries.update(msg.candle);
       priceEl.textContent = msg.candle.close.toFixed(precision);
@@ -319,11 +357,12 @@ function renderState(state) {
   if (dailyEl) dailyEl.innerHTML = `0.0% <span class="muted">/ ${rc.daily_loss_lock_pct}%</span>`;
 
   document.getElementById("riskConfigList").innerHTML = `
-    <div class="risk-row"><span>Risk Per Trade (Fixed)</span><strong>${rc.risk_per_trade_pct}%</strong></div>
-    <div class="risk-row"><span>Daily Loss Lock</span><strong>${rc.daily_loss_lock_pct}% (UTC Reset)</strong></div>
-    <div class="risk-row"><span>Max Drawdown Kill-Switch</span><strong>${rc.max_drawdown_kill_pct}% (Hard Halt)</strong></div>
-    <div class="risk-row"><span>Min Risk-to-Reward</span><strong>${rc.min_rr_ratio}R</strong></div>
-    <div class="risk-row"><span>Max Open Per Symbol</span><strong>${rc.max_open_trades_per_symbol}</strong></div>
+    <div class="risk-row"><span>Max Risk Per Trade</span><strong>${rc.risk_per_trade_pct}% of Balance</strong></div>
+    <div class="risk-row"><span>Daily Loss Pause</span><strong>Stops for the day at -${rc.daily_loss_lock_pct}%</strong></div>
+    <div class="risk-row"><span>Emergency Total Loss Stop</span><strong>Full shutdown at -${rc.max_drawdown_kill_pct}%</strong></div>
+    <div class="risk-row"><span>Minimum Reward vs Risk</span><strong>Aim for at least ${rc.min_rr_ratio}x profit</strong></div>
+    <div class="risk-row"><span>Max Active Trades Per Market</span><strong>${rc.max_open_trades_per_symbol} trade at a time</strong></div>
+    <div class="risk-row"><span>Currency Correlation Shield</span><strong>Max 1 USD currency trade at once</strong></div>
   `;
 
   document.getElementById("inviteCodesList").innerHTML = state.invite_codes.length
@@ -499,14 +538,14 @@ async function renderSelectedReport() {
       <tr class="mono">
         <td>#${t.trade_id}</td>
         <td>${t.exit_utc}</td>
-        <td><span class="badge ${t.direction === "LONG" ? "long" : "short"}">${t.direction}</span></td>
-        <td>${Number(t.entry_price).toFixed(t.symbol === "frxEURUSD" ? 5 : 2)}</td>
-        <td>${Number(t.exit_price).toFixed(t.symbol === "frxEURUSD" ? 5 : 2)}</td>
-        <td>${t.exit_reason}</td>
-        <td class="${Number(t.r_multiple) >= 0 ? "pos" : "neg"}">${Number(t.r_multiple) >= 0 ? "+" : ""}${Number(t.r_multiple).toFixed(2)}R</td>
+        <td><span class="badge ${t.direction === "LONG" ? "long" : "short"}">${t.direction === "LONG" ? "BUY (Up)" : "SELL (Down)"}</span></td>
+        <td>${Number(t.entry_price).toFixed(String(t.symbol).startsWith("frx") ? 5 : 2)}</td>
+        <td>${Number(t.exit_price).toFixed(String(t.symbol).startsWith("frx") ? 5 : 2)}</td>
+        <td style="font-family:Inter,sans-serif;">${plainExitReason(t.exit_reason)}</td>
+        <td class="${Number(t.r_multiple) >= 0 ? "pos" : "neg"}">${Number(t.r_multiple) >= 0 ? "+" : ""}${Number(t.r_multiple).toFixed(2)}x</td>
         <td class="${Number(t.pnl) >= 0 ? "pos" : "neg"}">${Number(t.pnl) >= 0 ? "+" : ""}$${Number(t.pnl).toFixed(2)}</td>
       </tr>`).join("")
-    : `<tr><td colspan="8" class="muted center">No trades in this run</td></tr>`;
+    : `<tr><td colspan="8" class="muted center">No trades in this test run</td></tr>`;
 }
 
 function fmtEpochUtc(ep) {
@@ -531,27 +570,27 @@ async function loadDerivTrades(forceRefresh = false) {
       ? open.map(t => `
         <tr class="mono">
           <td>#${t.contract_id}</td>
-          <td>${t.symbol}</td>
-          <td><span class="badge ${t.contract_type === "MULTUP" ? "long" : "short"}">${t.contract_type === "MULTUP" ? "BUY (UP)" : "SELL (DOWN)"}</span></td>
+          <td style="font-family:Inter,sans-serif;">${friendlySymbol(t.symbol)}</td>
+          <td><span class="badge ${t.contract_type === "MULTUP" ? "long" : "short"}">${t.contract_type === "MULTUP" ? "BUY (Up)" : "SELL (Down)"}</span></td>
           <td>$${t.buy_price.toFixed(2)}</td>
-          <td>${t.entry_spot != null ? Number(t.entry_spot).toFixed(3) : "—"}</td>
-          <td>${t.current_spot != null ? Number(t.current_spot).toFixed(3) : "—"}</td>
+          <td>${t.entry_spot != null ? Number(t.entry_spot).toFixed(String(t.symbol).startsWith("frx") ? 5 : 3) : "—"}</td>
+          <td>${t.current_spot != null ? Number(t.current_spot).toFixed(String(t.symbol).startsWith("frx") ? 5 : 3) : "—"}</td>
           <td class="${t.profit >= 0 ? "pos" : "neg"}">${t.profit >= 0 ? "+" : ""}$${t.profit.toFixed(2)} (${t.profit_percentage.toFixed(1)}%)</td>
-          <td><button class="pill" onclick="closeDemoTrade(${t.contract_id}, this)">Close</button></td>
+          <td><button class="pill" onclick="closeDemoTrade(${t.contract_id}, this)">Close Now</button></td>
         </tr>`).join("")
-      : `<tr><td colspan="8" class="muted center">No open positions on Deriv Demo account</td></tr>`;
+      : `<tr><td colspan="8" class="muted center">No active trades right now — the bot is watching the market</td></tr>`;
 
     document.getElementById("closedTradesBody").innerHTML = closed.length
       ? closed.map(t => `
         <tr class="mono">
           <td>#${t.contract_id}</td>
-          <td>${t.shortcode}</td>
+          <td style="font-family:Inter,sans-serif;">${plainShortcode(t.shortcode)}</td>
           <td>$${t.buy_price.toFixed(2)}</td>
           <td>$${t.sell_price.toFixed(2)}</td>
           <td class="${t.profit >= 0 ? "pos" : "neg"}">${t.profit >= 0 ? "+" : ""}$${t.profit.toFixed(2)}</td>
           <td>${fmtEpochUtc(t.sell_time)}</td>
         </tr>`).join("")
-      : `<tr><td colspan="6" class="muted center">No closed trades yet on Deriv Demo account</td></tr>`;
+      : `<tr><td colspan="6" class="muted center">No completed Demo trades yet</td></tr>`;
   } catch (e) {
     document.getElementById("openTradesBody").innerHTML = `<tr><td colspan="8" class="muted center">Unable to load live trades: ${e.message}</td></tr>`;
   }
@@ -642,7 +681,12 @@ async function loadReports(selectRunId = null) {
   allReports = data.reports || [];
   const sel = document.getElementById("reportSelect");
   sel.innerHTML = allReports
-    .map(r => `<option value="${r.run_id}">${r.run_id} (${r.metrics.total_trades}t · PF ${Number(r.metrics.profit_factor).toFixed(2)})</option>`)
+    .map(r => {
+      const m = r.metrics || {};
+      const pf = Number(m.profit_factor || 0);
+      const pfTxt = Number.isFinite(pf) ? pf.toFixed(2) : "∞";
+      return `<option value="${r.run_id}">${friendlySymbol(m.symbol || r.run_id)} · ${m.total_trades || 0} trades · Profit Score ${pfTxt}</option>`;
+    })
     .join("");
   if (selectRunId) sel.value = selectRunId;
   await renderSelectedReport();
@@ -834,13 +878,45 @@ window.toggleMember = async function(memberId) {
   document.getElementById("backtestForm").addEventListener("submit", async e => {
     e.preventDefault();
     const btn = document.getElementById("btRunBtn");
+    const sym = document.getElementById("btSymbol").value;
+    const card = document.getElementById("btLiveCard");
+    const titleEl = document.getElementById("btLiveTitle");
+    const badgeEl = document.getElementById("btLiveBadge");
+    const msgEl = document.getElementById("btLiveMsg");
+    const pctEl = document.getElementById("btLivePct");
+    const barEl = document.getElementById("btLiveBar");
+    const eqEl = document.getElementById("btLiveEquity");
+    const pnlEl = document.getElementById("btLivePnl");
+    const trEl = document.getElementById("btLiveTrades");
+    const wrEl = document.getElementById("btLiveWr");
+    const feedEl = document.getElementById("btLiveFeed");
+
     btn.disabled = true;
-    btn.textContent = "Fetching & Running...";
+    btn.textContent = "Simulation Running...";
+    card.style.display = "block";
+    titleEl.textContent = `Testing ${friendlySymbol(sym)} (Past 6 Months)`;
+    badgeEl.className = "live-badge connected";
+    badgeEl.innerHTML = `<span class="dot"></span>LIVE REPLAY`;
+    msgEl.textContent = `Connecting to simulation engine for ${friendlySymbol(sym)}...`;
+    pctEl.textContent = "0%";
+    barEl.style.width = "0%";
+    barEl.className = "bar-fill cyan";
+    eqEl.textContent = "$1,000.00";
+    pnlEl.textContent = "$0.00";
+    pnlEl.className = "";
+    trEl.textContent = "0";
+    wrEl.textContent = "0% (0W / 0L)";
+    feedEl.innerHTML = `<div class="muted">Starting 6-month market replay...</div>`;
+
+    const liveCurve = [{ epoch: 0, equity: 1000.0 }];
+    const feedLines = [];
+
     try {
-      const res = await api("/api/backtest/run", {
+      const resp = await fetch("/api/backtest/stream", {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          symbol: document.getElementById("btSymbol").value,
+          symbol: sym,
           months: 6,
           balance: 1000,
           entry_mode: document.getElementById("btEntryMode").value,
@@ -850,17 +926,94 @@ window.toggleMember = async function(memberId) {
           use_session_filter: document.getElementById("btSession").checked,
         }),
       });
-      await loadReports(res.run_id);
+      if (!resp.ok || !resp.body) {
+        throw new Error(await resp.text());
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let finalRunId = null;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop() || "";
+
+        for (const chunk of parts) {
+          const line = chunk.trim();
+          if (!line.startsWith("data:")) continue;
+          const ev = JSON.parse(line.slice(5).trim());
+
+          if (ev.type === "status") {
+            msgEl.textContent = ev.message;
+            pctEl.textContent = `${Math.round(ev.pct || 0)}%`;
+            barEl.style.width = `${Math.min(100, ev.pct || 0)}%`;
+          } else if (ev.type === "progress") {
+            pctEl.textContent = `${Math.round(ev.pct)}%`;
+            barEl.style.width = `${Math.min(100, ev.pct)}%`;
+            msgEl.textContent = `Replaying ${ev.current_date} · ${ev.bars_done.toLocaleString()} of ${ev.total_bars.toLocaleString()} price bars checked`;
+            eqEl.textContent = `$${Number(ev.equity).toFixed(2)}`;
+            pnlEl.textContent = `${ev.net_pnl >= 0 ? "+" : ""}$${Number(ev.net_pnl).toFixed(2)}`;
+            pnlEl.className = ev.net_pnl >= 0 ? "pos" : "neg";
+            trEl.textContent = String(ev.trades);
+            wrEl.textContent = `${Number(ev.win_rate_pct).toFixed(1)}% (${ev.wins}W / ${ev.losses}L)`;
+
+            if (ev.equity_point) {
+              liveCurve.push(ev.equity_point);
+              drawEquityCurve({
+                initial_balance: 1000,
+                final_equity: ev.equity,
+                equity_curve: liveCurve,
+              });
+            }
+            if (ev.latest_trade) {
+              const lt = ev.latest_trade;
+              const dirTxt = lt.direction === "LONG" ? "BUY (Up)" : "SELL (Down)";
+              const cls = lt.pnl >= 0 ? "pos" : "neg";
+              const sign = lt.pnl >= 0 ? "+" : "";
+              feedLines.unshift(
+                `<div class="bt-feed-row">
+                  <span><strong>${lt.date}</strong> · Trade #${lt.trade_id} · ${dirTxt} · ${plainExitReason(lt.exit_reason)}</span>
+                  <strong class="mono ${cls}">${sign}$${Number(lt.pnl).toFixed(2)}</strong>
+                </div>`
+              );
+              feedEl.innerHTML = feedLines.slice(0, 12).join("");
+            }
+          } else if (ev.type === "complete") {
+            finalRunId = ev.run_id;
+            const m = ev.metrics || {};
+            pctEl.textContent = "100%";
+            barEl.style.width = "100%";
+            barEl.className = `bar-fill ${(m.net_pnl || 0) >= 0 ? "emerald" : "coral"}`;
+            badgeEl.innerHTML = `<span class="dot"></span>FINISHED`;
+            const verdict = (m.net_pnl || 0) >= 0
+              ? `Finished! Made +$${Number(m.net_pnl).toFixed(2)} across ${m.total_trades} simulated trades (${Number(m.win_rate_pct).toFixed(1)}% wins).`
+              : `Finished — lost $${Math.abs(Number(m.net_pnl || 0)).toFixed(2)} across ${m.total_trades} simulated trades (${Number(m.win_rate_pct).toFixed(1)}% wins).`;
+            msgEl.textContent = verdict;
+          } else if (ev.type === "error") {
+            throw new Error(ev.message || "Simulation failed");
+          }
+        }
+      }
+
+      if (finalRunId) {
+        await loadReports(finalRunId);
+      }
     } catch (err) {
-      let msg = err.message || "Backtest failed";
+      let msg = err.message || "Simulation failed";
       try {
         const parsed = JSON.parse(msg);
         if (parsed && parsed.detail) msg = parsed.detail;
       } catch (_) {}
-      alert("Backtest error: " + msg);
+      badgeEl.className = "live-badge";
+      badgeEl.innerHTML = `<span class="dot"></span>STOPPED`;
+      msgEl.textContent = "Could not finish simulation: " + msg;
     } finally {
       btn.disabled = false;
-      btn.textContent = "Run Backtest";
+      btn.textContent = "Start Simulation";
     }
   });
 
@@ -896,13 +1049,14 @@ window.toggleMember = async function(memberId) {
       latestAnalysis = analysis;
       updateSignalPriceLines();
       if (live.running && live.warmed_up) {
-        document.getElementById("sigSymbol").textContent = live.symbol;
-        const activeList = (live.active_symbols || [live.symbol]).join(", ");
+        document.getElementById("sigSymbol").textContent = friendlySymbol(live.symbol);
+        const activeList = (live.active_symbols || [live.symbol]).map(friendlySymbol).join(", ");
         const trendTxt = live.h1_bias === "LONG" ? "Going Up" : (live.h1_bias === "SHORT" ? "Going Down" : "Sideways");
-        document.getElementById("sigLiq").textContent = `Watching ${live.active_m15_pools} key price zones on ${live.symbol} (Active: ${activeList})`;
-        document.getElementById("sigStr").textContent = `Overall 1-Hour Trend: ${trendTxt}`;
+        const pricePrec = String(live.symbol).startsWith("frx") ? 5 : 2;
+        document.getElementById("sigLiq").textContent = `Watching ${live.active_m15_pools} key price zones on ${friendlySymbol(live.symbol)} (Monitoring: ${activeList})`;
+        document.getElementById("sigStr").textContent = `Overall Market Direction: ${trendTxt}`;
         if (analysis.m5_atr != null && (!latestState || !latestState.pending_signal)) {
-          document.getElementById("sigFlow").textContent = `Typical 5-min price move: ±${analysis.m5_atr.toFixed(2)} · Auto-Trade Ready`;
+          document.getElementById("sigFlow").textContent = `Normal price swing: ±${analysis.m5_atr.toFixed(pricePrec)} · Auto-Trade Ready`;
         }
       }
       const logRows = analysis.analysis_log || [];
@@ -910,10 +1064,10 @@ window.toggleMember = async function(memberId) {
         ? logRows.map(ev => `
           <tr class="mono">
             <td>${ev.time}</td>
-            <td><span class="badge ${ev.stage === "SIGNAL" ? "long" : ev.stage === "LIQUIDITY" ? "status" : "cyan"}">${ev.symbol ? `${ev.symbol} · ` : ""}${ev.stage}</span></td>
+            <td><span class="badge ${ev.stage === "TRADE FOUND" ? "long" : ev.stage === "OPPORTUNITY" ? "status" : "cyan"}">${ev.symbol ? `${friendlySymbol(ev.symbol)} · ` : ""}${ev.stage}</span></td>
             <td style="font-family:Inter,sans-serif;white-space:normal;min-width:220px;">${ev.message}</td>
           </tr>`).join("")
-        : `<tr><td colspan="3" class="muted center">Waiting for live scanner events...</td></tr>`;
+        : `<tr><td colspan="3" class="muted center">Waiting for the bot's next market check...</td></tr>`;
     } catch { /* ignore transient poll errors */ }
   };
   refreshLiveTelemetry();

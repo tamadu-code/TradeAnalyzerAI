@@ -261,6 +261,30 @@ body {
   padding: 10px; display: flex; justify-content: space-between; font-size: 13px;
 }
 
+/* Live Simulation Progress Card */
+.bt-live-card { border-color: rgba(6, 182, 212, 0.45); }
+.bt-pct-label { font-size: 20px; font-weight: 700; color: var(--cyan); }
+.bt-progress-bar { height: 10px; margin: 10px 0 14px; }
+.bt-progress-bar .bar-fill { transition: width 0.15s ease-out; }
+.bt-live-stats {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px;
+}
+.bt-stat-box {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.bt-stat-box span { font-size: 11px; color: var(--muted); font-family: Inter, sans-serif; }
+.bt-stat-box strong { font-size: 15px; }
+.bt-live-feed {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+  max-height: 150px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; font-size: 12px;
+}
+.bt-feed-row { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px solid rgba(31, 41, 55, 0.45); padding-bottom: 5px; }
+.bt-feed-row:last-child { border-bottom: none; padding-bottom: 0; }
+@media (max-width: 980px) {
+  .bt-live-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 /* Vault */
 .risk-list, .invite-list, .member-list { display: flex; flex-direction: column; gap: 8px; }
 .risk-row, .invite-row, .member-row {

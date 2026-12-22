@@ -13,7 +13,7 @@ from typing import Any
 import websockets
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -883,6 +883,156 @@ async def run_backtest_api(req: BacktestRunRequest) -> dict[str, Any]:
         return {"run_id": run_dir.name, "metrics": metrics}
 
     return await asyncio.to_thread(_run_sim)
+
+
+@app.post("/api/backtest/stream")
+async def stream_backtest_api(req: BacktestRunRequest) -> StreamingResponse:
+    """Stream real-time fetch + bar-by-bar backtest progress as Server-Sent Events (SSE)."""
+    cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
+    if req.symbol not in cfg.symbols:
+        raise HTTPException(status_code=400, detail=f"Unsupported symbol: {req.symbol}")
+
+    sym_name = cfg.symbols[req.symbol].name
+
+    async def event_gen():
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def _push(payload: dict[str, Any]) -> None:
+            loop.call_soon_threadsafe(queue.put_nowait, payload)
+
+        async def _worker() -> None:
+            try:
+                c_dir = PROJECT_ROOT / DEFAULT_CACHE_DIR
+                try:
+                    await queue.put(
+                        {
+                            "type": "status",
+                            "stage": "loading",
+                            "pct": 5,
+                            "message": f"Loading saved 6-month price history for {sym_name}...",
+                        }
+                    )
+                    m5_df = load_candles(req.symbol, "M5", c_dir)
+                except FileNotFoundError:
+                    await queue.put(
+                        {
+                            "type": "status",
+                            "stage": "fetching",
+                            "pct": 3,
+                            "message": f"Downloading 6 months of {sym_name} prices from Deriv (saved for instant future runs)...",
+                        }
+                    )
+                    est_total = max(10000, int(req.months * 7000))
+
+                    def _fetch_cb(batch_num: int, total_loaded: int) -> None:
+                        pct = min(38.0, 5.0 + (total_loaded / est_total) * 33.0)
+                        _push(
+                            {
+                                "type": "status",
+                                "stage": "fetching",
+                                "pct": round(pct, 1),
+                                "message": f"Downloading {sym_name} prices from Deriv — {total_loaded:,} price bars loaded (batch {batch_num})...",
+                            }
+                        )
+
+                    fetcher = DerivCandleFetcher(config=cfg.deriv)
+                    m5_df = await fetcher.fetch_candles(
+                        symbol=req.symbol,
+                        timeframe="M5",
+                        months=req.months,
+                        progress_cb=_fetch_cb,
+                    )
+                    if m5_df.empty:
+                        await queue.put({"type": "error", "message": f"No price history returned for {sym_name}."})
+                        return
+                    save_candles(m5_df, req.symbol, "M5", c_dir)
+
+                await queue.put(
+                    {
+                        "type": "status",
+                        "stage": "preparing",
+                        "pct": 40,
+                        "message": f"Preparing {len(m5_df):,} price bars for {sym_name} simulation...",
+                    }
+                )
+
+                def _run_sim_with_progress() -> dict[str, Any]:
+                    max_ep = int(m5_df["epoch"].max())
+                    min_ep = max_ep - int(req.months * 30 * 86400)
+                    sliced = m5_df[m5_df["epoch"] >= min_ep].reset_index(drop=True)
+                    m15_df = resample_m5_to_htf(sliced, "M15")
+                    h1_df = resample_m5_to_htf(sliced, "H1")
+
+                    if is_forex_symbol(req.symbol):
+                        fx_cfg, tm_cfg = LEARNER.build_fx_breakout_config(
+                            req.symbol, LIVE_SYMBOL_PROFILES.get(req.symbol)
+                        )
+                        mapped_mode = "LIMIT_RETEST" if req.entry_mode == "LIMIT_RETRACE" else req.entry_mode
+                        if mapped_mode in ("MARKET", "LIMIT_RETEST"):
+                            fx_cfg = replace(fx_cfg, entry_mode=mapped_mode)
+                        fx_cfg = replace(fx_cfg, use_h4_trend_filter=req.use_h1_ema_filter)
+                        tm_cfg = replace(tm_cfg, tp2_r=req.tp2_r)
+                        run_cfg = replace(cfg, trade_management=tm_cfg)
+                        sim = BacktestSimulator(
+                            run_cfg,
+                            symbol=req.symbol,
+                            initial_balance=req.balance,
+                            strategy="forex_asian_breakout",
+                            fx_breakout_config=fx_cfg,
+                        )
+                        tag = f"fx_{fx_cfg.entry_mode.lower()}"
+                    else:
+                        new_lsf = replace(
+                            cfg.lsf,
+                            entry_mode=req.entry_mode,
+                            use_h1_ema_filter=req.use_h1_ema_filter,
+                            use_session_filter=req.use_session_filter,
+                            min_confluence_score=req.min_confluence_score,
+                        )
+                        new_tm = replace(cfg.trade_management, tp2_r=req.tp2_r, tp1_r=min(1.5, req.tp2_r * 0.5))
+                        run_cfg = replace(cfg, lsf=new_lsf, trade_management=new_tm)
+                        sim = BacktestSimulator(run_cfg, symbol=req.symbol, initial_balance=req.balance)
+                        tag = req.entry_mode.lower()
+
+                    def _sim_cb(ev: dict[str, Any]) -> None:
+                        scaled_pct = round(40.0 + (float(ev["pct"]) * 0.58), 1)
+                        _push({**ev, "type": "progress", "pct": scaled_pct, "symbol_name": sym_name})
+
+                    result = sim.run(
+                        m5_candles=dataframe_to_candles(sliced, "M5"),
+                        m15_candles=dataframe_to_candles(m15_df, "M15"),
+                        h1_candles=dataframe_to_candles(h1_df, "H1"),
+                        progress_cb=_sim_cb,
+                    )
+                    label = f"{req.symbol}_{tag}_{datetime.now(tz=timezone.utc).strftime('%H%M%S')}"
+                    run_dir, _ = generate_report(result, output_dir=REPORTS_DIR, run_label=label)
+                    metrics = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
+                    return {"run_id": run_dir.name, "metrics": metrics}
+
+                done_payload = await asyncio.to_thread(_run_sim_with_progress)
+                await queue.put({"type": "complete", "pct": 100, **done_payload})
+            except Exception as exc:
+                await queue.put({"type": "error", "message": str(exc)})
+            finally:
+                await queue.put(None)
+
+        worker_task = asyncio.create_task(_worker())
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                yield f"data: {json.dumps(item)}\n\n"
+        finally:
+            if not worker_task.done():
+                worker_task.cancel()
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 GRANULARITY_MAP: dict[str, int] = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600}
