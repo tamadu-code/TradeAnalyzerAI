@@ -22,7 +22,16 @@ def load_dotenv(env_path: Path | None = None) -> dict[str, str]:
             k, v = line.split("=", 1)
             values[k.strip()] = v.strip().strip('"').strip("'")
     # OS environment overrides .env
-    for key in ("DERIV_API_BASE", "DERIV_PAT", "DERIV_APP_ID", "DERIV_ACCOUNT_MODE"):
+    for key in (
+        "DERIV_WS_URL",
+        "DERIV_API_BASE",
+        "DERIV_PAT",
+        "DERIV_APP_ID",
+        "DERIV_ACCOUNT_MODE",
+        "DERIV_OAUTH_APP_ID",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_CHAT_ID",
+    ):
         if key in os.environ and os.environ[key]:
             values[key] = os.environ[key]
     return values

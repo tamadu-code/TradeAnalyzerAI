@@ -5,6 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TradeAnalyzerAI — Smart Auto-Trader</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <meta name="theme-color" content="#0B0E14" id="metaThemeColor" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <script>
+    (function(){
+      var pref = localStorage.getItem("tta_theme") || "auto";
+      var dark = pref === "dark" || (pref === "auto" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    })();
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -12,6 +23,138 @@
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
+  <!-- Auth & 1-Click Friend Onboarding Overlay (shown when signed out or first-time Owner setup) -->
+  <div class="auth-overlay" id="authOverlay" style="display:none;">
+    <div class="auth-shell">
+      <div class="auth-header">
+        <div class="brand">
+          <div class="brand-mark">AI</div>
+          <div>
+            <div class="brand-name">TradeAnalyzerAI</div>
+            <div class="brand-sub">Smart Auto-Trading Assistant</div>
+          </div>
+        </div>
+        <div class="theme-switch" data-theme-switcher>
+          <button type="button" class="theme-btn" data-theme-val="auto">Auto</button>
+          <button type="button" class="theme-btn" data-theme-val="light">Light</button>
+          <button type="button" class="theme-btn" data-theme-val="dark">Dark</button>
+        </div>
+      </div>
+
+      <div class="auth-grid">
+        <div class="auth-card">
+          <div class="auth-tabs" id="authTabs">
+            <button type="button" class="pill active" id="tabSignIn">Sign In</button>
+            <button type="button" class="pill" id="tabInvite">Join With Invite Code</button>
+          </div>
+
+          <!-- First-Time Owner Setup -->
+          <form class="auth-form" id="ownerSetupForm" style="display:none;">
+            <div>
+              <h2 class="card-title">Claim Your Owner Admin Account</h2>
+              <div class="card-sub">Create your private Owner login once to protect your live bot, balance, and friend invites.</div>
+            </div>
+            <label>Your Full Name
+              <input type="text" id="ownerName" placeholder="e.g. Tamadu Orukari" required />
+            </label>
+            <label>Email Address
+              <input type="email" id="ownerEmail" placeholder="you@example.com" required />
+            </label>
+            <label>Password (min 6 characters)
+              <input type="password" id="ownerPass" minlength="6" required />
+            </label>
+            <div class="auth-err" id="ownerSetupErr"></div>
+            <button type="submit" class="btn-approve" id="ownerSetupBtn">Create Owner Account</button>
+          </form>
+
+          <!-- Standard Sign In -->
+          <form class="auth-form" id="loginForm">
+            <div>
+              <h2 class="card-title">Welcome Back</h2>
+              <div class="card-sub">Sign in to view your personal dashboard, trades, and safety controls.</div>
+            </div>
+            <label>Email Address
+              <input type="email" id="loginEmail" placeholder="you@example.com" required />
+            </label>
+            <label>Password
+              <input type="password" id="loginPass" required />
+            </label>
+            <div class="auth-err" id="loginErr"></div>
+            <button type="submit" class="btn-primary" id="loginBtn">Sign In</button>
+          </form>
+
+          <!-- Invited Friend Onboarding -->
+          <form class="auth-form" id="friendRegisterForm" style="display:none;">
+            <div>
+              <h2 class="card-title">Join With an Invite Code</h2>
+              <div class="card-sub">Your money stays 100% inside your own Deriv account — you can pause anytime with 1 tap.</div>
+            </div>
+            <label>Invite Code
+              <input type="text" id="regInviteCode" placeholder="LSF-INV-XXXX-XXXX" required />
+            </label>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+              <label>Your Name
+                <input type="text" id="regName" placeholder="e.g. Chidi" required />
+              </label>
+              <label>Email Address
+                <input type="email" id="regEmail" placeholder="friend@example.com" required />
+              </label>
+            </div>
+            <label>Create Password (min 6 characters)
+              <input type="password" id="regPass" minlength="6" required />
+            </label>
+            <label>Choose Your Safety Risk Per Trade
+              <div class="risk-cards" id="regRiskCards">
+                <button type="button" class="risk-card-opt" data-risk="0.25"><strong>Safe · 0.25%</strong>Smallest swings</button>
+                <button type="button" class="risk-card-opt selected" data-risk="0.5"><strong>Balanced · 0.50%</strong>Recommended</button>
+                <button type="button" class="risk-card-opt" data-risk="1.0"><strong>Standard · 1.0%</strong>Maximum allowed</button>
+              </div>
+              <input type="hidden" id="regRiskVal" value="0.5" />
+            </label>
+            <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px;">
+              <strong style="font-size:13px;">Connect Your Deriv Account (Optional — can also do later)</strong>
+              <span class="card-sub" style="margin-top:0;">1) Sign in to Deriv &rarr; Settings &rarr; API Token (enable <em>Read + Trade</em> only, never Admin/Payments). 2) Paste Token &amp; App ID below.</span>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                <label>Deriv Access Token
+                  <input type="password" id="regPat" placeholder="pat_... (optional now)" />
+                </label>
+                <label>Deriv App ID
+                  <input type="text" id="regAppId" placeholder="App ID (optional now)" />
+                </label>
+              </div>
+              <label>Account Type
+                <select id="regAccMode">
+                  <option value="demo">Demo Practice Account (Recommended)</option>
+                  <option value="real">Real Live Account</option>
+                </select>
+              </label>
+            </div>
+            <label style="flex-direction:row;align-items:flex-start;gap:8px;color:var(--text);font-size:12px;">
+              <input type="checkbox" id="regDisclosure" checked required style="margin-top:2px;" />
+              <span>I understand TradeAnalyzerAI is automated software (not financial advice) and past simulations do not guarantee future profits.</span>
+            </label>
+            <div class="auth-err" id="regErr"></div>
+            <button type="submit" class="btn-approve" id="regSubmitBtn">Create Account &amp; Enter Dashboard</button>
+          </form>
+        </div>
+
+        <div class="auth-card">
+          <div>
+            <span class="badge long">100% NON-CUSTODIAL</span>
+            <h2 class="card-title" style="margin-top:8px;">Your Permanent Safety Promise</h2>
+            <div class="card-sub">Built for peace of mind — even if you have never traded before.</div>
+          </div>
+          <div class="promise-list">
+            <div class="promise-item"><span class="promise-icon">&#10003;</span><div><strong>Funds never leave your Deriv account</strong><div class="card-sub">Tokens are AES-encrypted on our server and never allow withdrawals.</div></div></div>
+            <div class="promise-item"><span class="promise-icon">&#10003;</span><div><strong>Automatic Daily Loss Pause (-3%)</strong><div class="card-sub">If a bad day ever happens, the bot stops automatically until tomorrow.</div></div></div>
+            <div class="promise-item"><span class="promise-icon">&#10003;</span><div><strong>Emergency Total Loss Shield (-10%)</strong><div class="card-sub">Hard account protection that the AI can never override.</div></div></div>
+            <div class="promise-item"><span class="promise-icon">&#10003;</span><div><strong>1-Tap Pause Anytime</strong><div class="card-sub">Pause or resume your personal bot instantly from desktop or phone.</div></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="app-shell">
     <!-- Desktop Sidebar -->
     <aside class="sidebar">
@@ -33,12 +176,18 @@
           <span class="dot"></span>
           <span>Live Market Feed · Ready</span>
         </div>
+        <div class="theme-switch" data-theme-switcher title="Choose App Theme (Follow Device, Light, or Dark)">
+          <button type="button" class="theme-btn" data-theme-val="auto">Auto</button>
+          <button type="button" class="theme-btn" data-theme-val="light">Light</button>
+          <button type="button" class="theme-btn" data-theme-val="dark">Dark</button>
+        </div>
         <div class="user-badge">
-          <div class="avatar">OW</div>
+          <div class="avatar" id="userAvatar">OW</div>
           <div>
-            <div class="user-name">Owner Admin</div>
-            <div class="user-role">Private · Owner &amp; Friends</div>
+            <div class="user-name" id="userNameLabel">Owner Admin</div>
+            <div class="user-role" id="userRoleLabel">Private · Owner &amp; Friends</div>
           </div>
+          <button type="button" class="btn-logout" id="logoutBtn" style="display:none;">Sign Out</button>
         </div>
       </div>
     </aside>
@@ -54,6 +203,11 @@
           </div>
         </div>
         <div class="topbar-right">
+          <div class="theme-switch" data-theme-switcher style="display:inline-flex;">
+            <button type="button" class="theme-btn" data-theme-val="auto">Auto</button>
+            <button type="button" class="theme-btn" data-theme-val="light">Light</button>
+            <button type="button" class="theme-btn" data-theme-val="dark">Dark</button>
+          </div>
           <button class="kill-btn" id="killSwitchBtn">STOP ALL TRADING</button>
         </div>
       </header>
@@ -455,11 +609,11 @@
               </button>
             </div>
 
-            <div class="card">
+            <div class="card" id="ownerFriendsCard">
               <div class="card-head">
                 <div>
                   <h2 class="card-title">Private Friends Invite List</h2>
-                  <div class="card-sub">Create a single-use link to invite a friend — each friend connects their own Deriv account</div>
+                  <div class="card-sub">Create a single-use link to invite a friend — each friend gets their own private login and encrypted Deriv vault</div>
                 </div>
                 <button type="button" class="btn-primary sm" id="genInviteBtn">+ Invite Code</button>
               </div>
@@ -469,22 +623,32 @@
             </div>
           </div>
 
-          <!-- Friend Onboarding Form -->
-          <div class="card">
+          <!-- Personal Friend Controls & Broker Connection Card -->
+          <div class="card" id="mySettingsCard">
             <div class="card-head">
               <div>
-                <h2 class="card-title">Join With an Invite Code &amp; Connect Your Own Deriv Account</h2>
-                <div class="card-sub">Invited friends enter their code and Deriv credentials here. Tokens are verified live and stored securely on the server (never shown in the browser).</div>
+                <h2 class="card-title">My Personal Risk, Phone Alerts &amp; Deriv Broker</h2>
+                <div class="card-sub">Adjust your own risk per trade, link Telegram alerts, or connect/update your personal Deriv account (encrypted with AES on the server).</div>
               </div>
-              <span class="badge cyan">FRIEND SETUP</span>
+              <span class="badge cyan" id="myBrokerBadge">ACCOUNT SETTINGS</span>
             </div>
+            <form class="bt-form" id="mySettingsForm" style="margin-bottom:16px;">
+              <label>My Risk Per Trade (%)
+                <select id="myRiskSelect">
+                  <option value="0.25">Safe · 0.25% per trade</option>
+                  <option value="0.5" selected>Balanced · 0.50% per trade</option>
+                  <option value="0.75">Moderate · 0.75% per trade</option>
+                  <option value="1.0">Standard · 1.00% max</option>
+                </select>
+              </label>
+              <label>Telegram Chat ID (for personal phone alerts)
+                <input type="text" id="myTelegramId" placeholder="Optional e.g. 123456789" style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font-size:13px;" />
+              </label>
+              <button type="submit" class="btn-primary" id="mySettingsBtn">Save My Settings</button>
+            </form>
+            <div id="mySettingsFeedback" class="card-sub" style="margin-bottom:12px;"></div>
+
             <form class="bt-form" id="joinVaultForm">
-              <label>Invite Code
-                <input type="text" id="joinCode" placeholder="LSF-INV-XXXX-XXXX" required style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font-size:13px;" />
-              </label>
-              <label>Your Name
-                <input type="text" id="joinName" placeholder="e.g. Chidi" required style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font-size:13px;" />
-              </label>
               <label>Deriv Access Token (pat_...)
                 <input type="password" id="joinPat" placeholder="pat_..." required style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font-size:13px;" />
               </label>
@@ -497,10 +661,7 @@
                   <option value="real">Real Live Account</option>
                 </select>
               </label>
-              <label>Max Risk Per Trade (%)
-                <input type="number" id="joinRisk" value="0.5" min="0.25" max="1.0" step="0.25" />
-              </label>
-              <button type="submit" class="btn-approve" id="joinSubmitBtn">Verify &amp; Connect Account</button>
+              <button type="submit" class="btn-approve" id="joinSubmitBtn">Verify &amp; Save My Deriv Broker</button>
             </form>
             <div id="joinFeedback" class="card-sub" style="margin-top:10px;"></div>
           </div>

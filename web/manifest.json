@@ -1,0 +1,17 @@
+{
+  "name": "TradeAnalyzerAI — Smart Auto-Trader",
+  "short_name": "TradeAnalyzerAI",
+  "description": "Autonomous trading assistant with permanent safety shields",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B0E14",
+  "theme_color": "#06B6D4",
+  "icons": [
+    {
+      "src": "/static/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

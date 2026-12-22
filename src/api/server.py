@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import json
+import os
 import secrets
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
@@ -11,11 +12,13 @@ from pathlib import Path
 from typing import Any
 
 import websockets
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+
+from src.auth.store import AuthStore
 
 from src.backtest.report import generate_report
 from src.backtest.simulator import BacktestSimulator
@@ -50,7 +53,9 @@ SCANNERS: dict[str, LiveLSFScanner] = {}
 EXECUTOR = DerivDemoExecutor()
 NOTIFIER = AlertNotifier()
 LEARNER = AutonomousLearner()
+AUTH_STORE = AuthStore()
 _LEARN_TASK: asyncio.Task[None] | None = None
+SESSION_COOKIE_NAME = "tta_session"
 
 # Per-symbol walk-forward validated live overrides (from 6-month 65/35 OOS sweeps)
 LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
@@ -175,31 +180,30 @@ async def _auto_execute_demo(sig: TradeSignal) -> None:
             stop_loss_usd=risk_usd,
             take_profit_usd=tp_usd,
         )
-        # Also execute for every active invited friend who connected their own Deriv account
-        for member in list(STATE.members):
-            if not member.get("active"):
-                continue
-            secret_creds = STATE.member_secrets.get(member["id"])
-            if not secret_creds:
+        # Also execute for every active invited friend stored in Postgres/SQLite (encrypted creds)
+        for friend in AUTH_STORE.list_active_friends_with_creds():
+            pat = friend.get("_deriv_pat")
+            app_id = friend.get("_deriv_app_id")
+            if not pat or not app_id:
                 continue
             try:
                 f_client = DerivDemoClient(
                     env={
                         "DERIV_API_BASE": "https://api.derivws.com/trading/v1/options",
-                        "DERIV_PAT": secret_creds["deriv_pat"],
-                        "DERIV_APP_ID": secret_creds["deriv_app_id"],
-                        "DERIV_ACCOUNT_MODE": member.get("account_mode", "demo"),
+                        "DERIV_PAT": pat,
+                        "DERIV_APP_ID": app_id,
+                        "DERIV_ACCOUNT_MODE": friend.get("account_mode", "demo"),
                     }
                 )
                 f_exec = DerivDemoExecutor(demo_client=f_client)
                 f_accounts = f_client.get_accounts()
                 target_acc = next(
-                    (a for a in f_accounts if a.get("account_id") == member.get("account_id")),
+                    (a for a in f_accounts if a.get("account_id") == friend.get("deriv_account_id")),
                     None,
                 )
                 if target_acc and str(target_acc.get("account_type", "")).lower() == "demo":
                     f_bal = float(target_acc.get("balance", 0.0))
-                    f_risk = round(max(1.0, f_bal * (float(member.get("risk_pct", 0.5)) / 100.0)), 2)
+                    f_risk = round(max(1.0, f_bal * (float(friend.get("risk_pct", 0.5)) / 100.0) * risk_mult), 2)
                     f_tp = round(f_risk * float(profile.get("tp2_r", 2.0)), 2)
                     await f_exec.execute_demo_trade(
                         symbol=sig.symbol,
@@ -208,6 +212,13 @@ async def _auto_execute_demo(sig: TradeSignal) -> None:
                         stop_loss_usd=f_risk,
                         take_profit_usd=f_tp,
                     )
+                    if friend.get("telegram_chat_id"):
+                        dir_txt = "BUY (Up)" if sig.direction.value == "LONG" else "SELL (Down)"
+                        NOTIFIER.send_to(
+                            friend["telegram_chat_id"],
+                            f"<b>TradeAnalyzerAI</b>\nOpened <b>{dir_txt}</b> on {sig.symbol}\n"
+                            f"Risking: ${f_risk:.2f} | Profit Goal: ${f_tp:.2f}",
+                        )
                     await f_exec.close()
             except Exception:
                 continue
@@ -413,6 +424,275 @@ class JoinVaultRequest(BaseModel):
     risk_pct: float = Field(default=0.5, ge=0.25, le=1.0)
 
 
+class OwnerSetupRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=60)
+    email: str = Field(..., min_length=4, max_length=120)
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=4, max_length=120)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class FriendRegisterRequest(BaseModel):
+    invite_code: str = Field(..., min_length=4)
+    name: str = Field(..., min_length=2, max_length=60)
+    email: str = Field(..., min_length=4, max_length=120)
+    password: str = Field(..., min_length=6, max_length=128)
+    account_mode: str = Field(default="demo", pattern="^(demo|real)$")
+    risk_pct: float = Field(default=0.5, ge=0.25, le=1.0)
+    deriv_pat: str = Field(default="")
+    deriv_app_id: str = Field(default="")
+    telegram_chat_id: str = Field(default="")
+    accepted_disclosure: bool = Field(default=True)
+
+
+class UserSettingsUpdateRequest(BaseModel):
+    active: bool | None = None
+    risk_pct: float | None = Field(default=None, ge=0.25, le=1.0)
+    execution_mode: str | None = Field(default=None, pattern="^(Demo Autonomous|1-Tap Approval)$")
+    telegram_chat_id: str | None = None
+
+
+class UserBrokerConnectRequest(BaseModel):
+    deriv_pat: str = Field(..., min_length=10)
+    deriv_app_id: str = Field(..., min_length=4)
+    account_mode: str = Field(default="demo", pattern="^(demo|real)$")
+
+
+def _set_session_cookie(response: Response, user: dict[str, Any], request: Request) -> None:
+    token = AUTH_STORE.crypto.create_session_token(user["id"], user["role"])
+    is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        max_age=30 * 86400,
+        path="/",
+    )
+
+
+def _get_current_user(request: Request | None) -> dict[str, Any] | None:
+    if request is None:
+        return None
+    raw = request.cookies.get(SESSION_COOKIE_NAME)
+    payload = AUTH_STORE.crypto.verify_session_token(raw)
+    if not payload:
+        return None
+    return AUTH_STORE.get_user_by_id(str(payload.get("uid", "")))
+
+
+def _require_user(request: Request | None) -> dict[str, Any]:
+    user = _get_current_user(request)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Please sign in to continue.")
+    return user
+
+
+def _require_owner(request: Request | None) -> dict[str, Any] | None:
+    if not AUTH_STORE.has_owner():
+        return None
+    user = _require_user(request)
+    if user["role"] != "owner":
+        raise HTTPException(status_code=403, detail="Owner admin access required.")
+    return user
+
+
+def _verify_deriv_credentials(deriv_pat: str, deriv_app_id: str, account_mode: str) -> dict[str, Any]:
+    client = DerivDemoClient(
+        env={
+            "DERIV_API_BASE": "https://api.derivws.com/trading/v1/options",
+            "DERIV_PAT": deriv_pat.strip(),
+            "DERIV_APP_ID": deriv_app_id.strip(),
+            "DERIV_ACCOUNT_MODE": account_mode,
+        }
+    )
+    try:
+        accounts = client.get_accounts()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Could not connect to Deriv: {exc}") from exc
+
+    matched = next(
+        (a for a in accounts if str(a.get("account_type", "")).lower() == account_mode),
+        None,
+    )
+    if matched is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"No active Deriv '{account_mode}' account found for this token.",
+        )
+    return matched
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request) -> dict[str, Any]:
+    user = _get_current_user(request)
+    return {
+        "has_owner": AUTH_STORE.has_owner(),
+        "authenticated": user is not None,
+        "user": user,
+        "oauth_enabled": bool(os.environ.get("DERIV_OAUTH_APP_ID")),
+        "oauth_app_id": os.environ.get("DERIV_OAUTH_APP_ID") or None,
+        "db_backend": "postgres" if AUTH_STORE.is_postgres else "sqlite",
+    }
+
+
+@app.post("/api/auth/setup-owner")
+def auth_setup_owner(req: OwnerSetupRequest, request: Request, response: Response) -> dict[str, Any]:
+    if AUTH_STORE.has_owner():
+        raise HTTPException(status_code=409, detail="Owner account already exists. Please sign in.")
+    user = AUTH_STORE.create_user(
+        email=req.email,
+        name=req.name,
+        password=req.password,
+        role="owner",
+        risk_pct=1.0,
+        account_mode="demo",
+        accepted_disclosure=True,
+    )
+    _set_session_cookie(response, user, request)
+    return {"authenticated": True, "user": user}
+
+
+@app.post("/api/auth/login")
+def auth_login(req: LoginRequest, request: Request, response: Response) -> dict[str, Any]:
+    user = AUTH_STORE.authenticate(req.email, req.password)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    _set_session_cookie(response, user, request)
+    return {"authenticated": True, "user": user}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(response: Response) -> dict[str, Any]:
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    return {"authenticated": False}
+
+
+@app.post("/api/auth/register-friend")
+def auth_register_friend(req: FriendRegisterRequest, request: Request, response: Response) -> dict[str, Any]:
+    if not req.accepted_disclosure:
+        raise HTTPException(status_code=400, detail="Please accept the Risk Disclosure to continue.")
+    code = req.invite_code.strip().upper()
+    inv = AUTH_STORE.get_valid_invite(code)
+    if inv is None:
+        raise HTTPException(status_code=400, detail="Invalid or already-used invite code.")
+
+    deriv_account_id = None
+    deriv_currency = "USD"
+    deriv_balance = 0.0
+    pat = req.deriv_pat.strip()
+    app_id = req.deriv_app_id.strip()
+    if pat and app_id:
+        matched = _verify_deriv_credentials(pat, app_id, req.account_mode)
+        deriv_account_id = matched["account_id"]
+        deriv_currency = matched.get("currency", "USD")
+        deriv_balance = float(matched.get("balance", 0.0))
+
+    try:
+        user = AUTH_STORE.create_user(
+            email=req.email,
+            name=req.name,
+            password=req.password,
+            role="friend",
+            risk_pct=req.risk_pct,
+            account_mode=req.account_mode,
+            deriv_pat=pat or None,
+            deriv_app_id=app_id or None,
+            deriv_account_id=deriv_account_id,
+            deriv_currency=deriv_currency,
+            deriv_balance=deriv_balance,
+            telegram_chat_id=req.telegram_chat_id or None,
+            accepted_disclosure=True,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Account could not be created (email may already exist): {exc}") from exc
+
+    AUTH_STORE.mark_invite_used(code, user["id"], user["name"])
+    _set_session_cookie(response, user, request)
+    return {"authenticated": True, "user": user}
+
+
+@app.post("/api/me/settings")
+def update_my_settings(req: UserSettingsUpdateRequest, request: Request) -> dict[str, Any]:
+    user = _require_user(request)
+    updated = AUTH_STORE.update_user_settings(
+        user["id"],
+        active=req.active,
+        risk_pct=req.risk_pct,
+        execution_mode=req.execution_mode,
+        telegram_chat_id=req.telegram_chat_id,
+    )
+    return {"user": updated}
+
+
+@app.post("/api/me/broker")
+def connect_my_broker(req: UserBrokerConnectRequest, request: Request) -> dict[str, Any]:
+    user = _require_user(request)
+    matched = _verify_deriv_credentials(req.deriv_pat, req.deriv_app_id, req.account_mode)
+    updated = AUTH_STORE.update_user_broker(
+        user_id=user["id"],
+        deriv_pat=req.deriv_pat.strip(),
+        deriv_app_id=req.deriv_app_id.strip(),
+        deriv_account_id=matched["account_id"],
+        account_mode=req.account_mode,
+        deriv_currency=matched.get("currency", "USD"),
+        deriv_balance=float(matched.get("balance", 0.0)),
+    )
+    return {"connected": True, "user": updated}
+
+
+@app.get("/api/me/deriv/account")
+def get_my_deriv_account(request: Request, refresh: bool = False) -> dict[str, Any]:
+    user = _get_current_user(request)
+    if user is None or user["role"] == "owner":
+        return get_deriv_demo_account(refresh=refresh)
+    creds = AUTH_STORE.get_user_broker_credentials(user["id"])
+    if not creds:
+        return {"connected": False, "reason": "Connect your Deriv account in My Safety & Broker."}
+    try:
+        client = DerivDemoClient(
+            env={
+                "DERIV_API_BASE": "https://api.derivws.com/trading/v1/options",
+                "DERIV_PAT": creds["deriv_pat"],
+                "DERIV_APP_ID": creds["deriv_app_id"],
+                "DERIV_ACCOUNT_MODE": creds["account_mode"],
+            }
+        )
+        return client.get_demo_account()
+    except Exception as exc:
+        return {"connected": False, "reason": str(exc)}
+
+
+@app.get("/api/me/deriv/trades")
+async def get_my_deriv_trades(request: Request, refresh: bool = False) -> dict[str, Any]:
+    user = _get_current_user(request)
+    if user is None or user["role"] == "owner":
+        return await get_deriv_demo_trades(refresh=refresh)
+    creds = AUTH_STORE.get_user_broker_credentials(user["id"])
+    if not creds:
+        return {"account_id": None, "open_trades": [], "closed_trades": []}
+    f_exec = DerivDemoExecutor(
+        demo_client=DerivDemoClient(
+            env={
+                "DERIV_API_BASE": "https://api.derivws.com/trading/v1/options",
+                "DERIV_PAT": creds["deriv_pat"],
+                "DERIV_APP_ID": creds["deriv_app_id"],
+                "DERIV_ACCOUNT_MODE": creds["account_mode"],
+            }
+        )
+    )
+    try:
+        return await f_exec.get_demo_trades(limit=25)
+    except Exception as exc:
+        return {"account_id": None, "open_trades": [], "closed_trades": [], "error": str(exc)}
+    finally:
+        await f_exec.close()
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
@@ -423,6 +703,8 @@ def health() -> dict[str, Any]:
     ]
     return {
         "status": "ok",
+        "db_backend": "postgres" if AUTH_STORE.is_postgres else "sqlite",
+        "has_owner": AUTH_STORE.has_owner(),
         "deriv_ws_url": cfg.deriv.ws_url,
         "cached_symbols": cached,
         "emergency_stop": STATE.emergency_stop,
@@ -476,7 +758,8 @@ async def get_deriv_demo_trades(refresh: bool = False) -> dict[str, Any]:
 
 
 @app.post("/api/deriv/trades/close-all")
-async def close_all_deriv_demo_trades() -> dict[str, Any]:
+async def close_all_deriv_demo_trades(request: Request) -> dict[str, Any]:
+    _require_owner(request)
     try:
         res = await EXECUTOR.close_all_demo_contracts()
         _DERIV_TRADES_CACHE["ts"] = 0.0
@@ -487,7 +770,30 @@ async def close_all_deriv_demo_trades() -> dict[str, Any]:
 
 
 @app.post("/api/deriv/trades/{contract_id}/close")
-async def close_deriv_demo_trade(contract_id: int) -> dict[str, Any]:
+async def close_deriv_demo_trade(contract_id: int, request: Request) -> dict[str, Any]:
+    user = _get_current_user(request)
+    if user is not None and user["role"] == "friend":
+        creds = AUTH_STORE.get_user_broker_credentials(user["id"])
+        if not creds:
+            raise HTTPException(status_code=400, detail="No broker account connected.")
+        f_exec = DerivDemoExecutor(
+            demo_client=DerivDemoClient(
+                env={
+                    "DERIV_API_BASE": "https://api.derivws.com/trading/v1/options",
+                    "DERIV_PAT": creds["deriv_pat"],
+                    "DERIV_APP_ID": creds["deriv_app_id"],
+                    "DERIV_ACCOUNT_MODE": creds["account_mode"],
+                }
+            )
+        )
+        try:
+            res = await f_exec.close_demo_contract(contract_id)
+            return {"closed": True, "sell": res}
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        finally:
+            await f_exec.close()
+    _require_owner(request)
     try:
         res = await EXECUTOR.close_demo_contract(contract_id)
         _DERIV_TRADES_CACHE["ts"] = 0.0
@@ -498,26 +804,31 @@ async def close_deriv_demo_trade(contract_id: int) -> dict[str, Any]:
 
 
 @app.get("/api/state")
-def get_state() -> dict[str, Any]:
+def get_state(request: Request = None) -> dict[str, Any]:
     cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
+    user = _get_current_user(request)
+    is_owner = (not AUTH_STORE.has_owner()) or (user is not None and user["role"] == "owner")
     return {
         "emergency_stop": STATE.emergency_stop,
         "execution_mode": STATE.execution_mode,
         "risk_config": asdict(cfg.risk),
         "pending_signal": STATE.pending_signal,
-        "members": STATE.members,
-        "invite_codes": STATE.invite_codes,
+        "members": AUTH_STORE.list_users(role="friend") if is_owner else [],
+        "invite_codes": AUTH_STORE.list_invites(limit=20) if is_owner else [],
+        "current_user": user,
     }
 
 
 @app.post("/api/risk/emergency-stop")
-def toggle_emergency_stop(req: EmergencyToggleRequest) -> dict[str, Any]:
+def toggle_emergency_stop(req: EmergencyToggleRequest, request: Request) -> dict[str, Any]:
+    _require_owner(request)
     STATE.emergency_stop = req.active
     return {"emergency_stop": STATE.emergency_stop}
 
 
 @app.post("/api/mode")
-def set_mode(req: ModeSwitchRequest) -> dict[str, Any]:
+def set_mode(req: ModeSwitchRequest, request: Request) -> dict[str, Any]:
+    _require_owner(request)
     STATE.execution_mode = req.mode
     return {"execution_mode": STATE.execution_mode}
 
@@ -586,82 +897,20 @@ async def act_on_signal(req: SignalActionRequest) -> dict[str, Any]:
 
 
 @app.post("/api/invites/generate")
-def generate_invite() -> dict[str, Any]:
-    token = f"LSF-INV-{secrets.token_hex(2).upper()}-{secrets.token_hex(2).upper()}"
-    entry = {
-        "code": token,
-        "created_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-        "used": False,
-    }
-    STATE.invite_codes.insert(0, entry)
-    STATE.invite_codes = STATE.invite_codes[:20]
-    STATE.save_vault()
-    return {"invite": entry, "invite_codes": STATE.invite_codes[:10]}
-
-
-@app.post("/api/vault/join")
-def join_invite_vault(req: JoinVaultRequest) -> dict[str, Any]:
-    code = req.invite_code.strip().upper()
-    inv = next((c for c in STATE.invite_codes if c["code"].upper() == code and not c.get("used")), None)
-    if inv is None:
-        raise HTTPException(status_code=400, detail="Invalid or already-used invite code.")
-
-    # Verify the friend's Deriv PAT + Native App ID live before saving
-    client = DerivDemoClient(
-        env={
-            "DERIV_API_BASE": "https://api.derivws.com/trading/v1/options",
-            "DERIV_PAT": req.deriv_pat.strip(),
-            "DERIV_APP_ID": req.deriv_app_id.strip(),
-            "DERIV_ACCOUNT_MODE": req.account_mode,
-        }
-    )
-    try:
-        accounts = client.get_accounts()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Could not connect to Deriv: {exc}") from exc
-
-    matched = next(
-        (a for a in accounts if str(a.get("account_type", "")).lower() == req.account_mode),
-        None,
-    )
-    if matched is None:
-        raise HTTPException(
-            status_code=400,
-            detail=f"No active Deriv '{req.account_mode}' account found for this token.",
-        )
-
-    member_id = f"usr-{secrets.token_hex(4)}"
-    member = {
-        "id": member_id,
-        "name": req.name.strip(),
-        "account_id": matched["account_id"],
-        "account_mode": req.account_mode,
-        "balance": float(matched.get("balance", 0.0)),
-        "currency": matched.get("currency", "USD"),
-        "risk_pct": round(float(req.risk_pct), 2),
-        "active": True,
-        "joined_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-    }
-    inv["used"] = True
-    inv["used_by"] = member["name"]
-    STATE.members.append(member)
-    # Keep raw token strictly server-side — never returned in /api/state
-    STATE.member_secrets[member_id] = {
-        "deriv_pat": req.deriv_pat.strip(),
-        "deriv_app_id": req.deriv_app_id.strip(),
-    }
-    STATE.save_vault()
-    return {"joined": True, "member": member}
+def generate_invite(request: Request = None) -> dict[str, Any]:
+    owner = _require_owner(request)
+    entry = AUTH_STORE.create_invite(created_by=owner["id"] if owner else None)
+    return {"invite": entry, "invite_codes": AUTH_STORE.list_invites(limit=10)}
 
 
 @app.post("/api/vault/members/{member_id}/toggle")
-def toggle_vault_member(member_id: str) -> dict[str, Any]:
-    member = next((m for m in STATE.members if m.get("id") == member_id), None)
+def toggle_vault_member(member_id: str, request: Request) -> dict[str, Any]:
+    _require_owner(request)
+    member = AUTH_STORE.get_user_by_id(member_id)
     if member is None:
         raise HTTPException(status_code=404, detail="Member not found")
-    member["active"] = not bool(member.get("active", True))
-    STATE.save_vault()
-    return {"member": member}
+    updated = AUTH_STORE.update_user_settings(member_id, active=not bool(member["active"]))
+    return {"member": updated}
 
 
 def _build_plain_english_playbook(attribution: dict[str, Any], profiles: dict[str, Any], cfg) -> dict[str, Any]:
@@ -763,7 +1012,8 @@ def get_learning_report() -> dict[str, Any]:
 
 
 @app.post("/api/learning/run")
-async def run_learning_now(refresh_candles: bool = True) -> dict[str, Any]:
+async def run_learning_now(request: Request, refresh_candles: bool = True) -> dict[str, Any]:
+    _require_owner(request)
     return await _run_full_learning_cycle(refresh_candles=refresh_candles)
 
 

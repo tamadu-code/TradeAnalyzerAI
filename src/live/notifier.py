@@ -24,9 +24,14 @@ class AlertNotifier:
     def send(self, text: str) -> bool:
         if not self.enabled:
             return False
+        return self.send_to(self.chat_id, text)
+
+    def send_to(self, chat_id: str, text: str) -> bool:
+        if not self.bot_token or not chat_id:
+            return False
         url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
         payload = json.dumps(
-            {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML"}
+            {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
         ).encode("utf-8")
         req = urllib.request.Request(
             url, data=payload, method="POST", headers={"Content-Type": "application/json"}

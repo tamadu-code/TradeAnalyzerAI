@@ -9,6 +9,59 @@ let latestState = null;
 let latestAnalysis = null;
 let latestOpenTrades = [];
 let showAnalysisLevels = false;
+let currentUser = null;
+let currentThemePref = localStorage.getItem("tta_theme") || "auto";
+
+function resolveEffectiveTheme(pref = currentThemePref) {
+  if (pref === "light" || pref === "dark") return pref;
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function applyChartTheme() {
+  const eff = resolveEffectiveTheme();
+  const isLight = eff === "light";
+  if (tvChart) {
+    tvChart.applyOptions({
+      layout: {
+        background: { color: isLight ? "#FFFFFF" : "#0B0E14" },
+        textColor: isLight ? "#475569" : "#94A3B8",
+      },
+      grid: {
+        vertLines: { color: isLight ? "rgba(15,23,42,0.06)" : "rgba(148,163,184,0.08)" },
+        horzLines: { color: isLight ? "rgba(15,23,42,0.06)" : "rgba(148,163,184,0.08)" },
+      },
+      rightPriceScale: { borderColor: isLight ? "#E2E8F0" : "#1F2937" },
+      timeScale: { borderColor: isLight ? "#E2E8F0" : "#1F2937" },
+    });
+  }
+  if (allReports.length) {
+    const sel = document.getElementById("reportSelect");
+    const chosen = allReports.find(r => r.run_id === (sel && sel.value)) || allReports[0];
+    if (chosen && chosen.metrics) drawEquityCurve(chosen.metrics);
+  }
+}
+
+function applyTheme(pref) {
+  currentThemePref = pref || "auto";
+  localStorage.setItem("tta_theme", currentThemePref);
+  const eff = resolveEffectiveTheme(currentThemePref);
+  document.documentElement.setAttribute("data-theme", eff);
+  const meta = document.getElementById("metaThemeColor");
+  if (meta) meta.setAttribute("content", eff === "light" ? "#F8FAFC" : "#0B0E14");
+  document.querySelectorAll("[data-theme-switcher] .theme-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.themeVal === currentThemePref);
+  });
+  applyChartTheme();
+}
+
+function extractApiError(err) {
+  let msg = (err && err.message) ? err.message : "Something went wrong";
+  try {
+    const parsed = JSON.parse(msg);
+    if (parsed && parsed.detail) msg = parsed.detail;
+  } catch (_) {}
+  return msg;
+}
 
 const FRIENDLY_SYMBOLS = {
   R_10: "Volatility 10",
@@ -77,16 +130,17 @@ function setView(viewName) {
 function ensureTvChart() {
   const container = document.getElementById("tvChartContainer");
   if (!container || tvChart || typeof LightweightCharts === "undefined") return;
+  const isLight = resolveEffectiveTheme() === "light";
   tvChart = LightweightCharts.createChart(container, {
     autoSize: true,
     layout: {
-      background: { color: "#0B0E14" },
-      textColor: "#94A3B8",
+      background: { color: isLight ? "#FFFFFF" : "#0B0E14" },
+      textColor: isLight ? "#475569" : "#94A3B8",
       fontFamily: "JetBrains Mono, monospace",
     },
     grid: {
-      vertLines: { color: "rgba(148,163,184,0.08)" },
-      horzLines: { color: "rgba(148,163,184,0.08)" },
+      vertLines: { color: isLight ? "rgba(15,23,42,0.06)" : "rgba(148,163,184,0.08)" },
+      horzLines: { color: isLight ? "rgba(15,23,42,0.06)" : "rgba(148,163,184,0.08)" },
     },
     localization: {
       timeFormatter: ts => new Date(ts * 1000).toLocaleString("en-NG", {
@@ -306,10 +360,17 @@ function renderState(state) {
   latestState = state;
   updateSignalPriceLines();
   const killBtns = [document.getElementById("killSwitchBtn"), document.getElementById("killSwitchBtn2")];
+  const isFriend = currentUser && currentUser.role === "friend";
   killBtns.forEach(btn => {
     if (!btn) return;
-    btn.classList.toggle("armed", state.emergency_stop);
-    btn.textContent = state.emergency_stop ? "TRADING HALTED (RESUME)" : "STOP ALL TRADING";
+    if (isFriend) {
+      const paused = !currentUser.active;
+      btn.classList.toggle("armed", paused);
+      btn.textContent = paused ? "MY BOT PAUSED (RESUME)" : "PAUSE MY BOT";
+    } else {
+      btn.classList.toggle("armed", state.emergency_stop);
+      btn.textContent = state.emergency_stop ? "TRADING HALTED (RESUME)" : "STOP ALL TRADING";
+    }
   });
 
   document.querySelectorAll(".mode-btn").forEach(b => {
@@ -383,20 +444,21 @@ function renderState(state) {
         .join("")
     : `<div class="muted" style="font-size:12px;">No invite codes generated yet. Click "+ Invite Code" to create one for a friend.</div>`;
 
-  document.getElementById("membersList").innerHTML = state.members.length
+    document.getElementById("membersList").innerHTML = state.members.length
     ? state.members
         .map(m => `<div class="member-row">
           <div>
             <strong>${m.name}</strong>
-            <span class="muted mono"> (${m.account_id} · ${(m.account_mode || "demo").toUpperCase()} · $${Number(m.balance || 0).toFixed(2)})</span>
+            <span class="muted mono"> (${m.deriv_account_id || m.email} · ${(m.account_mode || "demo").toUpperCase()} · $${Number(m.deriv_balance || 0).toFixed(2)})</span>
           </div>
           <div style="display:flex;gap:8px;align-items:center;">
             <span class="badge cyan">${m.risk_pct}% Risk</span>
+            <span class="badge ${m.broker_connected ? "long" : "status"}">${m.broker_connected ? "Broker Linked" : "No Broker"}</span>
             <button type="button" class="pill" onclick="toggleMember('${m.id}')">${m.active ? "Pause" : "Resume"}</button>
           </div>
         </div>`)
         .join("")
-    : `<div class="muted" style="font-size:12px;">Only your live Deriv Demo account is connected so far.</div>`;
+    : `<div class="muted" style="font-size:12px;">No invited friends connected yet. Click "+ Invite Code" to invite someone.</div>`;
 }
 
 async function drawCandles(symbol) {
@@ -561,7 +623,7 @@ function fmtEpochUtc(ep) {
 
 async function loadDerivTrades(forceRefresh = false) {
   try {
-    const data = await api(`/api/deriv/trades${forceRefresh ? "?refresh=true" : ""}`);
+    const data = await api(`/api/me/deriv/trades${forceRefresh ? "?refresh=true" : ""}`);
     const open = data.open_trades || [];
     const closed = data.closed_trades || [];
     latestOpenTrades = open;
@@ -605,7 +667,7 @@ window.closeDemoTrade = async function(contractId, btnEl) {
     await api(`/api/deriv/trades/${contractId}/close`, { method: "POST" });
     await Promise.all([
       loadDerivTrades(true),
-      api("/api/deriv/account?refresh=true").then(acc => {
+      api("/api/me/deriv/account?refresh=true").then(acc => {
         if (acc && acc.connected) {
           document.getElementById("kpiEquity").textContent = `$${Number(acc.balance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
         }
@@ -736,7 +798,7 @@ async function init() {
       await api("/api/deriv/trades/close-all", { method: "POST" });
       await Promise.all([
         loadDerivTrades(true),
-        api("/api/deriv/account?refresh=true").then(acc => {
+        api("/api/me/deriv/account?refresh=true").then(acc => {
           if (acc && acc.connected) {
             document.getElementById("kpiEquity").textContent = `$${Number(acc.balance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
           }
@@ -753,6 +815,15 @@ async function init() {
   document.getElementById("reportSelect").addEventListener("change", renderSelectedReport);
 
   const toggleKill = async () => {
+    if (currentUser && currentUser.role === "friend") {
+      const res = await api("/api/me/settings", {
+        method: "POST",
+        body: JSON.stringify({ active: !currentUser.active }),
+      });
+      currentUser = res.user;
+      renderState(await api("/api/state"));
+      return;
+    }
     const st = await api("/api/state");
     await api("/api/risk/emergency-stop", { method: "POST", body: JSON.stringify({ active: !st.emergency_stop }) });
     renderState(await api("/api/state"));
@@ -839,6 +910,32 @@ window.toggleMember = async function(memberId) {
     }
   });
 
+  document.getElementById("mySettingsForm").addEventListener("submit", async e => {
+    e.preventDefault();
+    const btn = document.getElementById("mySettingsBtn");
+    const fb = document.getElementById("mySettingsFeedback");
+    btn.disabled = true;
+    btn.textContent = "Saving...";
+    try {
+      const res = await api("/api/me/settings", {
+        method: "POST",
+        body: JSON.stringify({
+          risk_pct: Number(document.getElementById("myRiskSelect").value),
+          telegram_chat_id: document.getElementById("myTelegramId").value,
+        }),
+      });
+      currentUser = res.user;
+      fb.className = "card-sub pos";
+      fb.textContent = `Saved! Your max risk is ${currentUser.risk_pct}% per trade.`;
+    } catch (err) {
+      fb.className = "card-sub neg";
+      fb.textContent = "Could not save settings: " + extractApiError(err);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Save My Settings";
+    }
+  });
+
   document.getElementById("joinVaultForm").addEventListener("submit", async e => {
     e.preventDefault();
     const btn = document.getElementById("joinSubmitBtn");
@@ -847,36 +944,27 @@ window.toggleMember = async function(memberId) {
     btn.textContent = "Verifying with Deriv...";
     fb.textContent = "";
     try {
-      const res = await api("/api/vault/join", {
+      const res = await api("/api/me/broker", {
         method: "POST",
         body: JSON.stringify({
-          invite_code: document.getElementById("joinCode").value,
-          name: document.getElementById("joinName").value,
           deriv_pat: document.getElementById("joinPat").value,
           deriv_app_id: document.getElementById("joinAppId").value,
           account_mode: document.getElementById("joinMode").value,
-          risk_pct: Number(document.getElementById("joinRisk").value),
         }),
       });
+      currentUser = res.user;
       fb.className = "card-sub pos";
-      fb.textContent = `Connected ${res.member.name} (${res.member.account_id} · $${res.member.balance.toFixed(2)} ${res.member.currency})!`;
+      fb.textContent = `Connected Deriv account ${res.user.deriv_account_id} ($${Number(res.user.deriv_balance || 0).toFixed(2)} ${res.user.deriv_currency})!`;
       document.getElementById("joinVaultForm").reset();
-      renderState(await api("/api/state"));
+      loadDerivTrades(true);
     } catch (err) {
       fb.className = "card-sub neg";
-      fb.textContent = "Connection failed: " + err.message;
+      fb.textContent = "Connection failed: " + extractApiError(err);
     } finally {
       btn.disabled = false;
-      btn.textContent = "Verify & Connect Account";
+      btn.textContent = "Verify & Save My Deriv Broker";
     }
   });
-
-  // If opened via an ?invite=LSF-INV-... link, jump directly to Safety & Friends and prefill code
-  const urlInvite = new URLSearchParams(location.search).get("invite");
-  if (urlInvite) {
-    document.getElementById("joinCode").value = urlInvite;
-    setView("vault");
-  }
 
   document.getElementById("backtestForm").addEventListener("submit", async e => {
     e.preventDefault();
@@ -1020,23 +1108,204 @@ window.toggleMember = async function(memberId) {
     }
   });
 
+  // Wire 3-way Auto / Light / Dark Theme Switcher
+  applyTheme(currentThemePref);
+  document.querySelectorAll("[data-theme-switcher] .theme-btn").forEach(btn => {
+    btn.addEventListener("click", () => applyTheme(btn.dataset.themeVal));
+  });
+  if (window.matchMedia) {
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+      if (currentThemePref === "auto") applyTheme("auto");
+    });
+  }
+
+  // Wire Auth Overlay Tabs & Risk Cards
+  const overlay = document.getElementById("authOverlay");
+  const ownerForm = document.getElementById("ownerSetupForm");
+  const loginForm = document.getElementById("loginForm");
+  const friendForm = document.getElementById("friendRegisterForm");
+  const authTabs = document.getElementById("authTabs");
+  const tabSignIn = document.getElementById("tabSignIn");
+  const tabInvite = document.getElementById("tabInvite");
+
+  const showAuthTab = mode => {
+    ownerForm.style.display = mode === "owner" ? "flex" : "none";
+    loginForm.style.display = mode === "login" ? "flex" : "none";
+    friendForm.style.display = mode === "invite" ? "flex" : "none";
+    authTabs.style.display = mode === "owner" ? "none" : "flex";
+    tabSignIn.classList.toggle("active", mode === "login");
+    tabInvite.classList.toggle("active", mode === "invite");
+  };
+  tabSignIn.addEventListener("click", () => showAuthTab("login"));
+  tabInvite.addEventListener("click", () => showAuthTab("invite"));
+
+  document.querySelectorAll("#regRiskCards .risk-card-opt").forEach(card => {
+    card.addEventListener("click", () => {
+      document.querySelectorAll("#regRiskCards .risk-card-opt").forEach(c => c.classList.remove("selected"));
+      card.classList.add("selected");
+      document.getElementById("regRiskVal").value = card.dataset.risk;
+    });
+  });
+
+  const applyRoleUI = user => {
+    currentUser = user;
+    if (!user) return;
+    const isOwner = user.role === "owner";
+    const initials = (user.name || "U").split(" ").map(w => w[0]).join("").slice(0, 2).toUpperCase();
+    document.getElementById("userAvatar").textContent = initials;
+    document.getElementById("userNameLabel").textContent = user.name;
+    document.getElementById("userRoleLabel").textContent = isOwner
+      ? "Owner Admin · Full Control"
+      : `Invited Friend · ${(user.account_mode || "demo").toUpperCase()}`;
+    document.getElementById("logoutBtn").style.display = "inline-block";
+
+    // Isolate Owner-only global controls from Friend dashboards
+    const ownerCard = document.getElementById("ownerFriendsCard");
+    if (ownerCard) ownerCard.style.display = isOwner ? "block" : "none";
+    const modeSwitch = document.getElementById("modeSwitch");
+    if (modeSwitch) modeSwitch.style.display = isOwner ? "inline-flex" : "none";
+    const closeAllBtn = document.getElementById("closeAllTradesBtn");
+    if (closeAllBtn) closeAllBtn.style.display = isOwner ? "inline-block" : "none";
+    const runLearnBtn = document.getElementById("runLearnBtn");
+    if (runLearnBtn) runLearnBtn.style.display = isOwner ? "inline-block" : "none";
+
+    // Populate personal settings inputs
+    const riskSel = document.getElementById("myRiskSelect");
+    if (riskSel) riskSel.value = String(user.risk_pct || 0.5);
+    const tgInput = document.getElementById("myTelegramId");
+    if (tgInput && user.telegram_chat_id) tgInput.value = user.telegram_chat_id;
+    const brokerBadge = document.getElementById("myBrokerBadge");
+    if (brokerBadge) {
+      brokerBadge.textContent = user.broker_connected ? `CONNECTED (${user.deriv_account_id})` : (isOwner ? "OWNER ENV BROKER" : "CONNECT DERIV");
+      brokerBadge.className = `badge ${user.broker_connected || isOwner ? "long" : "status"}`;
+    }
+  };
+
+  const refreshAccountHeader = async () => {
+    const derivAcc = await api("/api/me/deriv/account").catch(() => ({ connected: false }));
+    if (derivAcc && derivAcc.connected) {
+      document.getElementById("kpiEquity").textContent = `$${Number(derivAcc.balance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      const retEl = document.getElementById("kpiReturn");
+      retEl.textContent = `Deriv ${(derivAcc.account_type || "Demo").toUpperCase()} · ${derivAcc.account_id} (${derivAcc.currency})`;
+      retEl.className = "kpi-sub pos";
+      const wsPill = document.getElementById("wsStatusPill");
+      if (wsPill) wsPill.innerHTML = `<span class="dot"></span><span>${derivAcc.account_id} · $${Number(derivAcc.balance).toFixed(0)}</span>`;
+    } else if (currentUser && currentUser.role === "friend") {
+      document.getElementById("kpiEquity").textContent = "—";
+      const retEl = document.getElementById("kpiReturn");
+      retEl.textContent = "Connect your Deriv account in Safety & Friends";
+      retEl.className = "kpi-sub";
+    }
+  };
+
+  const completeSignIn = async user => {
+    overlay.style.display = "none";
+    applyRoleUI(user);
+    const st = await api("/api/state");
+    renderState(st);
+    await Promise.all([refreshAccountHeader(), loadDerivTrades(true)]);
+  };
+
+  ownerForm.addEventListener("submit", async e => {
+    e.preventDefault();
+    const errEl = document.getElementById("ownerSetupErr");
+    errEl.textContent = "";
+    try {
+      const res = await api("/api/auth/setup-owner", {
+        method: "POST",
+        body: JSON.stringify({
+          name: document.getElementById("ownerName").value,
+          email: document.getElementById("ownerEmail").value,
+          password: document.getElementById("ownerPass").value,
+        }),
+      });
+      await completeSignIn(res.user);
+    } catch (err) {
+      errEl.textContent = extractApiError(err);
+    }
+  });
+
+  loginForm.addEventListener("submit", async e => {
+    e.preventDefault();
+    const errEl = document.getElementById("loginErr");
+    errEl.textContent = "";
+    try {
+      const res = await api("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          email: document.getElementById("loginEmail").value,
+          password: document.getElementById("loginPass").value,
+        }),
+      });
+      await completeSignIn(res.user);
+    } catch (err) {
+      errEl.textContent = extractApiError(err);
+    }
+  });
+
+  friendForm.addEventListener("submit", async e => {
+    e.preventDefault();
+    const errEl = document.getElementById("regErr");
+    const btn = document.getElementById("regSubmitBtn");
+    errEl.textContent = "";
+    btn.disabled = true;
+    btn.textContent = "Creating Account...";
+    try {
+      const res = await api("/api/auth/register-friend", {
+        method: "POST",
+        body: JSON.stringify({
+          invite_code: document.getElementById("regInviteCode").value,
+          name: document.getElementById("regName").value,
+          email: document.getElementById("regEmail").value,
+          password: document.getElementById("regPass").value,
+          risk_pct: Number(document.getElementById("regRiskVal").value),
+          account_mode: document.getElementById("regAccMode").value,
+          deriv_pat: document.getElementById("regPat").value,
+          deriv_app_id: document.getElementById("regAppId").value,
+          accepted_disclosure: document.getElementById("regDisclosure").checked,
+        }),
+      });
+      await completeSignIn(res.user);
+    } catch (err) {
+      errEl.textContent = extractApiError(err);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Create Account & Enter Dashboard";
+    }
+  });
+
+  document.getElementById("logoutBtn").addEventListener("click", async () => {
+    await api("/api/auth/logout", { method: "POST" });
+    location.reload();
+  });
+
+  // Check session state first
+  const auth = await api("/api/auth/me").catch(() => ({ has_owner: false, authenticated: false }));
+  const urlInvite = new URLSearchParams(location.search).get("invite");
+  if (!auth.has_owner) {
+    overlay.style.display = "flex";
+    showAuthTab("owner");
+  } else if (!auth.authenticated) {
+    overlay.style.display = "flex";
+    if (urlInvite) {
+      document.getElementById("regInviteCode").value = urlInvite;
+      showAuthTab("invite");
+    } else {
+      showAuthTab("login");
+    }
+  } else {
+    applyRoleUI(auth.user);
+  }
+
   // Connect live chart FIRST so candles paint immediately without waiting on REST calls
   connectLiveChart(currentSymbol, currentTf);
 
-  const [state, derivAcc] = await Promise.all([
+  const [state] = await Promise.all([
     api("/api/state"),
-    api("/api/deriv/account").catch(() => ({ connected: false })),
+    refreshAccountHeader(),
     loadReports(),
   ]);
   renderState(state);
-  if (derivAcc && derivAcc.connected) {
-    document.getElementById("kpiEquity").textContent = `$${Number(derivAcc.balance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-    const retEl = document.getElementById("kpiReturn");
-    retEl.textContent = `Deriv Demo · ${derivAcc.account_id} (${derivAcc.currency})`;
-    retEl.className = "kpi-sub pos";
-    const wsPill = document.getElementById("wsStatusPill");
-    if (wsPill) wsPill.innerHTML = `<span class="dot"></span><span>Demo ${derivAcc.account_id} · $${Number(derivAcc.balance).toFixed(0)}</span>`;
-  }
   document.getElementById("toggleOverlays").addEventListener("change", e => {
     showAnalysisLevels = e.target.checked;
     updateSignalPriceLines();
