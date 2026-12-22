@@ -135,13 +135,19 @@ data class SimulationProgress(
 
 object PlainEnglish {
     val MARKETS = listOf(
+        "R_10" to "Vol 10",
         "R_25" to "Vol 25",
+        "R_50" to "Vol 50",
+        "R_75" to "Vol 75",
         "R_100" to "Vol 100",
         "frxEURUSD" to "EUR/USD",
-        "frxUSDJPY" to "USD/JPY",
-        "cryBTCUSD" to "Bitcoin",
-        "R_10" to "Vol 10",
         "frxGBPUSD" to "GBP/USD",
+        "frxUSDJPY" to "USD/JPY",
+        "frxGBPJPY" to "GBP/JPY",
+        "frxEURJPY" to "EUR/JPY",
+        "frxXAUUSD" to "Gold",
+        "cryBTCUSD" to "Bitcoin",
+        "cryETHUSD" to "Ethereum",
     )
 
     fun marketName(sym: String): String = when (sym) {
@@ -153,8 +159,11 @@ object PlainEnglish {
         "frxEURUSD" -> "EUR / USD"
         "frxGBPUSD" -> "GBP / USD"
         "frxUSDJPY" -> "USD / JPY"
+        "frxGBPJPY" -> "GBP / JPY"
+        "frxEURJPY" -> "EUR / JPY"
         "frxXAUUSD" -> "Gold / USD"
         "cryBTCUSD" -> "Bitcoin / USD"
+        "cryETHUSD" -> "Ethereum / USD"
         else -> sym
     }
 

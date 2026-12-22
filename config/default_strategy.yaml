@@ -149,6 +149,16 @@ symbols:
     size_step: 0.001
     session_start_utc: null
     session_end_utc: null
+  cryETHUSD:
+    name: "Ethereum / USD"
+    spread: 2.5           # Conservative crypto spread
+    slippage: 0.5
+    commission_per_unit: 0.0
+    point_value: 1.0
+    min_size: 0.01
+    size_step: 0.01
+    session_start_utc: null
+    session_end_utc: null
 
 lsf:
   atr_period: 14

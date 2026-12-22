@@ -55,12 +55,17 @@ data class Mt5SymbolSpec(
 val MT5_SYMBOLS = listOf(
     Mt5SymbolSpec("R_10", "Vol 10", "Volatility 10 Index", 3, 0.15),
     Mt5SymbolSpec("R_25", "Vol 25", "Volatility 25 Index", 3, 0.18),
+    Mt5SymbolSpec("R_50", "Vol 50", "Volatility 50 Index", 4, 0.015),
+    Mt5SymbolSpec("R_75", "Vol 75", "Volatility 75 Index", 2, 12.0),
     Mt5SymbolSpec("R_100", "Vol 100", "Volatility 100 Index", 2, 0.40),
     Mt5SymbolSpec("frxEURUSD", "EURUSD", "Euro vs US Dollar", 5, 0.00012),
     Mt5SymbolSpec("frxGBPUSD", "GBPUSD", "British Pound vs USD", 5, 0.00015),
     Mt5SymbolSpec("frxUSDJPY", "USDJPY", "US Dollar vs Japanese Yen", 3, 0.015),
-    Mt5SymbolSpec("cryBTCUSD", "BTCUSD", "Bitcoin vs US Dollar", 2, 18.0),
+    Mt5SymbolSpec("frxGBPJPY", "GBPJPY", "British Pound vs Yen", 3, 0.025),
+    Mt5SymbolSpec("frxEURJPY", "EURJPY", "Euro vs Japanese Yen", 3, 0.020),
     Mt5SymbolSpec("frxXAUUSD", "XAUUSD", "Gold vs US Dollar", 2, 0.35),
+    Mt5SymbolSpec("cryBTCUSD", "BTCUSD", "Bitcoin vs US Dollar", 2, 18.0),
+    Mt5SymbolSpec("cryETHUSD", "ETHUSD", "Ethereum vs US Dollar", 2, 2.5),
 )
 
 fun mt5SymbolSpec(symbol: String): Mt5SymbolSpec =

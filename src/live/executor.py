@@ -23,7 +23,11 @@ DEFAULT_MULTIPLIERS: dict[str, int] = {
     "frxEURUSD": 100,
     "frxGBPUSD": 100,
     "frxUSDJPY": 100,
+    "frxGBPJPY": 100,
+    "frxEURJPY": 100,
+    "frxXAUUSD": 100,
     "cryBTCUSD": 100,
+    "cryETHUSD": 100,
 }
 
 

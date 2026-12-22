@@ -65,6 +65,14 @@ _LIVE_GUARDIANS: dict[str, RiskGuardian] = {}
 SESSION_COOKIE_NAME = "tta_session"
 
 
+def _fx_currencies(symbol: str) -> set[str]:
+    """Return base & quote currencies for a `frxXXXXXX` symbol (e.g. `frxEURUSD` -> {'EUR','USD'})."""
+    if not is_forex_symbol(symbol) or len(symbol) < 9:
+        return set()
+    pair = symbol[3:9].upper()
+    return {pair[:3], pair[3:6]}
+
+
 def _check_live_risk_guardian(
     account_key: str,
     balance: float,
@@ -95,20 +103,25 @@ def _check_live_risk_guardian(
         )
     if any(t.get("symbol") == symbol for t in open_trades):
         return (False, f"MAX_1_OPEN_{symbol}", guardian)
-    if is_forex_symbol(symbol) and any(
-        is_forex_symbol(str(t.get("symbol", ""))) for t in open_trades
-    ):
-        return (False, "MAX_1_OPEN_USD_FX_CORRELATION_CAP", guardian)
+    sym_ccys = _fx_currencies(symbol)
+    if sym_ccys:
+        for t in open_trades:
+            overlap = sym_ccys & _fx_currencies(str(t.get("symbol", "")))
+            if overlap:
+                shared = "/".join(sorted(overlap))
+                return (False, f"FX_CORRELATION_CAP ({shared} already open)", guardian)
     if len(open_trades) >= cfg.risk.max_total_open_trades:
         return (False, f"MAX_{cfg.risk.max_total_open_trades}_TOTAL_OPEN", guardian)
     return (True, None, guardian)
 
-# Per-symbol walk-forward validated live overrides (from 6-month 65/35 OOS sweeps)
+# Per-symbol walk-forward validated live overrides (13 high-liquidity Deriv Multiplier markets)
 LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
-    "R_25": {"strategy": "lsf", "entry_mode": "LIMIT_RETRACE", "min_confluence_score": 80, "tp1_r": 1.0, "tp2_r": 2.0},
-    "R_100": {"strategy": "lsf", "entry_mode": "LIMIT_RETRACE", "min_confluence_score": 75, "tp1_r": 1.5, "tp2_r": 3.0},
     "R_10": {"strategy": "lsf", "entry_mode": "MARKET", "min_confluence_score": 80, "tp1_r": 1.0, "tp2_r": 2.0},
-    # Walk-forward validated Forex Asian Compression Breakout profiles
+    "R_25": {"strategy": "lsf", "entry_mode": "LIMIT_RETRACE", "min_confluence_score": 80, "tp1_r": 1.0, "tp2_r": 2.0},
+    "R_50": {"strategy": "lsf", "entry_mode": "LIMIT_RETRACE", "min_confluence_score": 75, "tp1_r": 1.0, "tp2_r": 2.0},
+    "R_75": {"strategy": "lsf", "entry_mode": "LIMIT_RETRACE", "min_confluence_score": 75, "tp1_r": 1.0, "tp2_r": 2.5},
+    "R_100": {"strategy": "lsf", "entry_mode": "LIMIT_RETRACE", "min_confluence_score": 75, "tp1_r": 1.5, "tp2_r": 3.0},
+    # Forex & Gold Asian Compression Breakout profiles
     "frxEURUSD": {
         "strategy": "forex_asian_breakout",
         "entry_mode": "LIMIT_RETEST",
@@ -142,13 +155,53 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "tp1_close_pct": 0.0,
         "tp2_r": 2.5,
     },
-    # Walk-forward validated 24/7 Crypto (Bitcoin)
+    "frxGBPJPY": {
+        "strategy": "forex_asian_breakout",
+        "entry_mode": "LIMIT_RETEST",
+        "use_h4_trend_filter": True,
+        "max_asian_range_atr": 0.75,
+        "sl_mode": "RANGE_MID",
+        "partial_be": False,
+        "tp1_r": 1.0,
+        "tp1_close_pct": 0.0,
+        "tp2_r": 2.5,
+    },
+    "frxEURJPY": {
+        "strategy": "forex_asian_breakout",
+        "entry_mode": "LIMIT_RETEST",
+        "use_h4_trend_filter": True,
+        "max_asian_range_atr": 0.75,
+        "sl_mode": "RANGE_MID",
+        "partial_be": False,
+        "tp1_r": 1.0,
+        "tp1_close_pct": 0.0,
+        "tp2_r": 2.0,
+    },
+    "frxXAUUSD": {
+        "strategy": "forex_asian_breakout",
+        "entry_mode": "LIMIT_RETEST",
+        "use_h4_trend_filter": True,
+        "max_asian_range_atr": 0.75,
+        "sl_mode": "RANGE_MID",
+        "partial_be": False,
+        "tp1_r": 1.0,
+        "tp1_close_pct": 0.0,
+        "tp2_r": 2.5,
+    },
+    # 24/7 Crypto (Bitcoin & Ethereum)
     "cryBTCUSD": {
         "strategy": "lsf",
         "entry_mode": "LIMIT_RETRACE",
         "min_confluence_score": 75,
         "tp1_r": 1.5,
-        "tp2_r": 3.0,
+        "tp2_r": 2.5,
+    },
+    "cryETHUSD": {
+        "strategy": "lsf",
+        "entry_mode": "LIMIT_RETRACE",
+        "min_confluence_score": 75,
+        "tp1_r": 1.0,
+        "tp2_r": 2.5,
     },
 }
 

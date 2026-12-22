@@ -292,3 +292,29 @@ def test_live_risk_guardian_enforces_daily_and_drawdown_locks() -> None:
         assert "MAX_DRAWDOWN_KILL_SWITCH" in (reason_dd or "")
     finally:
         _LIVE_GUARDIANS.pop(key, None)
+
+
+def test_all_live_markets_have_config_multipliers_and_fx_correlation_guard() -> None:
+    from src.api.server import LIVE_SYMBOL_PROFILES, _LIVE_GUARDIANS, _check_live_risk_guardian
+    from src.live.executor import DEFAULT_MULTIPLIERS
+
+    cfg = load_config()
+    assert len(LIVE_SYMBOL_PROFILES) == 13
+    for sym in LIVE_SYMBOL_PROFILES:
+        assert sym in cfg.symbols, f"{sym} missing from default_strategy.yaml"
+        assert sym in DEFAULT_MULTIPLIERS, f"{sym} missing from DEFAULT_MULTIPLIERS"
+
+    key = "test_fx_corr"
+    _LIVE_GUARDIANS.pop(key, None)
+    try:
+        # EURUSD + XAUUSD share USD -> blocked
+        ok_usd, reason_usd, _ = _check_live_risk_guardian(key, 1000.0, [{"symbol": "frxEURUSD"}], "frxXAUUSD")
+        assert ok_usd is False and "USD" in (reason_usd or "")
+        # GBPJPY + EURJPY share JPY -> blocked
+        ok_jpy, reason_jpy, _ = _check_live_risk_guardian(key, 1000.0, [{"symbol": "frxGBPJPY"}], "frxEURJPY")
+        assert ok_jpy is False and "JPY" in (reason_jpy or "")
+        # EURUSD + GBPJPY share NO currency -> allowed
+        ok_div, _, _ = _check_live_risk_guardian(key, 1000.0, [{"symbol": "frxEURUSD"}], "frxGBPJPY")
+        assert ok_div is True
+    finally:
+        _LIVE_GUARDIANS.pop(key, None)

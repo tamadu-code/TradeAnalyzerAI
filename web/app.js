@@ -20,12 +20,17 @@ let currentThemePref = localStorage.getItem("tta_theme") || "auto";
 const QUOTES_CATALOG = [
   { symbol: "R_10", code: "Vol 10", desc: "Volatility 10 Index", spread: 0.15, dec: 3 },
   { symbol: "R_25", code: "Vol 25", desc: "Volatility 25 Index", spread: 0.18, dec: 3 },
+  { symbol: "R_50", code: "Vol 50", desc: "Volatility 50 Index", spread: 0.015, dec: 4 },
+  { symbol: "R_75", code: "Vol 75", desc: "Volatility 75 Index", spread: 12.0, dec: 2 },
   { symbol: "R_100", code: "Vol 100", desc: "Volatility 100 Index", spread: 0.40, dec: 2 },
   { symbol: "frxEURUSD", code: "EURUSD", desc: "Euro vs US Dollar", spread: 0.00012, dec: 5 },
   { symbol: "frxGBPUSD", code: "GBPUSD", desc: "British Pound vs USD", spread: 0.00015, dec: 5 },
   { symbol: "frxUSDJPY", code: "USDJPY", desc: "US Dollar vs Japanese Yen", spread: 0.015, dec: 3 },
-  { symbol: "cryBTCUSD", code: "BTCUSD", desc: "Bitcoin vs US Dollar", spread: 18.0, dec: 2 },
+  { symbol: "frxGBPJPY", code: "GBPJPY", desc: "British Pound vs Yen", spread: 0.025, dec: 3 },
+  { symbol: "frxEURJPY", code: "EURJPY", desc: "Euro vs Japanese Yen", spread: 0.020, dec: 3 },
   { symbol: "frxXAUUSD", code: "XAUUSD", desc: "Gold vs US Dollar", spread: 0.35, dec: 2 },
+  { symbol: "cryBTCUSD", code: "BTCUSD", desc: "Bitcoin vs US Dollar", spread: 18.0, dec: 2 },
+  { symbol: "cryETHUSD", code: "ETHUSD", desc: "Ethereum vs US Dollar", spread: 2.5, dec: 2 },
 ];
 
 const VIEW_TITLES = {
@@ -46,16 +51,20 @@ const FRIENDLY_SYMBOLS = {
   frxEURUSD: "EURUSD",
   frxGBPUSD: "GBPUSD",
   frxUSDJPY: "USDJPY",
+  frxGBPJPY: "GBPJPY",
+  frxEURJPY: "EURJPY",
   frxXAUUSD: "XAUUSD",
   cryBTCUSD: "BTCUSD",
+  cryETHUSD: "ETHUSD",
 };
 
 const FRIENDLY_TFS = { M1: "M1", M5: "M5", M15: "M15", H1: "H1", H4: "H4", D1: "D1" };
 
 function symbolDecimals(sym) {
   const s = String(sym || "");
-  if (s === "frxUSDJPY") return 3;
-  if (s === "frxXAUUSD" || s.startsWith("cry") || s === "R_100") return 2;
+  if (s.endsWith("JPY")) return 3;
+  if (s === "R_50") return 4;
+  if (s === "frxXAUUSD" || s.startsWith("cry") || s === "R_100" || s === "R_75") return 2;
   if (s.startsWith("frx")) return 5;
   return 3;
 }
