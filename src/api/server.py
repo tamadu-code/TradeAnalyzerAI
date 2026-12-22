@@ -28,8 +28,13 @@ from src.data.storage import (
     load_candles,
     resample_m5_to_htf,
 )
-from src.learning.analyzer import analyze_trades, collect_trade_history
-from src.learning.autolearn import AutonomousLearner
+from src.engine.forex_strategies import ForexAsianBreakoutEngine
+from src.learning.analyzer import (
+    analyze_trades,
+    collect_trade_history,
+    sync_closed_demo_trades,
+)
+from src.learning.autolearn import AutonomousLearner, is_forex_symbol
 from src.live.executor import DerivDemoExecutor
 from src.live.notifier import AlertNotifier
 from src.live.scanner import LiveLSFScanner
@@ -47,9 +52,43 @@ _LEARN_TASK: asyncio.Task[None] | None = None
 
 # Per-symbol walk-forward validated live overrides (from 6-month 65/35 OOS sweeps)
 LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
-    "R_25": {"entry_mode": "LIMIT_RETRACE", "min_confluence_score": 80, "tp1_r": 1.0, "tp2_r": 2.0},
-    "R_100": {"entry_mode": "LIMIT_RETRACE", "min_confluence_score": 75, "tp1_r": 1.5, "tp2_r": 3.0},
-    "R_10": {"entry_mode": "MARKET", "min_confluence_score": 80, "tp1_r": 1.0, "tp2_r": 2.0},
+    "R_25": {"strategy": "lsf", "entry_mode": "LIMIT_RETRACE", "min_confluence_score": 80, "tp1_r": 1.0, "tp2_r": 2.0},
+    "R_100": {"strategy": "lsf", "entry_mode": "LIMIT_RETRACE", "min_confluence_score": 75, "tp1_r": 1.5, "tp2_r": 3.0},
+    "R_10": {"strategy": "lsf", "entry_mode": "MARKET", "min_confluence_score": 80, "tp1_r": 1.0, "tp2_r": 2.0},
+    # Walk-forward validated Forex Asian Compression Breakout profiles
+    "frxEURUSD": {
+        "strategy": "forex_asian_breakout",
+        "entry_mode": "LIMIT_RETEST",
+        "use_h4_trend_filter": False,
+        "max_asian_range_atr": 0.75,
+        "sl_mode": "RANGE_MID",
+        "partial_be": False,
+        "tp1_r": 1.0,
+        "tp1_close_pct": 0.0,
+        "tp2_r": 2.0,
+    },
+    "frxGBPUSD": {
+        "strategy": "forex_asian_breakout",
+        "entry_mode": "LIMIT_RETEST",
+        "use_h4_trend_filter": True,
+        "max_asian_range_atr": 0.75,
+        "sl_mode": "OPPOSITE_RANGE",
+        "partial_be": True,
+        "tp1_r": 0.85,
+        "tp1_close_pct": 0.60,
+        "tp2_r": 2.0,
+    },
+    "frxUSDJPY": {
+        "strategy": "forex_asian_breakout",
+        "entry_mode": "MARKET",
+        "use_h4_trend_filter": False,
+        "max_asian_range_atr": 0.75,
+        "sl_mode": "OPPOSITE_RANGE",
+        "partial_be": True,
+        "tp1_r": 0.85,
+        "tp1_close_pct": 0.60,
+        "tp2_r": 3.0,
+    },
 }
 
 
@@ -85,12 +124,29 @@ def _on_live_signal(sig: TradeSignal) -> None:
 
 async def _auto_execute_demo(sig: TradeSignal) -> None:
     try:
-        # Layer 3 Duplicate-Order Guard: max 1 open trade per symbol, max 3 total
-        live_book = await EXECUTOR.get_demo_trades(limit=5)
+        # Closed-loop self-learning guardrail: respect auto-pause and muted losing live buckets
+        now_utc_hour = datetime.now(tz=timezone.utc).hour
+        blocked, block_reason = LEARNER.should_block_signal(
+            sig.symbol, sig.direction.value, now_utc_hour
+        )
+        if blocked:
+            if STATE.pending_signal:
+                STATE.pending_signal["status"] = f"SKIPPED ({block_reason})"
+            return
+
+        # Layer 3 Duplicate-Order Guard: max 1 open trade per symbol, max 1 USD FX pair, max 3 total
+        live_book = await EXECUTOR.get_demo_trades(limit=25)
+        sync_closed_demo_trades(live_book.get("closed_trades", []))
         open_trades = live_book.get("open_trades", [])
         if any(t.get("symbol") == sig.symbol for t in open_trades):
             if STATE.pending_signal:
                 STATE.pending_signal["status"] = f"SKIPPED (MAX_1_OPEN_{sig.symbol})"
+            return
+        if is_forex_symbol(sig.symbol) and any(
+            is_forex_symbol(str(t.get("symbol", ""))) for t in open_trades
+        ):
+            if STATE.pending_signal:
+                STATE.pending_signal["status"] = "SKIPPED (MAX_1_OPEN_USD_FX_CORRELATION_CAP)"
             return
         if len(open_trades) >= 3:
             if STATE.pending_signal:
@@ -98,8 +154,9 @@ async def _auto_execute_demo(sig: TradeSignal) -> None:
             return
 
         demo = DerivDemoClient().get_demo_account()
-        risk_usd = round(max(1.0, demo["balance"] * 0.01), 2)
-        profile = LIVE_SYMBOL_PROFILES.get(sig.symbol, {"tp2_r": 2.0})
+        risk_mult = LEARNER.risk_multiplier_for(sig.symbol)  # 0.5x on live drift, 1.0x normal
+        risk_usd = round(max(1.0, demo["balance"] * 0.01 * risk_mult), 2)
+        profile = LEARNER.profiles.get(sig.symbol) or LIVE_SYMBOL_PROFILES.get(sig.symbol, {"tp2_r": 2.0})
         tp_usd = round(risk_usd * float(profile.get("tp2_r", 2.0)), 2)
         rec = await EXECUTOR.execute_demo_trade(
             symbol=sig.symbol,
@@ -157,26 +214,48 @@ async def _auto_execute_demo(sig: TradeSignal) -> None:
 def _hot_apply_learned_profiles(base_cfg) -> None:
     """Apply verified learned profiles to running scanners in real time (Layer 3 Risk untouched)."""
     for sym, sc in SCANNERS.items():
-        if sym in LEARNER.profiles:
-            patched = LEARNER.apply_profile_to_config(base_cfg, sym)
-            sc.config = patched
+        if sym not in LEARNER.profiles:
+            continue
+        patched = LEARNER.apply_profile_to_config(base_cfg, sym)
+        sc.config = patched
+        if isinstance(sc.engine, ForexAsianBreakoutEngine):
+            fx_cfg, tm_cfg = LEARNER.build_fx_breakout_config(sym, LIVE_SYMBOL_PROFILES.get(sym))
+            sc.engine.cfg = fx_cfg
+            sc.engine.tm = tm_cfg
+        else:
             sc.engine.lsf = patched.lsf
             sc.engine.tm = patched.trade_management
 
 
+async def _run_full_learning_cycle(refresh_candles: bool = True) -> dict[str, Any]:
+    """Sync closed Demo trades, refresh stale Deriv M5 caches, run walk-forward learning, and hot-apply."""
+    cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
+    symbols = list(LIVE_SYMBOL_PROFILES.keys())
+    try:
+        live_book = await EXECUTOR.get_demo_trades(limit=50)
+        sync_closed_demo_trades(live_book.get("closed_trades", []))
+    except Exception:
+        pass
+
+    cache_status: dict[str, str] = {}
+    if refresh_candles:
+        cache_status = await LEARNER.refresh_stale_caches(cfg, symbols, months=6, max_age_hours=24.0)
+
+    res = await asyncio.to_thread(LEARNER.run_learning_cycle, cfg, symbols)
+    _hot_apply_learned_profiles(cfg)
+    res["cache_refresh"] = cache_status
+    return res
+
+
 async def _periodic_autonomous_learning() -> None:
-    """Autonomous background self-learning loop: runs every 6 hours."""
+    """Autonomous background self-learning loop: bootstraps empty volumes, then runs every 6 hours."""
+    first_cycle = not bool(LEARNER.profiles)
     while True:
         try:
-            await asyncio.sleep(6 * 3600)
+            await asyncio.sleep(60 if first_cycle else 6 * 3600)
+            first_cycle = False
             if LEARNER.enabled:
-                cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
-                await asyncio.to_thread(
-                    LEARNER.run_learning_cycle,
-                    cfg,
-                    list(LIVE_SYMBOL_PROFILES.keys()),
-                )
-                _hot_apply_learned_profiles(cfg)
+                await _run_full_learning_cycle(refresh_candles=True)
         except asyncio.CancelledError:
             break
         except Exception:
@@ -191,20 +270,32 @@ async def lifespan(_app: FastAPI):
     for sym, overrides in LIVE_SYMBOL_PROFILES.items():
         if sym not in cfg.symbols:
             continue
-        sym_lsf = replace(
-            cfg.lsf,
-            entry_mode=overrides["entry_mode"],
-            min_confluence_score=overrides["min_confluence_score"],
-        )
-        sym_tm = replace(
-            cfg.trade_management,
-            tp1_r=overrides["tp1_r"],
-            tp2_r=overrides["tp2_r"],
-        )
-        sym_cfg = replace(cfg, lsf=sym_lsf, trade_management=sym_tm)
-        if sym in LEARNER.profiles:
-            sym_cfg = LEARNER.apply_profile_to_config(sym_cfg, sym)
-        sc = LiveLSFScanner(config=sym_cfg, symbol=sym, on_signal=_on_live_signal)
+        strategy = str(overrides.get("strategy", "lsf"))
+        if strategy == "forex_asian_breakout":
+            fx_cfg, tm_cfg = LEARNER.build_fx_breakout_config(sym, overrides)
+            sym_cfg = replace(cfg, trade_management=tm_cfg)
+            sc = LiveLSFScanner(
+                config=sym_cfg,
+                symbol=sym,
+                on_signal=_on_live_signal,
+                strategy="forex_asian_breakout",
+                fx_breakout_config=fx_cfg,
+            )
+        else:
+            sym_lsf = replace(
+                cfg.lsf,
+                entry_mode=overrides["entry_mode"],
+                min_confluence_score=overrides["min_confluence_score"],
+            )
+            sym_tm = replace(
+                cfg.trade_management,
+                tp1_r=overrides["tp1_r"],
+                tp2_r=overrides["tp2_r"],
+            )
+            sym_cfg = replace(cfg, lsf=sym_lsf, trade_management=sym_tm)
+            if sym in LEARNER.profiles:
+                sym_cfg = LEARNER.apply_profile_to_config(sym_cfg, sym)
+            sc = LiveLSFScanner(config=sym_cfg, symbol=sym, on_signal=_on_live_signal)
         sc.start()
         SCANNERS[sym] = sc
     asyncio.create_task(EXECUTOR.warmup())
@@ -366,6 +457,7 @@ async def get_deriv_demo_trades(refresh: bool = False) -> dict[str, Any]:
 
     try:
         data = await EXECUTOR.get_demo_trades(limit=25)
+        sync_closed_demo_trades(data.get("closed_trades", []))
         _DERIV_TRADES_CACHE["ts"] = now
         _DERIV_TRADES_CACHE["data"] = data
         return data
@@ -574,28 +666,50 @@ def _build_plain_english_playbook(attribution: dict[str, Any], profiles: dict[st
 
     market_rules: list[dict[str, str]] = []
     for sym, p in profiles.items():
-        entry_sentence = (
-            "waits for a brief 50% price pullback before entering (to get a better price and tighter safety stop)"
-            if p.get("entry_mode") == "LIMIT_RETRACE"
-            else "enters immediately when the 5-minute confirmation candle closes (because fast moves on this market rarely pull back deeply)"
-        )
+        is_fx = p.get("strategy") == "forex_asian_breakout" or is_forex_symbol(sym)
+        if is_fx:
+            entry_sentence = (
+                "waits for a pullback retest of the broken Asian High/Low before entering"
+                if p.get("entry_mode") == "LIMIT_RETEST"
+                else "enters on the 15-minute breakout close outside the compressed Asian range"
+            )
+        else:
+            entry_sentence = (
+                "waits for a brief 50% price pullback before entering (to get a better price and tighter safety stop)"
+                if p.get("entry_mode") == "LIMIT_RETRACE"
+                else "enters immediately when the 5-minute confirmation candle closes (because fast moves on this market rarely pull back deeply)"
+            )
         status_sentence = (
             "ACTIVE — approved for live Demo auto-trading"
             if p.get("active")
             else "PAUSED — held back automatically until unseen test results improve"
         )
         tp_mult = p.get("tp2_r", 2.0)
+        if is_fx:
+            be_note = (
+                f" Takes 60% partial profit at {p.get('tp1_r', 0.85)}R and moves SL to breakeven."
+                if p.get("partial_be")
+                else ""
+            )
+            plain_rule = (
+                f"Trades London/NY Asian Range Compression Breakouts (max {p.get('max_asian_range_atr', 0.75)}x Daily ATR), "
+                f"{entry_sentence}, and targets {tp_mult}R.{be_note} "
+                f"In unseen test data, this rule won {p.get('oos_wr', 0)}% of trades "
+                f"(Profit Score {p.get('oos_pf', 0)})."
+            )
+        else:
+            plain_rule = (
+                f"Only takes trades with at least {p.get('min_confluence_score', 80)}% confidence, "
+                f"{entry_sentence}, and aims to make {tp_mult}x the amount risked. "
+                f"In unseen test data, this rule won {p.get('oos_wr', 0)}% of trades "
+                f"(making ${p.get('oos_pf', 0)} for every $1 lost)."
+            )
         market_rules.append(
             {
                 "symbol": sym,
                 "status": "ACTIVE" if p.get("active") else "PAUSED",
                 "headline": f"{sym}: {status_sentence}",
-                "plain_rule": (
-                    f"Only takes trades with at least {p.get('min_confluence_score', 80)}% confidence, "
-                    f"{entry_sentence}, and aims to make {tp_mult}x the amount risked. "
-                    f"In unseen test data, this rule won {p.get('oos_wr', 0)}% of trades "
-                    f"(making ${p.get('oos_pf', 0)} for every $1 lost)."
-                ),
+                "plain_rule": plain_rule,
             }
         )
 
@@ -631,6 +745,7 @@ def get_learning_report() -> dict[str, Any]:
         "enabled": LEARNER.enabled,
         "last_run_utc": LEARNER.last_run_utc,
         "attribution": attribution,
+        "live_guardrails": LEARNER.live_guardrails,
         "profiles": LEARNER.profiles,
         "playbook": _build_plain_english_playbook(attribution, LEARNER.profiles, cfg),
         "history": LEARNER.history[:20],
@@ -638,15 +753,8 @@ def get_learning_report() -> dict[str, Any]:
 
 
 @app.post("/api/learning/run")
-async def run_learning_now() -> dict[str, Any]:
-    cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
-    res = await asyncio.to_thread(
-        LEARNER.run_learning_cycle,
-        cfg,
-        list(LIVE_SYMBOL_PROFILES.keys()),
-    )
-    _hot_apply_learned_profiles(cfg)
-    return res
+async def run_learning_now(refresh_candles: bool = True) -> dict[str, Any]:
+    return await _run_full_learning_cycle(refresh_candles=refresh_candles)
 
 
 @app.get("/api/reports")

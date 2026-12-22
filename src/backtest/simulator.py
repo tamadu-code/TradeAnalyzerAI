@@ -4,6 +4,12 @@ from dataclasses import dataclass, field
 
 from src.config import AppConfig
 from src.engine.forex_session import ForexSessionConfig, ForexSessionSweepEngine
+from src.engine.forex_strategies import (
+    ForexAsianBreakoutConfig,
+    ForexAsianBreakoutEngine,
+    ForexTrendPullbackConfig,
+    ForexTrendPullbackEngine,
+)
 from src.engine.lsf_engine import LSFEngine
 from src.models import Candle, Direction, Position, TradeRecord, TradeSignal
 from src.risk.guardian import RiskGuardian
@@ -44,6 +50,8 @@ class BacktestSimulator:
         initial_balance: float = 1000.0,
         strategy: str = "lsf",
         fx_config: ForexSessionConfig | None = None,
+        fx_trend_config: ForexTrendPullbackConfig | None = None,
+        fx_breakout_config: ForexAsianBreakoutConfig | None = None,
     ) -> None:
         self.config = config
         self.symbol = symbol
@@ -51,6 +59,8 @@ class BacktestSimulator:
         self.initial_balance = float(initial_balance)
         self.strategy = strategy
         self.fx_config = fx_config
+        self.fx_trend_config = fx_trend_config
+        self.fx_breakout_config = fx_breakout_config
 
     def run(
         self,
@@ -65,6 +75,18 @@ class BacktestSimulator:
             engine = ForexSessionSweepEngine(
                 symbol=self.symbol,
                 fx_config=self.fx_config,
+                tm_config=self.config.trade_management,
+            )
+        elif self.strategy == "forex_trend_pullback":
+            engine = ForexTrendPullbackEngine(
+                symbol=self.symbol,
+                config=self.fx_trend_config,
+                tm_config=self.config.trade_management,
+            )
+        elif self.strategy == "forex_asian_breakout":
+            engine = ForexAsianBreakoutEngine(
+                symbol=self.symbol,
+                config=self.fx_breakout_config,
                 tm_config=self.config.trade_management,
             )
         else:

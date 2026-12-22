@@ -14,8 +14,12 @@ import websockets
 
 from src.config import AppConfig
 from src.data.storage import dataframe_to_candles, resample_m5_to_htf
+from src.engine.forex_strategies import (
+    ForexAsianBreakoutConfig,
+    ForexAsianBreakoutEngine,
+)
 from src.engine.lsf_engine import LSFEngine
-from src.models import Candle, TradeSignal
+from src.models import Candle, Direction, TradeSignal
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +27,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class LiveScannerStatus:
     symbol: str
+    strategy: str = "lsf"
     running: bool = False
     warmed_up: bool = False
     h1_bias: str = "NEUTRAL"
@@ -38,33 +43,45 @@ class LiveScannerStatus:
 
 
 class LiveLSFScanner:
-    """24/7 async background scanner feeding closed M5/M15/H1 Deriv candles into LSFEngine."""
+    """24/7 async background scanner feeding closed M5/M15/H1 Deriv candles into LSF or FX engines."""
 
     def __init__(
         self,
         config: AppConfig,
         symbol: str = "R_10",
         on_signal: Callable[[TradeSignal], Any] | None = None,
+        strategy: str = "lsf",
+        fx_breakout_config: ForexAsianBreakoutConfig | None = None,
     ) -> None:
         self.config = config
         self.symbol = symbol
+        self.strategy = strategy
         self.symbol_cfg = config.get_symbol(symbol)
         self.on_signal = on_signal
 
-        self.engine = LSFEngine(
-            symbol=symbol,
-            lsf_config=config.lsf,
-            tm_config=config.trade_management,
-            session_start_utc=self.symbol_cfg.session_start_utc,
-            session_end_utc=self.symbol_cfg.session_end_utc,
-        )
-        self.status = LiveScannerStatus(symbol=symbol)
+        if strategy == "forex_asian_breakout":
+            self.engine: LSFEngine | ForexAsianBreakoutEngine = ForexAsianBreakoutEngine(
+                symbol=symbol,
+                config=fx_breakout_config,
+                tm_config=config.trade_management,
+            )
+        else:
+            self.engine = LSFEngine(
+                symbol=symbol,
+                lsf_config=config.lsf,
+                tm_config=config.trade_management,
+                session_start_utc=self.symbol_cfg.session_start_utc,
+                session_end_utc=self.symbol_cfg.session_end_utc,
+            )
+        self.status = LiveScannerStatus(symbol=symbol, strategy=strategy)
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
 
         self._m15_bucket: list[Candle] = []
         self._h1_bucket: list[Candle] = []
         self._current_forming: Candle | None = None
+        self._pending_limit_signal: TradeSignal | None = None
+        self._pending_limit_bars_left: int = 0
         self.analysis_log: list[dict[str, Any]] = []
 
     def _log_event(self, stage: str, message: str, epoch: int | None = None) -> None:
@@ -77,7 +94,43 @@ class LiveLSFScanner:
         self.analysis_log = self.analysis_log[:30]
 
     def get_analysis_snapshot(self) -> dict[str, Any]:
-        """Return full internal L.S.F. state for live chart overlays and step-by-step trace."""
+        """Return full internal engine state for live chart overlays and step-by-step trace."""
+        if isinstance(self.engine, ForexAsianBreakoutEngine):
+            pools: list[dict[str, Any]] = []
+            if self.engine._asian_high is not None:
+                pools.append({"kind": "BSL", "label": "Asian High", "price": round(self.engine._asian_high, 5), "touches": 1, "epoch": self.engine._day_epoch})
+            if self.engine._asian_low is not None:
+                pools.append({"kind": "SSL", "label": "Asian Low", "price": round(self.engine._asian_low, 5), "touches": 1, "epoch": self.engine._day_epoch})
+            pending_dict = (
+                {
+                    "pool_kind": "LIMIT_RETEST",
+                    "pool_price": round(self._pending_limit_signal.entry_price, 5),
+                    "sweep_extreme": round(self._pending_limit_signal.stop_loss, 5),
+                    "direction": self._pending_limit_signal.direction.value,
+                    "bars_elapsed": self.engine.cfg.limit_expiry_m5_bars - self._pending_limit_bars_left,
+                    "bars_max": self.engine.cfg.limit_expiry_m5_bars,
+                }
+                if self._pending_limit_signal is not None
+                else None
+            )
+            return {
+                "symbol": self.symbol,
+                "strategy": self.strategy,
+                "warmed_up": self.status.warmed_up,
+                "h1_bias": self.engine.h4_bias.value,
+                "h1_ema_fast": round(self.engine._h4_ema_fast.value, 5) if self.engine._h4_ema_fast.value else None,
+                "h1_ema_slow": round(self.engine._h4_ema_slow.value, 5) if self.engine._h4_ema_slow.value else None,
+                "h1_ema_trend": self.engine.h4_bias.value,
+                "h1_swing_high": round(self.engine._asian_high, 5) if self.engine._asian_high else None,
+                "h1_swing_low": round(self.engine._asian_low, 5) if self.engine._asian_low else None,
+                "m5_bos_high": None,
+                "m5_bos_low": None,
+                "m5_atr": round(self.engine._m15_atr.value, 5) if self.engine._m15_atr.value else None,
+                "liquidity_pools": pools,
+                "pending_sweep": pending_dict,
+                "analysis_log": self.analysis_log[:20],
+            }
+
         pools = [
             {
                 "kind": p.kind.value,
@@ -219,9 +272,13 @@ class LiveLSFScanner:
             self._current_forming = tick_bar
             return None
 
-        # Same M5 bar still forming -> just update forming OHLC
+        # Same M5 bar still forming -> update forming OHLC and check pending LIMIT_RETEST touch
         if open_time == self._current_forming.epoch:
             self._current_forming = tick_bar
+            if self._pending_limit_signal is not None:
+                triggered = self._check_pending_limit_touch(tick_bar.close, tick_bar.close_epoch or (open_time + 300))
+                if triggered is not None:
+                    return triggered
             return None
 
         # New M5 open_time arrived -> previous bar is now 100% CLOSED!
@@ -229,10 +286,66 @@ class LiveLSFScanner:
         self._current_forming = tick_bar
         return self._on_closed_m5(closed_m5)
 
+    def _check_pending_limit_touch(self, price: float, epoch: int) -> TradeSignal | None:
+        sig = self._pending_limit_signal
+        if sig is None:
+            return None
+        spread = self.symbol_cfg.spread
+        touched = (
+            (price + spread) <= sig.entry_price
+            if sig.direction == Direction.LONG
+            else price >= sig.entry_price
+        )
+        if not touched:
+            return None
+        self._pending_limit_signal = None
+        self._pending_limit_bars_left = 0
+        self._emit_signal(sig, epoch)
+        return sig
+
+    def _emit_signal(self, sig: TradeSignal, epoch: int) -> None:
+        self.status.signals_detected += 1
+        act = "BUY (Price Up)" if sig.direction.value == "LONG" else "SELL (Price Down)"
+        self._log_event("TRADE FOUND", f"High-confidence {act} setup at {sig.entry_price:.5f} (Score {sig.confluence_score}/100)", epoch=epoch)
+        sig_dict = {
+            "symbol": sig.symbol,
+            "direction": sig.direction.value,
+            "entry": sig.entry_price,
+            "stop_loss": sig.stop_loss,
+            "tp1": sig.tp1,
+            "tp2": sig.tp2,
+            "score": sig.confluence_score,
+            "reason": sig.reason,
+            "timestamp": sig.timestamp,
+        }
+        self.status.recent_signals.insert(0, sig_dict)
+        self.status.recent_signals = self.status.recent_signals[:10]
+        if self.on_signal is not None:
+            self.on_signal(sig)
+
     def _on_closed_m5(self, closed_m5: Candle) -> TradeSignal | None:
         self.status.m5_bars_closed += 1
         self.status.last_m5_epoch = closed_m5.epoch
         ce = closed_m5.close_epoch or (closed_m5.epoch + 300)
+
+        # Check pending LIMIT_RETEST bar expiry/fill on closed M5 bar
+        if self._pending_limit_signal is not None:
+            sig_p = self._pending_limit_signal
+            spread = self.symbol_cfg.spread
+            touched = (
+                (closed_m5.low + spread) <= sig_p.entry_price
+                if sig_p.direction == Direction.LONG
+                else closed_m5.high >= sig_p.entry_price
+            )
+            if touched:
+                self._pending_limit_signal = None
+                self._pending_limit_bars_left = 0
+                self._emit_signal(sig_p, ce)
+                return sig_p
+            self._pending_limit_bars_left -= 1
+            if self._pending_limit_bars_left <= 0:
+                self._pending_limit_signal = None
+                self._log_event("EXPIRED", "Breakout retest limit expired without pullback fill", epoch=ce)
 
         # Aggregate closed M15 and H1 bars cleanly on exact UTC boundaries
         self._m15_bucket.append(closed_m5)
@@ -253,45 +366,43 @@ class LiveLSFScanner:
         if ce % 3600 == 0:
             h1_bar = self._aggregate(self._h1_bucket, "H1", 3600)
             self._h1_bucket.clear()
-            prev_bias = self.engine.h1_bias
+            prev_bias = self.engine.h4_bias if isinstance(self.engine, ForexAsianBreakoutEngine) else self.engine.h1_bias
             new_bias = self.engine.on_h1_close(h1_bar)
             if new_bias != prev_bias:
                 new_txt = "Going Up" if new_bias.value == "LONG" else ("Going Down" if new_bias.value == "SHORT" else "Sideways")
+                tf_lbl = "4-Hour" if isinstance(self.engine, ForexAsianBreakoutEngine) else "1-Hour"
                 self._log_event(
                     "TREND SHIFT",
-                    f"1-Hour market direction changed to: {new_txt}",
+                    f"{tf_lbl} market direction changed to: {new_txt}",
                     epoch=ce,
                 )
 
         sig = self.engine.on_m5_close(closed_m5)
         self._sync_telemetry()
         bias_txt = "Going Up" if self.status.h1_bias == "LONG" else ("Going Down" if self.status.h1_bias == "SHORT" else "Sideways")
+        has_pending = (
+            self._pending_limit_signal is not None
+            if isinstance(self.engine, ForexAsianBreakoutEngine)
+            else bool(self.engine._pending_sweep)
+        )
         self._log_event(
             "CHECKING",
-            f"Checked 5-min price ({closed_m5.close:.3f}) · Trend: {bias_txt} · Watching {self.status.active_m15_pools} key zones"
-            + (" · Potential trade forming!" if self.engine._pending_sweep else " · Waiting for a clean setup"),
+            f"Checked 5-min price ({closed_m5.close:.5f}) · Trend: {bias_txt} · Watching {self.status.active_m15_pools} key zones"
+            + (" · Retest limit armed!" if has_pending else " · Waiting for a clean setup"),
             epoch=ce,
         )
 
         if sig is not None:
-            self.status.signals_detected += 1
-            act = "BUY (Price Up)" if sig.direction.value == "LONG" else "SELL (Price Down)"
-            self._log_event("TRADE FOUND", f"High-confidence {act} setup at {sig.entry_price:.3f} (Score {sig.confluence_score}/100)", epoch=ce)
-            sig_dict = {
-                "symbol": sig.symbol,
-                "direction": sig.direction.value,
-                "entry": sig.entry_price,
-                "stop_loss": sig.stop_loss,
-                "tp1": sig.tp1,
-                "tp2": sig.tp2,
-                "score": sig.confluence_score,
-                "reason": sig.reason,
-                "timestamp": sig.timestamp,
-            }
-            self.status.recent_signals.insert(0, sig_dict)
-            self.status.recent_signals = self.status.recent_signals[:10]
-            if self.on_signal is not None:
-                self.on_signal(sig)
+            if sig.order_type == "LIMIT" and sig.limit_expiry_bars > 0:
+                self._pending_limit_signal = sig
+                self._pending_limit_bars_left = sig.limit_expiry_bars
+                self._log_event(
+                    "LIMIT ARMED",
+                    f"Waiting up to {sig.limit_expiry_bars * 5}m for pullback retest at {sig.entry_price:.5f}",
+                    epoch=ce,
+                )
+                return None
+            self._emit_signal(sig, ce)
         return sig
 
     def _aggregate(self, bars: list[Candle], tf: str, step: int) -> Candle:
@@ -307,6 +418,11 @@ class LiveLSFScanner:
         )
 
     def _sync_telemetry(self) -> None:
+        if isinstance(self.engine, ForexAsianBreakoutEngine):
+            self.status.h1_bias = self.engine.h4_bias.value
+            self.status.h1_ema_trend = self.engine.h4_bias.value
+            self.status.active_m15_pools = int(self.engine._asian_high is not None) + int(self.engine._asian_low is not None)
+            return
         self.status.h1_bias = self.engine.h1_bias.value
         self.status.h1_ema_trend = self.engine.h1_ema_trend.value
         self.status.active_m15_pools = len(self.engine.m15_liquidity.pools)
@@ -314,6 +430,7 @@ class LiveLSFScanner:
     async def _run_loop(self) -> None:
         self.status.running = True
         url = self.config.deriv.ws_url
+        warmup_count = 5000 if self.strategy == "forex_asian_breakout" else 400
         while not self._stop_event.is_set():
             try:
                 async with websockets.connect(url, ping_interval=20, ping_timeout=20) as ws:
@@ -323,7 +440,7 @@ class LiveLSFScanner:
                                 "ticks_history": self.symbol,
                                 "style": "candles",
                                 "granularity": 300,
-                                "count": 400,
+                                "count": warmup_count,
                                 "end": "latest",
                                 "subscribe": 1,
                             }

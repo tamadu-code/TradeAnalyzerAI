@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -183,3 +184,162 @@ def record_live_trade_outcome(trade: dict[str, Any], memory_path: Path = MEMORY_
     }
     with memory_path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
+
+
+_SHORTCODE_RE = re.compile(
+    r"^(MULTUP|MULTDOWN)_(R_\d+|1HZ\d+V|FRX[A-Z]+|[A-Z]+[A-Z0-9]*?)_",
+    re.IGNORECASE,
+)
+
+
+def _parse_deriv_shortcode(shortcode: str) -> tuple[str, str]:
+    """Extract `(symbol, direction)` from a Deriv multiplier shortcode."""
+    m = _SHORTCODE_RE.match(shortcode.strip())
+    if not m:
+        return ("UNKNOWN", "LONG")
+    ctype, raw_sym = m.group(1).upper(), m.group(2)
+    direction = "LONG" if ctype == "MULTUP" else "SHORT"
+    if raw_sym.upper().startswith("FRX"):
+        sym = "frx" + raw_sym[3:].upper()
+    else:
+        sym = raw_sym.upper()
+    return (sym, direction)
+
+
+def sync_closed_demo_trades(
+    closed_trades: list[dict[str, Any]],
+    memory_path: Path = MEMORY_PATH,
+) -> int:
+    """Persist newly closed Deriv demo trades into `data/trade_memory.jsonl` (deduplicated)."""
+    existing_ids: set[str] = set()
+    if memory_path.exists():
+        for line in memory_path.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+                tid = row.get("trade_id")
+                if tid is not None:
+                    existing_ids.add(str(tid))
+            except Exception:
+                continue
+
+    added = 0
+    for tx in closed_trades:
+        cid = tx.get("contract_id")
+        if cid is None or str(cid) in existing_ids:
+            continue
+        shortcode = str(tx.get("shortcode", ""))
+        sym, direction = _parse_deriv_shortcode(shortcode)
+        if sym == "UNKNOWN" and tx.get("symbol"):
+            sym = str(tx["symbol"])
+        buy_px = float(tx.get("buy_price", 0.0))
+        profit = float(tx.get("profit", 0.0))
+        r_mult = round(profit / buy_px, 3) if buy_px > 0 else 0.0
+        purchase_ts = int(tx.get("purchase_time", 0))
+        entry_hour = (
+            datetime.fromtimestamp(purchase_ts, tz=timezone.utc).hour
+            if purchase_ts > 0
+            else None
+        )
+        record_live_trade_outcome(
+            {
+                "trade_id": str(cid),
+                "symbol": sym,
+                "direction": direction,
+                "pnl": round(profit, 2),
+                "r_multiple": r_mult,
+                "won": profit > 0,
+                "exit_reason": "DEMO_CLOSED_TP" if profit > 0 else "DEMO_CLOSED_SL",
+                "entry_hour": entry_hour,
+                "shortcode": shortcode,
+                "purchase_time": purchase_ts,
+                "sell_time": int(tx.get("sell_time", 0)),
+            },
+            memory_path=memory_path,
+        )
+        existing_ids.add(str(cid))
+        added += 1
+    return added
+
+
+def compute_live_guardrails(
+    trades: list[dict[str, Any]],
+    min_bucket_trades: int = 8,
+    drift_window: int = 15,
+) -> dict[str, Any]:
+    """Derive bounded, statistically significant safety guardrails from real live/demo outcomes.
+
+    - Mutes `(symbol, direction)` or `(symbol, utc_hour)` buckets with >= `min_bucket_trades`
+      live trades that have win rate < 35% and avg R < -0.20.
+    - Flags `drift_throttled_symbols` (0.5x risk multiplier) when the last `drift_window`
+      live trades for a symbol average < -0.15R.
+    """
+    live = [t for t in trades if t.get("source") == "live_demo"]
+    by_sym: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    by_sym_dir: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    by_sym_hour: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
+
+    for t in live:
+        sym = str(t.get("symbol", "UNKNOWN"))
+        if sym == "UNKNOWN":
+            continue
+        by_sym[sym].append(t)
+        direction = str(t.get("direction", "")).upper()
+        if direction in ("LONG", "SHORT"):
+            by_sym_dir[(sym, direction)].append(t)
+        hr = t.get("entry_hour")
+        if isinstance(hr, int) and 0 <= hr <= 23:
+            by_sym_hour[(sym, hr)].append(t)
+
+    blocked_directions: list[dict[str, Any]] = []
+    for (sym, direction), grp in by_sym_dir.items():
+        if len(grp) < min_bucket_trades:
+            continue
+        wr = (sum(1 for x in grp if x.get("won")) / len(grp)) * 100.0
+        avg_r = sum(float(x.get("r_multiple", 0.0)) for x in grp) / len(grp)
+        if wr < 35.0 and avg_r < -0.20:
+            blocked_directions.append(
+                {"symbol": sym, "direction": direction, "trades": len(grp), "win_rate": round(wr, 1), "avg_r": round(avg_r, 3)}
+            )
+
+    blocked_hours: list[dict[str, Any]] = []
+    for (sym, hr), grp in by_sym_hour.items():
+        if len(grp) < min_bucket_trades:
+            continue
+        wr = (sum(1 for x in grp if x.get("won")) / len(grp)) * 100.0
+        avg_r = sum(float(x.get("r_multiple", 0.0)) for x in grp) / len(grp)
+        if wr < 35.0 and avg_r < -0.20:
+            blocked_hours.append(
+                {"symbol": sym, "utc_hour": hr, "trades": len(grp), "win_rate": round(wr, 1), "avg_r": round(avg_r, 3)}
+            )
+
+    drift_throttled: list[str] = []
+    live_stats: dict[str, dict[str, Any]] = {}
+    for sym, grp in by_sym.items():
+        wins = sum(1 for x in grp if x.get("won"))
+        wr = round((wins / len(grp)) * 100.0, 1)
+        avg_r = round(sum(float(x.get("r_multiple", 0.0)) for x in grp) / len(grp), 3)
+        net = round(sum(float(x.get("pnl", 0.0)) for x in grp), 2)
+        recent = grp[-drift_window:]
+        recent_avg_r = (
+            sum(float(x.get("r_multiple", 0.0)) for x in recent) / len(recent)
+            if recent
+            else 0.0
+        )
+        throttled = len(recent) >= drift_window and recent_avg_r < -0.15
+        if throttled:
+            drift_throttled.append(sym)
+        live_stats[sym] = {
+            "trades": len(grp),
+            "win_rate": wr,
+            "avg_r": avg_r,
+            "net_pnl": net,
+            "risk_multiplier": 0.5 if throttled else 1.0,
+        }
+
+    return {
+        "live_trades_total": len(live),
+        "blocked_directions": blocked_directions,
+        "blocked_hours": blocked_hours,
+        "drift_throttled_symbols": sorted(drift_throttled),
+        "live_stats": live_stats,
+    }
