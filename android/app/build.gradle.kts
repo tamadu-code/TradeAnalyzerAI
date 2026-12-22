@@ -4,6 +4,10 @@ plugins {
   alias(libs.plugins.kotlin.serialization)
 }
 
+base {
+  archivesName.set("TradeAnalyzerAI")
+}
+
 android {
   namespace = "com.tradeanalyzer.app"
   compileSdk = 36
@@ -85,4 +89,15 @@ dependencies {
   implementation(libs.androidx.navigation3.ui)
   implementation(libs.androidx.navigation3.runtime)
   implementation(libs.androidx.lifecycle.viewmodel.navigation3)
+}
+
+val copyNamedDebugApk by tasks.registering(Copy::class) {
+  mustRunAfter("packageDebug", "createDebugApkListingFileRedirect")
+  from(layout.buildDirectory.file("outputs/apk/debug/TradeAnalyzerAI-debug.apk"))
+  into(layout.buildDirectory.dir("outputs/apk"))
+  rename("TradeAnalyzerAI-debug.apk", "TradeAnalyzerAI.apk")
+}
+
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+  finalizedBy(copyNamedDebugApk)
 }
