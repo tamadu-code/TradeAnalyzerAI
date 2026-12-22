@@ -34,14 +34,23 @@ def test_sync_closed_demo_trades_parses_and_deduplicates(tmp_path: Path) -> None
             "purchase_time": 1734003600,
             "sell_time": 1734007200,
         },
+        {
+            "contract_id": 1003,
+            "shortcode": "MULTUP_CRYBTCUSD_10_100_1734007200_0_0",
+            "buy_price": 10.0,
+            "sell_price": 40.0,
+            "profit": 30.0,
+            "purchase_time": 1734007200,
+            "sell_time": 1734010800,
+        },
     ]
 
-    assert sync_closed_demo_trades(closed, memory_path=mem) == 2
+    assert sync_closed_demo_trades(closed, memory_path=mem) == 3
     # Calling again with same contract IDs adds 0 duplicates
     assert sync_closed_demo_trades(closed, memory_path=mem) == 0
 
     trades = collect_trade_history(reports_dir=tmp_path / "empty", memory_path=mem)
-    assert len(trades) == 2
+    assert len(trades) == 3
     by_id = {t["trade_id"]: t for t in trades}
     assert by_id["1001"]["symbol"] == "R_25"
     assert by_id["1001"]["direction"] == "LONG"
@@ -51,6 +60,9 @@ def test_sync_closed_demo_trades_parses_and_deduplicates(tmp_path: Path) -> None
     assert by_id["1002"]["direction"] == "SHORT"
     assert by_id["1002"]["won"] is False
     assert by_id["1002"]["r_multiple"] == -1.0
+    assert by_id["1003"]["symbol"] == "cryBTCUSD"
+    assert by_id["1003"]["direction"] == "LONG"
+    assert by_id["1003"]["r_multiple"] == 3.0
 
 
 def test_live_guardrails_mutes_losing_buckets_and_throttles_drift(tmp_path: Path) -> None:

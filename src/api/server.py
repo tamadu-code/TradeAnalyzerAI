@@ -91,6 +91,14 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "tp1_close_pct": 0.60,
         "tp2_r": 3.0,
     },
+    # Walk-forward validated 24/7 Crypto (Bitcoin)
+    "cryBTCUSD": {
+        "strategy": "lsf",
+        "entry_mode": "LIMIT_RETRACE",
+        "min_confluence_score": 75,
+        "tp1_r": 1.5,
+        "tp2_r": 3.0,
+    },
 }
 
 

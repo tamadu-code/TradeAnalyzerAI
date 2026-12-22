@@ -13,12 +13,14 @@ let showAnalysisLevels = false;
 const FRIENDLY_SYMBOLS = {
   R_10: "Volatility 10",
   R_25: "Volatility 25",
+  R_50: "Volatility 50",
   R_75: "Volatility 75",
   R_100: "Volatility 100",
   frxEURUSD: "EUR / USD",
   frxGBPUSD: "GBP / USD",
   frxUSDJPY: "USD / JPY",
   frxXAUUSD: "Gold / USD",
+  cryBTCUSD: "Bitcoin / USD",
 };
 
 const FRIENDLY_TFS = { M1: "1m", M5: "5m", M15: "15m", H1: "1h" };
@@ -40,11 +42,12 @@ function plainExitReason(code) {
 
 function plainShortcode(sc) {
   if (!sc) return "Trade";
-  const m = String(sc).match(/^(MULTUP|MULTDOWN)_(R_\d+|FRX[A-Z]+|[A-Z0-9]+)_/i);
+  const m = String(sc).match(/^(MULTUP|MULTDOWN)_(R_\d+|FRX[A-Z]+|CRY[A-Z]+|[A-Z0-9]+)_/i);
   if (!m) return sc;
   const dir = m[1].toUpperCase() === "MULTUP" ? "BUY (Price Up)" : "SELL (Price Down)";
   let sym = m[2];
   if (sym.toUpperCase().startsWith("FRX")) sym = "frx" + sym.slice(3).toUpperCase();
+  else if (sym.toUpperCase().startsWith("CRY")) sym = "cry" + sym.slice(3).toUpperCase();
   return `${dir} · ${friendlySymbol(sym)}`;
 }
 
@@ -239,10 +242,10 @@ function connectLiveChart(symbol, timeframe) {
   badge.className = "live-badge";
   badge.innerHTML = `<span class="dot"></span>CONNECTING`;
 
-  const precision = symbol.startsWith("frx") ? 5 : 3;
+  const precision = symbol.startsWith("frx") ? 5 : (symbol.startsWith("cry") ? 2 : 3);
   if (candleSeries) {
     candleSeries.applyOptions({
-      priceFormat: { type: "price", precision, minMove: symbol.startsWith("frx") ? 0.00001 : 0.001 },
+      priceFormat: { type: "price", precision, minMove: symbol.startsWith("frx") ? 0.00001 : (symbol.startsWith("cry") ? 0.01 : 0.001) },
     });
   }
 

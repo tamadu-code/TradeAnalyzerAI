@@ -89,6 +89,66 @@ symbols:
     size_step: 0.01
     session_start_utc: 7
     session_end_utc: 17
+  R_50:
+    name: "Volatility 50 Index"
+    spread: 0.015
+    slippage: 0.003
+    commission_per_unit: 0.0
+    point_value: 1.0
+    min_size: 0.01
+    size_step: 0.01
+    session_start_utc: null
+    session_end_utc: null
+  1HZ100V:
+    name: "Volatility 100 (1s) Index"
+    spread: 0.90
+    slippage: 0.15
+    commission_per_unit: 0.0
+    point_value: 1.0
+    min_size: 0.01
+    size_step: 0.01
+    session_start_utc: null
+    session_end_utc: null
+  frxGBPJPY:
+    name: "GBP / JPY"
+    spread: 0.025         # 2.5 pips conservative spread
+    slippage: 0.005
+    commission_per_unit: 0.0
+    point_value: 0.0067
+    min_size: 100.0
+    size_step: 100.0
+    session_start_utc: 7
+    session_end_utc: 17
+  frxEURJPY:
+    name: "EUR / JPY"
+    spread: 0.020         # 2.0 pips conservative spread
+    slippage: 0.005
+    commission_per_unit: 0.0
+    point_value: 0.0067
+    min_size: 100.0
+    size_step: 100.0
+    session_start_utc: 7
+    session_end_utc: 17
+  OTC_NDX:
+    name: "US Tech 100 (Nasdaq)"
+    spread: 2.50
+    slippage: 0.50
+    commission_per_unit: 0.0
+    point_value: 1.0
+    min_size: 0.01
+    size_step: 0.01
+    session_start_utc: 7
+    session_end_utc: 21
+  cryBTCUSD:
+    name: "Bitcoin / USD"
+    spread: 25.0          # Conservative crypto spread
+    slippage: 5.0
+    commission_per_unit: 0.0
+    point_value: 1.0
+    min_size: 0.001
+    size_step: 0.001
+    session_start_utc: null
+    session_end_utc: null
 
 lsf:
   atr_period: 14

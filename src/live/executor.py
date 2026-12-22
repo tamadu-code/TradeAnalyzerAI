@@ -20,9 +20,10 @@ DEFAULT_MULTIPLIERS: dict[str, int] = {
     "R_50": 80,
     "R_75": 50,
     "R_100": 40,
-    "frxEURUSD": 50,
-    "frxGBPUSD": 50,
-    "frxUSDJPY": 50,
+    "frxEURUSD": 100,
+    "frxGBPUSD": 100,
+    "frxUSDJPY": 100,
+    "cryBTCUSD": 100,
 }
 
 

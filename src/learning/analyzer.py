@@ -187,7 +187,7 @@ def record_live_trade_outcome(trade: dict[str, Any], memory_path: Path = MEMORY_
 
 
 _SHORTCODE_RE = re.compile(
-    r"^(MULTUP|MULTDOWN)_(R_\d+|1HZ\d+V|FRX[A-Z]+|[A-Z]+[A-Z0-9]*?)_",
+    r"^(MULTUP|MULTDOWN)_(R_\d+|1HZ\d+V|FRX[A-Z]+|CRY[A-Z]+|[A-Z]+[A-Z0-9]*?)_",
     re.IGNORECASE,
 )
 
@@ -199,10 +199,13 @@ def _parse_deriv_shortcode(shortcode: str) -> tuple[str, str]:
         return ("UNKNOWN", "LONG")
     ctype, raw_sym = m.group(1).upper(), m.group(2)
     direction = "LONG" if ctype == "MULTUP" else "SHORT"
-    if raw_sym.upper().startswith("FRX"):
-        sym = "frx" + raw_sym[3:].upper()
+    upper = raw_sym.upper()
+    if upper.startswith("FRX"):
+        sym = "frx" + upper[3:]
+    elif upper.startswith("CRY"):
+        sym = "cry" + upper[3:]
     else:
-        sym = raw_sym.upper()
+        sym = upper
     return (sym, direction)
 
 
