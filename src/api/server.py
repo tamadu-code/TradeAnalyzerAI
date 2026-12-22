@@ -1396,6 +1396,9 @@ if WEB_DIR.exists():
 
 @app.get("/favicon.ico", include_in_schema=False)
 def serve_favicon() -> FileResponse:
+    ico = WEB_DIR / "favicon.ico"
+    if ico.exists():
+        return FileResponse(ico, media_type="image/x-icon")
     icon = WEB_DIR / "favicon.svg"
     if not icon.exists():
         raise HTTPException(status_code=404, detail="Favicon not found")

@@ -1,11 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#10b981"/>
-      <stop offset="100%" stop-color="#0ea5e9"/>
+    <radialGradient id="bgGlow" cx="50%" cy="48%" r="55%">
+      <stop offset="0%" stop-color="#112A30" />
+      <stop offset="100%" stop-color="#0B0E14" />
+    </radialGradient>
+    <linearGradient id="brandGrad" x1="15%" y1="85%" x2="85%" y2="15%">
+      <stop offset="0%" stop-color="#10B981" />
+      <stop offset="55%" stop-color="#14B8A6" />
+      <stop offset="100%" stop-color="#06B6D4" />
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="14" fill="#0b1220"/>
-  <rect x="2" y="2" width="60" height="60" rx="12" fill="none" stroke="url(#g)" stroke-width="3"/>
-  <text x="32" y="40" text-anchor="middle" font-family="Inter,system-ui,sans-serif" font-weight="700" font-size="22" fill="#e2e8f0" letter-spacing="1">LSF</text>
+  <rect width="64" height="64" rx="14" fill="url(#bgGlow)" />
+  <!-- Shield upper-left & top crown -->
+  <path d="M16.5 41.5 C14.5 36.2 14 29.8 14.3 20.5 C21.2 19.8 27 17.6 32 13.5 C36.2 17 40.5 19 45.2 19.9"
+        fill="none" stroke="url(#brandGrad)" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" />
+  <!-- Shield bottom & right curve -->
+  <path d="M21 46.8 C24.4 50.2 28.4 52.4 32 54 C42.4 49.4 49.6 40.6 50 26.8"
+        fill="none" stroke="url(#brandGrad)" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" />
+  <!-- Candlestick pulse & ascending arrow -->
+  <path d="M17.2 42.2 L27 32.4 L32.2 37.6 L43.4 26.4"
+        fill="none" stroke="url(#brandGrad)" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round" />
+  <!-- Candlestick wicks -->
+  <line x1="27" y1="27.2" x2="27" y2="32.4" stroke="url(#brandGrad)" stroke-width="2.6" stroke-linecap="round" />
+  <line x1="32.2" y1="37.6" x2="32.2" y2="42.8" stroke="url(#brandGrad)" stroke-width="2.6" stroke-linecap="round" />
+  <!-- Arrow head -->
+  <path d="M36.4 25.4 L44.4 25.4 L44.4 33.4"
+        fill="none" stroke="url(#brandGrad)" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" />
+  <!-- 4-point AI sparkle star at top-right -->
+  <path d="M49.5 11.2 L51.4 16.6 L56.8 18.5 L51.4 20.4 L49.5 25.8 L47.6 20.4 L42.2 18.5 L47.6 16.6 Z"
+        fill="#06B6D4" />
 </svg>
