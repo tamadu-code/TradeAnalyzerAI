@@ -1,0 +1,408 @@
+package com.tradeanalyzer.app.data
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+private class PersistentCookieJar(context: Context) : CookieJar {
+    private val prefs = context.getSharedPreferences("tta_cookies", Context.MODE_PRIVATE)
+
+    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        val editor = prefs.edit()
+        for (c in cookies) {
+            if (c.name == "tta_session") {
+                if (c.value.isBlank() || c.expiresAt < System.currentTimeMillis()) {
+                    editor.remove("tta_session")
+                } else {
+                    editor.putString("tta_session", c.value)
+                }
+            }
+        }
+        editor.apply()
+    }
+
+    override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        val token = prefs.getString("tta_session", null) ?: return emptyList()
+        return listOf(
+            Cookie.Builder()
+                .name("tta_session")
+                .value(token)
+                .domain(url.host)
+                .path("/")
+                .build()
+        )
+    }
+
+    fun clear() {
+        prefs.edit().remove("tta_session").apply()
+    }
+}
+
+class TradeApiClient(
+    context: Context,
+    val baseUrl: String = "https://trade-analyzer-ai-production.up.railway.app",
+) {
+    private val cookieJar = PersistentCookieJar(context.applicationContext)
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    private val client = OkHttpClient.Builder()
+        .cookieJar(cookieJar)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private fun parseError(body: String, code: Int): String {
+        return try {
+            val j = JSONObject(body)
+            j.optString("detail").ifBlank { j.optString("message").ifBlank { "Request failed ($code)" } }
+        } catch (_: Exception) {
+            body.ifBlank { "Server error ($code)" }
+        }
+    }
+
+    private fun getJson(path: String): JSONObject {
+        val req = Request.Builder().url("$baseUrl$path").get().build()
+        client.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IOException(parseError(body, resp.code))
+            return JSONObject(body)
+        }
+    }
+
+    private fun postJson(path: String, payload: JSONObject = JSONObject()): JSONObject {
+        val req = Request.Builder()
+            .url("$baseUrl$path")
+            .post(payload.toString().toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IOException(parseError(body, resp.code))
+            return JSONObject(body)
+        }
+    }
+
+    private fun parseUser(j: JSONObject?): UserProfile? {
+        if (j == null) return null
+        return UserProfile(
+            id = j.optString("id"),
+            email = j.optString("email"),
+            name = j.optString("name"),
+            role = j.optString("role", "friend"),
+            active = j.optBoolean("active", true),
+            riskPct = j.optDouble("risk_pct", 0.5),
+            executionMode = j.optString("execution_mode", "Demo Autonomous"),
+            accountMode = j.optString("account_mode", "demo"),
+            derivAccountId = j.optString("deriv_account_id").ifBlank { null },
+            derivCurrency = j.optString("deriv_currency", "USD"),
+            derivBalance = j.optDouble("deriv_balance", 0.0),
+            brokerConnected = j.optBoolean("broker_connected", false),
+            telegramChatId = j.optString("telegram_chat_id").ifBlank { null },
+        )
+    }
+
+    suspend fun getAuthMe(): AuthStatus = withContext(Dispatchers.IO) {
+        val j = getJson("/api/auth/me")
+        AuthStatus(
+            hasOwner = j.optBoolean("has_owner", false),
+            authenticated = j.optBoolean("authenticated", false),
+            user = parseUser(j.optJSONObject("user")),
+            dbBackend = j.optString("db_backend", "postgres"),
+        )
+    }
+
+    suspend fun setupOwner(name: String, email: String, password: String): UserProfile = withContext(Dispatchers.IO) {
+        val j = postJson(
+            "/api/auth/setup-owner",
+            JSONObject().put("name", name).put("email", email).put("password", password)
+        )
+        parseUser(j.optJSONObject("user")) ?: throw IOException("Owner account response missing")
+    }
+
+    suspend fun login(email: String, password: String): UserProfile = withContext(Dispatchers.IO) {
+        val j = postJson("/api/auth/login", JSONObject().put("email", email).put("password", password))
+        parseUser(j.optJSONObject("user")) ?: throw IOException("Login response missing user")
+    }
+
+    suspend fun registerFriend(
+        inviteCode: String,
+        name: String,
+        email: String,
+        password: String,
+        riskPct: Double,
+        accountMode: String,
+        derivPat: String,
+        derivAppId: String,
+    ): UserProfile = withContext(Dispatchers.IO) {
+        val j = postJson(
+            "/api/auth/register-friend",
+            JSONObject()
+                .put("invite_code", inviteCode)
+                .put("name", name)
+                .put("email", email)
+                .put("password", password)
+                .put("risk_pct", riskPct)
+                .put("account_mode", accountMode)
+                .put("deriv_pat", derivPat)
+                .put("deriv_app_id", derivAppId)
+                .put("accepted_disclosure", true)
+        )
+        parseUser(j.optJSONObject("user")) ?: throw IOException("Registration failed")
+    }
+
+    suspend fun logout() = withContext(Dispatchers.IO) {
+        try {
+            postJson("/api/auth/logout")
+        } finally {
+            cookieJar.clear()
+        }
+    }
+
+    suspend fun getState(): Triple<Boolean, String, Pair<List<UserProfile>, List<InviteItem>>> =
+        withContext(Dispatchers.IO) {
+            val j = getJson("/api/state")
+            val stop = j.optBoolean("emergency_stop", false)
+            val mode = j.optString("execution_mode", "Demo Autonomous")
+            val membersArr = j.optJSONArray("members") ?: JSONArray()
+            val members = (0 until membersArr.length()).mapNotNull { parseUser(membersArr.optJSONObject(it)) }
+            val invArr = j.optJSONArray("invite_codes") ?: JSONArray()
+            val invites = (0 until invArr.length()).mapNotNull { i ->
+                val o = invArr.optJSONObject(i) ?: return@mapNotNull null
+                InviteItem(
+                    code = o.optString("code"),
+                    used = o.optBoolean("used", false),
+                    usedBy = o.optString("used_by").ifBlank { null },
+                    createdUtc = o.optString("created_utc"),
+                )
+            }
+            Triple(stop, mode, members to invites)
+        }
+
+    suspend fun getMyAccount(refresh: Boolean = false): AccountSummary = withContext(Dispatchers.IO) {
+        val j = getJson("/api/me/deriv/account${if (refresh) "?refresh=true" else ""}")
+        AccountSummary(
+            connected = j.optBoolean("connected", false),
+            accountId = j.optString("account_id"),
+            accountType = j.optString("account_type", "demo"),
+            currency = j.optString("currency", "USD"),
+            balance = j.optDouble("balance", 0.0),
+            reason = j.optString("reason").ifBlank { null },
+        )
+    }
+
+    suspend fun getMyTrades(refresh: Boolean = false): Pair<List<OpenTrade>, List<ClosedTrade>> =
+        withContext(Dispatchers.IO) {
+            val j = getJson("/api/me/deriv/trades${if (refresh) "?refresh=true" else ""}")
+            val oArr = j.optJSONArray("open_trades") ?: JSONArray()
+            val open = (0 until oArr.length()).mapNotNull { i ->
+                val t = oArr.optJSONObject(i) ?: return@mapNotNull null
+                OpenTrade(
+                    contractId = t.optLong("contract_id"),
+                    symbol = t.optString("symbol"),
+                    contractType = t.optString("contract_type"),
+                    buyPrice = t.optDouble("buy_price"),
+                    entrySpot = if (t.isNull("entry_spot")) null else t.optDouble("entry_spot"),
+                    currentSpot = if (t.isNull("current_spot")) null else t.optDouble("current_spot"),
+                    profit = t.optDouble("profit"),
+                    profitPct = t.optDouble("profit_percentage"),
+                )
+            }
+            val cArr = j.optJSONArray("closed_trades") ?: JSONArray()
+            val closed = (0 until cArr.length()).mapNotNull { i ->
+                val t = cArr.optJSONObject(i) ?: return@mapNotNull null
+                ClosedTrade(
+                    contractId = t.optLong("contract_id"),
+                    shortcode = t.optString("shortcode"),
+                    buyPrice = t.optDouble("buy_price"),
+                    sellPrice = t.optDouble("sell_price"),
+                    profit = t.optDouble("profit"),
+                    sellTime = t.optLong("sell_time"),
+                )
+            }
+            open to closed
+        }
+
+    suspend fun getLiveScanners(symbol: String): Map<String, ScannerInfo> = withContext(Dispatchers.IO) {
+        val j = getJson("/api/live/status?symbol=$symbol")
+        val scObj = j.optJSONObject("scanners") ?: return@withContext emptyMap()
+        val out = linkedMapOf<String, ScannerInfo>()
+        val keys = scObj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val s = scObj.optJSONObject(k) ?: continue
+            out[k] = ScannerInfo(
+                symbol = s.optString("symbol", k),
+                strategy = s.optString("strategy", "lsf"),
+                running = s.optBoolean("running", false),
+                warmedUp = s.optBoolean("warmed_up", false),
+                bias = s.optString("h1_bias", "NEUTRAL"),
+                activeZones = s.optInt("active_m15_pools", 0),
+                lastPrice = if (s.isNull("last_price")) null else s.optDouble("last_price"),
+            )
+        }
+        out
+    }
+
+    suspend fun getCandles(symbol: String, limit: Int = 80): List<CandlePoint> = withContext(Dispatchers.IO) {
+        val j = getJson("/api/candles/$symbol?limit=$limit")
+        val arr = j.optJSONArray("candles") ?: return@withContext emptyList()
+        (0 until arr.length()).mapNotNull { i ->
+            val c = arr.optJSONObject(i) ?: return@mapNotNull null
+            CandlePoint(
+                epoch = c.optLong("epoch"),
+                open = c.optDouble("open"),
+                high = c.optDouble("high"),
+                low = c.optDouble("low"),
+                close = c.optDouble("close"),
+            )
+        }
+    }
+
+    suspend fun toggleEmergencyStop(active: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val j = postJson("/api/risk/emergency-stop", JSONObject().put("active", active))
+        j.optBoolean("emergency_stop", active)
+    }
+
+    suspend fun setOwnerMode(mode: String): String = withContext(Dispatchers.IO) {
+        val j = postJson("/api/mode", JSONObject().put("mode", mode))
+        j.optString("execution_mode", mode)
+    }
+
+    suspend fun updateMySettings(
+        active: Boolean? = null,
+        riskPct: Double? = null,
+        telegramChatId: String? = null,
+    ): UserProfile = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+        if (active != null) body.put("active", active)
+        if (riskPct != null) body.put("risk_pct", riskPct)
+        if (telegramChatId != null) body.put("telegram_chat_id", telegramChatId)
+        val j = postJson("/api/me/settings", body)
+        parseUser(j.optJSONObject("user")) ?: throw IOException("Could not update settings")
+    }
+
+    suspend fun connectMyBroker(pat: String, appId: String, mode: String): UserProfile = withContext(Dispatchers.IO) {
+        val j = postJson(
+            "/api/me/broker",
+            JSONObject().put("deriv_pat", pat).put("deriv_app_id", appId).put("account_mode", mode)
+        )
+        parseUser(j.optJSONObject("user")) ?: throw IOException("Could not connect broker")
+    }
+
+    suspend fun closeTrade(contractId: Long) = withContext(Dispatchers.IO) {
+        postJson("/api/deriv/trades/$contractId/close")
+    }
+
+    suspend fun generateInvite(): InviteItem = withContext(Dispatchers.IO) {
+        val j = postJson("/api/invites/generate")
+        val inv = j.getJSONObject("invite")
+        InviteItem(
+            code = inv.optString("code"),
+            used = inv.optBoolean("used", false),
+            usedBy = null,
+            createdUtc = inv.optString("created_utc"),
+        )
+    }
+
+    suspend fun toggleMember(memberId: String) = withContext(Dispatchers.IO) {
+        postJson("/api/vault/members/$memberId/toggle")
+    }
+
+    suspend fun getLearningReport(): LearningReport = withContext(Dispatchers.IO) {
+        val j = getJson("/api/learning/report")
+        val attr = j.optJSONObject("attribution") ?: JSONObject()
+        val pb = j.optJSONObject("playbook") ?: JSONObject()
+
+        fun strList(arr: JSONArray?): List<String> =
+            if (arr == null) emptyList() else (0 until arr.length()).map { arr.optString(it) }
+
+        fun parsePatterns(arr: JSONArray?): List<PatternInsight> =
+            if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                PatternInsight(
+                    pattern = o.optString("pattern"),
+                    trades = o.optInt("trades"),
+                    winRate = o.optDouble("win_rate"),
+                    netPnl = o.optDouble("net_pnl"),
+                    summary = o.optString("summary"),
+                )
+            }
+
+        val mrArr = pb.optJSONArray("market_rules")
+        val rules = if (mrArr == null) emptyList() else (0 until mrArr.length()).mapNotNull { i ->
+            val o = mrArr.optJSONObject(i) ?: return@mapNotNull null
+            MarketRuleItem(
+                symbol = o.optString("symbol"),
+                status = o.optString("status"),
+                headline = o.optString("headline"),
+                plainRule = o.optString("plain_rule"),
+            )
+        }
+
+        LearningReport(
+            enabled = j.optBoolean("enabled", true),
+            lastRunUtc = j.optString("last_run_utc").ifBlank { null },
+            totalAnalyzed = attr.optInt("total_analyzed", 0),
+            overallWinRate = attr.optDouble("overall_win_rate", 0.0),
+            coreRules = strList(pb.optJSONArray("core_rules")),
+            marketRules = rules,
+            lessons = strList(pb.optJSONArray("lessons_learned")),
+            working = parsePatterns(attr.optJSONArray("whats_working")),
+            failing = parsePatterns(attr.optJSONArray("whats_failing")),
+        )
+    }
+
+    suspend fun runLearningNow() = withContext(Dispatchers.IO) {
+        postJson("/api/learning/run")
+    }
+
+    suspend fun streamBacktest(
+        symbol: String,
+        entryMode: String,
+        tp2R: Double,
+        useTrend: Boolean,
+        onEvent: (JSONObject) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("symbol", symbol)
+            .put("months", 6)
+            .put("balance", 1000.0)
+            .put("entry_mode", entryMode)
+            .put("min_confluence_score", 75)
+            .put("tp2_r", tp2R)
+            .put("use_h1_ema_filter", useTrend)
+            .put("use_session_filter", true)
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/backtest/stream")
+            .post(payload.toString().toRequestBody(jsonMedia))
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException(parseError(resp.body?.string().orEmpty(), resp.code))
+            }
+            val source = resp.body?.source() ?: throw IOException("Empty stream")
+            while (!source.exhausted()) {
+                val line = source.readUtf8Line() ?: break
+                if (line.startsWith("data:")) {
+                    val jsonStr = line.removePrefix("data:").trim()
+                    if (jsonStr.isNotEmpty()) {
+                        onEvent(JSONObject(jsonStr))
+                    }
+                }
+            }
+        }
+    }
+}

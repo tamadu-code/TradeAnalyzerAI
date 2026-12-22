@@ -1,0 +1,194 @@
+package com.tradeanalyzer.app.data
+
+data class UserProfile(
+    val id: String,
+    val email: String,
+    val name: String,
+    val role: String, // "owner" | "friend"
+    val active: Boolean,
+    val riskPct: Double,
+    val executionMode: String,
+    val accountMode: String,
+    val derivAccountId: String?,
+    val derivCurrency: String,
+    val derivBalance: Double,
+    val brokerConnected: Boolean,
+    val telegramChatId: String?,
+) {
+    val isOwner: Boolean get() = role == "owner"
+    val initials: String
+        get() = name.split(" ").filter { it.isNotBlank() }.take(2)
+            .joinToString("") { it.first().uppercase() }.ifEmpty { "AI" }
+}
+
+data class AuthStatus(
+    val hasOwner: Boolean,
+    val authenticated: Boolean,
+    val user: UserProfile?,
+    val dbBackend: String,
+)
+
+data class AccountSummary(
+    val connected: Boolean,
+    val accountId: String = "",
+    val accountType: String = "demo",
+    val currency: String = "USD",
+    val balance: Double = 0.0,
+    val reason: String? = null,
+)
+
+data class OpenTrade(
+    val contractId: Long,
+    val symbol: String,
+    val contractType: String,
+    val buyPrice: Double,
+    val entrySpot: Double?,
+    val currentSpot: Double?,
+    val profit: Double,
+    val profitPct: Double,
+)
+
+data class ClosedTrade(
+    val contractId: Long,
+    val shortcode: String,
+    val buyPrice: Double,
+    val sellPrice: Double,
+    val profit: Double,
+    val sellTime: Long,
+)
+
+data class CandlePoint(
+    val epoch: Long,
+    val open: Double,
+    val high: Double,
+    val low: Double,
+    val close: Double,
+)
+
+data class ScannerInfo(
+    val symbol: String,
+    val strategy: String,
+    val running: Boolean,
+    val warmedUp: Boolean,
+    val bias: String,
+    val activeZones: Int,
+    val lastPrice: Double?,
+)
+
+data class MarketRuleItem(
+    val symbol: String,
+    val status: String,
+    val headline: String,
+    val plainRule: String,
+)
+
+data class PatternInsight(
+    val pattern: String,
+    val trades: Int,
+    val winRate: Double,
+    val netPnl: Double,
+    val summary: String,
+)
+
+data class LearningReport(
+    val enabled: Boolean,
+    val lastRunUtc: String?,
+    val totalAnalyzed: Int,
+    val overallWinRate: Double,
+    val coreRules: List<String>,
+    val marketRules: List<MarketRuleItem>,
+    val lessons: List<String>,
+    val working: List<PatternInsight>,
+    val failing: List<PatternInsight>,
+)
+
+data class InviteItem(
+    val code: String,
+    val used: Boolean,
+    val usedBy: String?,
+    val createdUtc: String,
+)
+
+data class SimTradeEvent(
+    val tradeId: Int,
+    val date: String,
+    val direction: String,
+    val exitReason: String,
+    val pnl: Double,
+)
+
+data class SimulationProgress(
+    val running: Boolean = false,
+    val finished: Boolean = false,
+    val pct: Float = 0f,
+    val message: String = "",
+    val equity: Double = 1000.0,
+    val netPnl: Double = 0.0,
+    val trades: Int = 0,
+    val wins: Int = 0,
+    val losses: Int = 0,
+    val winRatePct: Double = 0.0,
+    val equityCurve: List<Double> = emptyList(),
+    val recentTrades: List<SimTradeEvent> = emptyList(),
+    val error: String? = null,
+)
+
+object PlainEnglish {
+    val MARKETS = listOf(
+        "R_25" to "Vol 25",
+        "R_100" to "Vol 100",
+        "frxEURUSD" to "EUR/USD",
+        "frxUSDJPY" to "USD/JPY",
+        "cryBTCUSD" to "Bitcoin",
+        "R_10" to "Vol 10",
+        "frxGBPUSD" to "GBP/USD",
+    )
+
+    fun marketName(sym: String): String = when (sym) {
+        "R_10" -> "Volatility 10"
+        "R_25" -> "Volatility 25"
+        "R_50" -> "Volatility 50"
+        "R_75" -> "Volatility 75"
+        "R_100" -> "Volatility 100"
+        "frxEURUSD" -> "EUR / USD"
+        "frxGBPUSD" -> "GBP / USD"
+        "frxUSDJPY" -> "USD / JPY"
+        "frxXAUUSD" -> "Gold / USD"
+        "cryBTCUSD" -> "Bitcoin / USD"
+        else -> sym
+    }
+
+    fun directionLabel(dir: String): String = when (dir.uppercase()) {
+        "LONG", "MULTUP" -> "BUY (Up)"
+        "SHORT", "MULTDOWN" -> "SELL (Down)"
+        else -> dir
+    }
+
+    fun trendLabel(bias: String): String = when (bias.uppercase()) {
+        "LONG" -> "Going Up"
+        "SHORT" -> "Going Down"
+        else -> "Sideways"
+    }
+
+    fun exitReason(code: String): String = when (code) {
+        "TP2" -> "Main Profit Goal Reached"
+        "TP1_FULL" -> "1st Profit Goal Reached"
+        "STOP_LOSS" -> "Safety Stop Hit"
+        "BREAKEVEN_SL" -> "Closed at Break-Even"
+        "END_OF_DATA" -> "End of Test Period"
+        else -> code
+    }
+
+    fun shortcodeLabel(sc: String): String {
+        val m = Regex("^(MULTUP|MULTDOWN)_(R_\\d+|FRX[A-Z]+|CRY[A-Z]+|[A-Z0-9]+)_", RegexOption.IGNORE_CASE).find(sc)
+            ?: return sc
+        val dir = directionLabel(m.groupValues[1])
+        val raw = m.groupValues[2]
+        val sym = when {
+            raw.uppercase().startsWith("FRX") -> "frx" + raw.substring(3).uppercase()
+            raw.uppercase().startsWith("CRY") -> "cry" + raw.substring(3).uppercase()
+            else -> raw.uppercase()
+        }
+        return "$dir · ${marketName(sym)}"
+    }
+}
