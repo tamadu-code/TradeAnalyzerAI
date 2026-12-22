@@ -17,8 +17,18 @@ from src.data.storage import dataframe_to_candles, resample_m5_to_htf
 from src.engine.forex_strategies import (
     ForexAsianBreakoutConfig,
     ForexAsianBreakoutEngine,
+    ForexTrendPullbackConfig,
+    ForexTrendPullbackEngine,
 )
 from src.engine.lsf_engine import LSFEngine
+from src.engine.mt5_strategies import (
+    MT5MeanReversionConfig,
+    MT5MeanReversionEngine,
+    MT5SqueezeMACDConfig,
+    MT5SqueezeMACDEngine,
+    MT5TrendlineConfig,
+    MT5TrendlineEngine,
+)
 from src.models import Candle, Direction, TradeSignal
 
 logger = logging.getLogger(__name__)
@@ -52,6 +62,10 @@ class LiveLSFScanner:
         on_signal: Callable[[TradeSignal], Any] | None = None,
         strategy: str = "lsf",
         fx_breakout_config: ForexAsianBreakoutConfig | None = None,
+        fx_trend_config: ForexTrendPullbackConfig | None = None,
+        mt5_trendline_config: MT5TrendlineConfig | None = None,
+        mt5_mean_rev_config: MT5MeanReversionConfig | None = None,
+        mt5_squeeze_config: MT5SqueezeMACDConfig | None = None,
     ) -> None:
         self.config = config
         self.symbol = symbol
@@ -60,9 +74,33 @@ class LiveLSFScanner:
         self.on_signal = on_signal
 
         if strategy == "forex_asian_breakout":
-            self.engine: LSFEngine | ForexAsianBreakoutEngine = ForexAsianBreakoutEngine(
+            self.engine: Any = ForexAsianBreakoutEngine(
                 symbol=symbol,
                 config=fx_breakout_config,
+                tm_config=config.trade_management,
+            )
+        elif strategy == "forex_trend_pullback":
+            self.engine = ForexTrendPullbackEngine(
+                symbol=symbol,
+                config=fx_trend_config,
+                tm_config=config.trade_management,
+            )
+        elif strategy == "mt5_trendline":
+            self.engine = MT5TrendlineEngine(
+                symbol=symbol,
+                config=mt5_trendline_config,
+                tm_config=config.trade_management,
+            )
+        elif strategy == "mt5_mean_reversion":
+            self.engine = MT5MeanReversionEngine(
+                symbol=symbol,
+                config=mt5_mean_rev_config,
+                tm_config=config.trade_management,
+            )
+        elif strategy == "mt5_squeeze_macd":
+            self.engine = MT5SqueezeMACDEngine(
+                symbol=symbol,
+                config=mt5_squeeze_config,
                 tm_config=config.trade_management,
             )
         else:
@@ -73,6 +111,12 @@ class LiveLSFScanner:
                 session_start_utc=self.symbol_cfg.session_start_utc,
                 session_end_utc=self.symbol_cfg.session_end_utc,
             )
+        # Lightweight causal trendline tracker for MT5 Chart drawing across all strategies
+        self._tl_overlay = (
+            self.engine
+            if isinstance(self.engine, MT5TrendlineEngine)
+            else MT5TrendlineEngine(symbol=symbol)
+        )
         self.status = LiveScannerStatus(symbol=symbol, strategy=strategy)
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
@@ -93,8 +137,102 @@ class LiveLSFScanner:
         self.analysis_log.insert(0, {"time": ts, "stage": stage, "message": message})
         self.analysis_log = self.analysis_log[:30]
 
+    def _trendlines_payload(self) -> list[dict[str, Any]]:
+        """Return live projected Support & Resistance trendline segments for MT5 Chart overlays."""
+        tl = self._tl_overlay
+        cur_idx = max(0, tl._m15_idx - 1)
+        cur_ep = self.status.last_m5_epoch or 0
+        out: list[dict[str, Any]] = []
+        for line in (tl.support_line, tl.resistance_line):
+            if line is None:
+                continue
+            end_ep = cur_ep if cur_ep > line.p2.epoch else line.p2.epoch
+            end_px = line.value_at(cur_idx) if cur_idx >= line.p2.index else line.p2.price
+            out.append({
+                "kind": line.kind,
+                "p1_epoch": line.p1.epoch,
+                "p1_price": round(line.p1.price, 5),
+                "p2_epoch": line.p2.epoch,
+                "p2_price": round(line.p2.price, 5),
+                "end_epoch": end_ep,
+                "end_price": round(end_px, 5),
+            })
+        return out
+
     def get_analysis_snapshot(self) -> dict[str, Any]:
         """Return full internal engine state for live chart overlays and step-by-step trace."""
+        tl_lines = self._trendlines_payload()
+        if isinstance(self.engine, (MT5TrendlineEngine, MT5MeanReversionEngine, MT5SqueezeMACDEngine)):
+            pools: list[dict[str, Any]] = []
+            for ln in tl_lines:
+                pools.append({
+                    "kind": "SSL" if ln["kind"] == "SUPPORT" else "BSL",
+                    "label": "Support Trendline" if ln["kind"] == "SUPPORT" else "Resistance Trendline",
+                    "price": ln["end_price"],
+                    "touches": 2,
+                    "epoch": ln["end_epoch"],
+                })
+            if isinstance(self.engine, MT5MeanReversionEngine) and self.engine._bb.mid is not None:
+                pools.append({"kind": "BB_UP", "label": "BB Upper", "price": round(self.engine._bb.upper or 0.0, 5), "touches": 1, "epoch": self.status.last_m5_epoch or 0})
+                pools.append({"kind": "BB_LO", "label": "BB Lower", "price": round(self.engine._bb.lower or 0.0, 5), "touches": 1, "epoch": self.status.last_m5_epoch or 0})
+            bias = (
+                self.engine.h1_trend.value
+                if isinstance(self.engine, (MT5TrendlineEngine, MT5SqueezeMACDEngine))
+                else "NEUTRAL"
+            )
+            atr_val = (
+                self.engine._m15_atr.value
+                if isinstance(self.engine, MT5TrendlineEngine)
+                else self.engine._atr.value
+            )
+            return {
+                "symbol": self.symbol,
+                "strategy": self.strategy,
+                "warmed_up": self.status.warmed_up,
+                "h1_bias": bias,
+                "h1_ema_fast": None,
+                "h1_ema_slow": None,
+                "h1_ema_trend": bias,
+                "h1_swing_high": None,
+                "h1_swing_low": None,
+                "m5_bos_high": None,
+                "m5_bos_low": None,
+                "m5_atr": round(atr_val, 5) if atr_val else None,
+                "liquidity_pools": pools,
+                "trendlines": tl_lines,
+                "pending_sweep": None,
+                "analysis_log": self.analysis_log[:20],
+            }
+
+        if isinstance(self.engine, ForexTrendPullbackEngine):
+            pools: list[dict[str, Any]] = []
+            if self.engine._entry_ema.value is not None:
+                pools.append({
+                    "kind": "EMA",
+                    "label": f"{self.engine.cfg.entry_tf} EMA({self.engine.cfg.entry_ema_period})",
+                    "price": round(self.engine._entry_ema.value, 5),
+                    "touches": 1,
+                    "epoch": self.status.last_m5_epoch or 0,
+                })
+            return {
+                "symbol": self.symbol,
+                "strategy": self.strategy,
+                "warmed_up": self.status.warmed_up,
+                "h1_bias": self.engine.h4_trend.value,
+                "h1_ema_fast": round(self.engine._h4_ema_fast.value, 5) if self.engine._h4_ema_fast.value else None,
+                "h1_ema_slow": round(self.engine._h4_ema_slow.value, 5) if self.engine._h4_ema_slow.value else None,
+                "h1_ema_trend": self.engine.h4_trend.value,
+                "h1_swing_high": None,
+                "h1_swing_low": None,
+                "m5_bos_high": None,
+                "m5_bos_low": None,
+                "m5_atr": round(self.engine._entry_atr.value, 5) if self.engine._entry_atr.value else None,
+                "liquidity_pools": pools,
+                "trendlines": tl_lines,
+                "pending_sweep": None,
+                "analysis_log": self.analysis_log[:20],
+            }
+
         if isinstance(self.engine, ForexAsianBreakoutEngine):
             pools: list[dict[str, Any]] = []
             if self.engine._asian_high is not None:
@@ -127,6 +265,7 @@ class LiveLSFScanner:
                 "m5_bos_low": None,
                 "m5_atr": round(self.engine._m15_atr.value, 5) if self.engine._m15_atr.value else None,
                 "liquidity_pools": pools,
+                "trendlines": tl_lines,
                 "pending_sweep": pending_dict,
                 "analysis_log": self.analysis_log[:20],
             }
@@ -173,6 +312,7 @@ class LiveLSFScanner:
             "m5_bos_low": round(m5_sl.price, 5) if m5_sl else None,
             "m5_atr": round(self.engine.m5_atr.value, 5) if self.engine.m5_atr.value else None,
             "liquidity_pools": pools,
+            "trendlines": tl_lines,
             "pending_sweep": pending_dict,
             "analysis_log": self.analysis_log[:20],
         }
@@ -225,9 +365,13 @@ class LiveLSFScanner:
             ce = bar.close_epoch or (bar.epoch + 300)
             while h1_i < len(h1_list) and (h1_list[h1_i].close_epoch or 0) <= ce:
                 self.engine.on_h1_close(h1_list[h1_i])
+                if self._tl_overlay is not self.engine:
+                    self._tl_overlay.on_h1_close(h1_list[h1_i])
                 h1_i += 1
             while m15_i < len(m15_list) and (m15_list[m15_i].close_epoch or 0) <= ce:
                 self.engine.on_m15_close(m15_list[m15_i])
+                if self._tl_overlay is not self.engine:
+                    self._tl_overlay.on_m15_close(m15_list[m15_i])
                 m15_i += 1
             # Warm up indicators/swings without firing historical trades
             self.engine.on_m5_close(bar)
@@ -353,6 +497,8 @@ class LiveLSFScanner:
             m15_bar = self._aggregate(self._m15_bucket, "M15", 900)
             self._m15_bucket.clear()
             sweeps = self.engine.on_m15_close(m15_bar)
+            if self._tl_overlay is not self.engine:
+                self._tl_overlay.on_m15_close(m15_bar)
             for sw in sweeps:
                 move_txt = "dipped below a key floor and bounced back" if sw.direction.value == "LONG" else "spiked above a key ceiling and dropped back"
                 watch_txt = "BUY (Up)" if sw.direction.value == "LONG" else "SELL (Down)"
@@ -366,11 +512,26 @@ class LiveLSFScanner:
         if ce % 3600 == 0:
             h1_bar = self._aggregate(self._h1_bucket, "H1", 3600)
             self._h1_bucket.clear()
-            prev_bias = self.engine.h4_bias if isinstance(self.engine, ForexAsianBreakoutEngine) else self.engine.h1_bias
+            if self._tl_overlay is not self.engine:
+                self._tl_overlay.on_h1_close(h1_bar)
+            if isinstance(self.engine, ForexAsianBreakoutEngine):
+                prev_bias = self.engine.h4_bias
+                tf_lbl = "4-Hour"
+            elif isinstance(self.engine, ForexTrendPullbackEngine):
+                prev_bias = self.engine.h4_trend
+                tf_lbl = "4-Hour"
+            elif isinstance(self.engine, (MT5TrendlineEngine, MT5SqueezeMACDEngine)):
+                prev_bias = self.engine.h1_trend
+                tf_lbl = "1-Hour"
+            elif isinstance(self.engine, MT5MeanReversionEngine):
+                prev_bias = Direction.NEUTRAL
+                tf_lbl = "4-Hour"
+            else:
+                prev_bias = self.engine.h1_bias
+                tf_lbl = "1-Hour"
             new_bias = self.engine.on_h1_close(h1_bar)
             if new_bias != prev_bias:
                 new_txt = "Going Up" if new_bias.value == "LONG" else ("Going Down" if new_bias.value == "SHORT" else "Sideways")
-                tf_lbl = "4-Hour" if isinstance(self.engine, ForexAsianBreakoutEngine) else "1-Hour"
                 self._log_event(
                     "TREND SHIFT",
                     f"{tf_lbl} market direction changed to: {new_txt}",
@@ -383,7 +544,14 @@ class LiveLSFScanner:
         has_pending = (
             self._pending_limit_signal is not None
             if isinstance(self.engine, ForexAsianBreakoutEngine)
-            else bool(self.engine._pending_sweep)
+            else (
+                self.engine._pending_signal is not None
+                if isinstance(
+                    self.engine,
+                    (ForexTrendPullbackEngine, MT5TrendlineEngine, MT5MeanReversionEngine, MT5SqueezeMACDEngine),
+                )
+                else bool(self.engine._pending_sweep)
+            )
         )
         self._log_event(
             "CHECKING",
@@ -418,6 +586,21 @@ class LiveLSFScanner:
         )
 
     def _sync_telemetry(self) -> None:
+        if isinstance(self.engine, (MT5TrendlineEngine, MT5SqueezeMACDEngine)):
+            self.status.h1_bias = self.engine.h1_trend.value
+            self.status.h1_ema_trend = self.engine.h1_trend.value
+            self.status.active_m15_pools = int(self._tl_overlay.support_line is not None) + int(self._tl_overlay.resistance_line is not None)
+            return
+        if isinstance(self.engine, MT5MeanReversionEngine):
+            self.status.h1_bias = "NEUTRAL"
+            self.status.h1_ema_trend = "NEUTRAL"
+            self.status.active_m15_pools = 2 if self.engine._bb.mid is not None else 0
+            return
+        if isinstance(self.engine, ForexTrendPullbackEngine):
+            self.status.h1_bias = self.engine.h4_trend.value
+            self.status.h1_ema_trend = self.engine.h4_trend.value
+            self.status.active_m15_pools = 1 if self.engine._entry_ema.value is not None else 0
+            return
         if isinstance(self.engine, ForexAsianBreakoutEngine):
             self.status.h1_bias = self.engine.h4_bias.value
             self.status.h1_ema_trend = self.engine.h4_bias.value
@@ -430,7 +613,11 @@ class LiveLSFScanner:
     async def _run_loop(self) -> None:
         self.status.running = True
         url = self.config.deriv.ws_url
-        warmup_count = 5000 if self.strategy == "forex_asian_breakout" else 400
+        warmup_count = (
+            5000
+            if self.strategy in ("forex_asian_breakout", "forex_trend_pullback", "mt5_mean_reversion")
+            else 800
+        )
         while not self._stop_event.is_set():
             try:
                 async with websockets.connect(url, ping_interval=20, ping_timeout=20) as ws:

@@ -300,6 +300,15 @@ class TradeApiClient(
         parseUser(j.optJSONObject("user")) ?: throw IOException("Could not connect broker")
     }
 
+    suspend fun startDerivOAuth(mode: String): String = withContext(Dispatchers.IO) {
+        val cleanMode = if (mode.equals("real", ignoreCase = true)) "real" else "demo"
+        val j = postJson(
+            "/api/oauth/deriv/start-link",
+            JSONObject().put("account_mode", cleanMode).put("source", "android")
+        )
+        j.optString("launch_url").ifBlank { throw IOException("Deriv OAuth launch URL missing") }
+    }
+
     suspend fun closeTrade(contractId: Long) = withContext(Dispatchers.IO) {
         postJson("/api/deriv/trades/$contractId/close")
     }
@@ -369,6 +378,7 @@ class TradeApiClient(
 
     suspend fun streamBacktest(
         symbol: String,
+        strategy: String = "auto",
         entryMode: String,
         tp2R: Double,
         useTrend: Boolean,
@@ -376,6 +386,7 @@ class TradeApiClient(
     ) = withContext(Dispatchers.IO) {
         val payload = JSONObject()
             .put("symbol", symbol)
+            .put("strategy", strategy)
             .put("months", 6)
             .put("balance", 1000.0)
             .put("entry_mode", entryMode)

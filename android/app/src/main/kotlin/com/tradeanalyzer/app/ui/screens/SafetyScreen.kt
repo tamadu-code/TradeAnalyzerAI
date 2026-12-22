@@ -1,8 +1,10 @@
 package com.tradeanalyzer.app.ui.screens
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -58,6 +60,7 @@ fun SafetyScreen(
     state: AppUiState,
     onSetTheme: (ThemeMode) -> Unit,
     onSaveSettings: (riskPct: Double, telegramChatId: String) -> Unit,
+    onStartDerivOAuth: (mode: String, onLaunchUrl: (String) -> Unit) -> Unit,
     onConnectBroker: (pat: String, appId: String, mode: String) -> Unit,
     onGenerateInvite: ((String) -> Unit) -> Unit,
     onToggleMember: (String) -> Unit,
@@ -71,7 +74,8 @@ fun SafetyScreen(
 
     var riskPct by remember(user?.riskPct) { mutableDoubleStateOf(user?.riskPct ?: 0.5) }
     var telegramId by remember(user?.telegramChatId) { mutableStateOf(user?.telegramChatId ?: "") }
-    var brokerMode by remember(user?.accountMode) { mutableStateOf(user?.accountMode ?: "demo") }
+    var brokerMode by remember(user?.accountMode) { mutableStateOf(if (user?.accountMode == "real") "real" else "demo") }
+    var showManualToken by remember { mutableStateOf(false) }
     var pat by remember { mutableStateOf("") }
     var appId by remember { mutableStateOf("") }
     var lastInviteLink by remember { mutableStateOf<String?>(null) }
@@ -255,9 +259,9 @@ fun SafetyScreen(
                 ) {
                     Text(
                         text = if (user?.brokerConnected == true) {
-                            "Connected to ${user.derivAccountId ?: "Deriv"} (${user.accountMode.uppercase()}). Paste a new token to switch accounts."
+                            "Connected to ${user.derivAccountId ?: "Deriv"} (${user.accountMode.uppercase()}). Tap below to switch accounts in 1 click."
                         } else {
-                            "Create a Read + Trade only token at app.deriv.com → Settings → API Token (AES-256 encrypted)."
+                            "Sign in with your Deriv email & password — zero API tokens or App IDs required."
                         },
                         color = c.textMuted,
                         fontSize = 12.sp,
@@ -274,51 +278,80 @@ fun SafetyScreen(
                             modifier = Modifier.weight(1f),
                         ) { Text("Demo", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                         Button(
-                            onClick = { brokerMode = "live" },
+                            onClick = { brokerMode = "real" },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (brokerMode == "live") c.amber else c.surfaceElevated,
-                                contentColor = if (brokerMode == "live") Color.White else c.textPrimary,
+                                containerColor = if (brokerMode == "real") c.amber else c.surfaceElevated,
+                                contentColor = if (brokerMode == "real") Color.White else c.textPrimary,
                             ),
                             shape = RoundedCornerShape(4.dp),
                             modifier = Modifier.weight(1f),
-                        ) { Text("Live (Real)", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        ) { Text("Real Account", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     }
-                    OutlinedTextField(
-                        value = pat,
-                        onValueChange = { pat = it },
-                        label = { Text("Deriv API Token (Read + Trade only)") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        colors = fieldColors,
-                        shape = RoundedCornerShape(5.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = appId,
-                        onValueChange = { appId = it },
-                        label = { Text("Deriv App ID (optional, default 1089)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        colors = fieldColors,
-                        shape = RoundedCornerShape(5.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                     Button(
                         onClick = {
-                            onConnectBroker(pat, appId, brokerMode)
-                            pat = ""
+                            onStartDerivOAuth(brokerMode) { launchUrl ->
+                                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(launchUrl))
+                                context.startActivity(browserIntent)
+                            }
                         },
-                        enabled = pat.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = c.mt5Blue,
+                            containerColor = c.mt5Green,
                             contentColor = Color.White,
                         ),
                         shape = RoundedCornerShape(5.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp),
+                            .height(46.dp),
                     ) {
-                        Text("Verify & Connect Deriv", fontWeight = FontWeight.Bold)
+                        Text("Connect With Deriv (1-Click)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                    Text(
+                        text = if (showManualToken) "Hide manual API token form ▲" else "Advanced: Connect manually with API Token ▼",
+                        color = c.mt5Blue,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clickable { showManualToken = !showManualToken }
+                            .padding(vertical = 4.dp),
+                    )
+                    if (showManualToken) {
+                        OutlinedTextField(
+                            value = pat,
+                            onValueChange = { pat = it },
+                            label = { Text("Deriv API Token (Read + Trade only)") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            colors = fieldColors,
+                            shape = RoundedCornerShape(5.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = appId,
+                            onValueChange = { appId = it },
+                            label = { Text("Deriv App ID (optional, default 1089)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = fieldColors,
+                            shape = RoundedCornerShape(5.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            onClick = {
+                                onConnectBroker(pat, appId, brokerMode)
+                                pat = ""
+                            },
+                            enabled = pat.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = c.mt5Blue,
+                                contentColor = Color.White,
+                            ),
+                            shape = RoundedCornerShape(5.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp),
+                        ) {
+                            Text("Verify & Connect Token", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
                 HorizontalDivider(color = c.border, thickness = 1.dp)
@@ -483,6 +516,7 @@ private fun SafetyPreviewDark() {
             ),
             onSetTheme = {},
             onSaveSettings = { _, _ -> },
+            onStartDerivOAuth = { _, _ -> },
             onConnectBroker = { _, _, _ -> },
             onGenerateInvite = {},
             onToggleMember = {},

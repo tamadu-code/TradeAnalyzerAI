@@ -116,22 +116,27 @@
               <input type="hidden" id="regRiskVal" value="0.5" />
             </label>
             <div style="background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:10px;display:flex;flex-direction:column;gap:8px;">
-              <strong style="font-size:12.5px;">Connect Your Deriv Account (Optional)</strong>
-              <span class="card-sub" style="margin-top:0;">Deriv &rarr; Settings &rarr; API Token (Read + Trade only, never Admin/Payments).</span>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-                <label>Deriv Access Token
-                  <input type="password" id="regPat" placeholder="pat_... (optional)" />
-                </label>
-                <label>Deriv App ID
-                  <input type="text" id="regAppId" placeholder="App ID (optional)" />
-                </label>
-              </div>
-              <label>Account Type
-                <select id="regAccMode">
-                  <option value="demo">Demo Practice Account (Recommended)</option>
-                  <option value="real">Real Live Account</option>
-                </select>
-              </label>
+              <strong style="font-size:12.5px;">Connect Your Deriv Account After Sign-Up (1-Click)</strong>
+              <span class="card-sub" style="margin-top:0;">No API tokens needed! Right after creating your account, tap <strong>Connect With Deriv</strong> in Manage Accounts to sign in with your normal Deriv email &amp; password.</span>
+              <details style="font-size:12px;">
+                <summary style="cursor:pointer;color:var(--muted);font-weight:600;">Advanced: Paste API Token &amp; App ID instead (Optional)</summary>
+                <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                    <label>Deriv Access Token
+                      <input type="password" id="regPat" placeholder="pat_... (optional)" />
+                    </label>
+                    <label>Deriv App ID
+                      <input type="text" id="regAppId" placeholder="App ID (optional)" />
+                    </label>
+                  </div>
+                  <label>Account Type
+                    <select id="regAccMode">
+                      <option value="demo">Demo Practice Account (Recommended)</option>
+                      <option value="real">Real Live Account</option>
+                    </select>
+                  </label>
+                </div>
+              </details>
             </div>
             <label style="flex-direction:row;align-items:flex-start;gap:8px;color:var(--text);font-size:12px;">
               <input type="checkbox" id="regDisclosure" checked required style="margin-top:2px;" />
@@ -257,7 +262,7 @@
           <div class="mt5-status-strip">
             <div class="mt5-status-left">
               <span class="live-dot" id="quotesLiveDot"></span>
-              <span id="quotesBotLine">Auto-Trade ON · Watching 8 markets 24/7</span>
+              <span id="quotesBotLine">Auto-Trade ON · Watching 13 markets 24/7</span>
             </div>
             <span class="mono muted" id="quotesAccBal">—</span>
           </div>
@@ -301,6 +306,9 @@
             </div>
             <div class="chart-toolbar-group">
               <span class="live-badge" id="liveBadge"><span class="dot"></span>CONNECTING</span>
+              <label class="leg-toggle" style="font-size:11.5px;">
+                <input type="checkbox" id="toggleTrendlines" checked /> Trendlines
+              </label>
               <label class="leg-toggle" style="font-size:11.5px;">
                 <input type="checkbox" id="toggleOverlays" /> Zones
               </label>
@@ -566,6 +574,17 @@
                     <option value="cryETHUSD">ETHUSD</option>
                   </select>
                 </label>
+                <label>Strategy
+                  <select id="btStrategy">
+                    <option value="auto">Auto (Best Verified)</option>
+                    <option value="mt5_trendline">MT5 Trendlines (Bounce/Break)</option>
+                    <option value="forex_trend_pullback">MT5 Trend Pullback (EMA+ADX)</option>
+                    <option value="mt5_mean_reversion">MT5 Bollinger + RSI</option>
+                    <option value="mt5_squeeze_macd">MT5 Squeeze + MACD</option>
+                    <option value="forex_asian_breakout">MT5 Asian Breakout</option>
+                    <option value="lsf">L.S.F. Smart Money</option>
+                  </select>
+                </label>
                 <label>Entry Mode
                   <select id="btEntryMode">
                     <option value="LIMIT_RETRACE">Pullback Limit</option>
@@ -687,22 +706,44 @@
             </form>
             <div id="mySettingsFeedback" class="card-sub" style="margin-bottom:14px;"></div>
 
-            <form class="bt-form" id="joinVaultForm">
-              <label>Deriv Access Token (pat_...)
-                <input type="password" id="joinPat" placeholder="pat_..." required />
-              </label>
-              <label>Deriv Native App ID
-                <input type="text" id="joinAppId" placeholder="Native App ID" required />
-              </label>
-              <label>Account Type
-                <select id="joinMode">
-                  <option value="demo">Demo Account</option>
-                  <option value="real">Real Live Account</option>
+            <!-- Official 1-Click Deriv OAuth Connect -->
+            <div style="background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:12px;margin-bottom:14px;display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div>
+                  <strong style="font-size:13.5px;">1-Click Connect With Deriv (Recommended)</strong>
+                  <div class="card-sub" style="margin-top:2px;">Sign in directly with your Deriv email &amp; password — no API token or App ID needed.</div>
+                </div>
+                <span class="badge long">NO TOKEN NEEDED</span>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <select id="oauthAccountMode" style="width:auto;min-width:170px;">
+                  <option value="demo">Link Demo Account (Recommended)</option>
+                  <option value="real">Link Real Account</option>
                 </select>
-              </label>
-              <button type="submit" class="btn-approve" id="joinSubmitBtn">Verify &amp; Save Deriv Broker</button>
-            </form>
-            <div id="joinFeedback" class="card-sub" style="margin-top:8px;"></div>
+                <button type="button" class="btn-approve" id="derivOAuthBtn" style="flex:1;min-width:200px;">Connect With Deriv (1-Click)</button>
+              </div>
+              <div id="oauthFeedback" class="card-sub" style="margin-top:0;"></div>
+            </div>
+
+            <details style="border:1px solid var(--border);border-radius:4px;padding:10px;">
+              <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--muted);">Advanced: Connect Manually With API Token &amp; App ID</summary>
+              <form class="bt-form" id="joinVaultForm" style="margin-top:10px;">
+                <label>Deriv Access Token (pat_...)
+                  <input type="password" id="joinPat" placeholder="pat_..." required />
+                </label>
+                <label>Deriv Native App ID
+                  <input type="text" id="joinAppId" placeholder="Native App ID" required />
+                </label>
+                <label>Account Type
+                  <select id="joinMode">
+                    <option value="demo">Demo Account</option>
+                    <option value="real">Real Live Account</option>
+                  </select>
+                </label>
+                <button type="submit" class="btn-approve" id="joinSubmitBtn">Verify &amp; Save Deriv Broker</button>
+              </form>
+              <div id="joinFeedback" class="card-sub" style="margin-top:8px;"></div>
+            </details>
           </div>
 
           <div id="ownerFriendsCard">

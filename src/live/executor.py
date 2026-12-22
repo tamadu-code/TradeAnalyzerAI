@@ -8,7 +8,7 @@ from typing import Any
 
 import websockets
 
-from src.data.deriv_account import DerivDemoClient
+from src.data.deriv_account import DERIV_V3_WS_BASE, DerivDemoClient
 from src.models import Direction
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -64,6 +64,34 @@ class DerivDemoExecutor:
 
     async def _ensure_ws(self) -> websockets.ClientConnection:
         if self._ws is not None and self._ws.state.name == "OPEN":
+            return self._ws
+        if self.client.is_oauth:
+            aid = (self.client.app_id or "1089").strip() or "1089"
+            ws_url = f"{DERIV_V3_WS_BASE}?app_id={aid}"
+            ws = await websockets.connect(ws_url, ping_interval=20, ping_timeout=20)
+            await ws.send(json.dumps({"authorize": self.client.raw_oauth_token}))
+            raw = await asyncio.wait_for(ws.recv(), timeout=15.0)
+            resp = json.loads(raw)
+            if "error" in resp:
+                await ws.close()
+                raise RuntimeError(f"Deriv OAuth WS Error: {resp['error'].get('message')}")
+            auth = resp.get("authorize") or {}
+            loginid = str(auth.get("loginid", ""))
+            is_virtual = bool(auth.get("is_virtual")) or loginid.upper().startswith("VRT")
+            if not is_virtual:
+                await ws.close()
+                raise PermissionError("STAGE_2_DEMO_LOCK: Refusing non-demo OAuth execution.")
+            self._demo_account = {
+                "connected": True,
+                "account_id": loginid,
+                "balance": float(auth.get("balance", 0.0)),
+                "currency": str(auth.get("currency", "USD")).upper(),
+                "status": "active",
+                "account_type": "demo",
+                "auth_kind": "oauth",
+                "demo_lock_enforced": True,
+            }
+            self._ws = ws
             return self._ws
         demo = self._get_cached_demo()
         otp_resp = await asyncio.to_thread(self.client.create_demo_ws_otp, demo["account_id"])
@@ -133,18 +161,20 @@ class DerivDemoExecutor:
         mult = multiplier if multiplier is not None else DEFAULT_MULTIPLIERS.get(symbol, 400)
         contract_type = "MULTUP" if direction.upper() == Direction.LONG.value else "MULTDOWN"
 
-        prop_resp = await self._rpc(
-            {
-                "proposal": 1,
-                "amount": stake,
-                "basis": "stake",
-                "contract_type": contract_type,
-                "currency": demo["currency"],
-                "multiplier": mult,
-                "underlying_symbol": symbol,
-                "limit_order": {"stop_loss": sl_usd, "take_profit": tp_usd},
-            }
-        )
+        prop_req: dict[str, Any] = {
+            "proposal": 1,
+            "amount": stake,
+            "basis": "stake",
+            "contract_type": contract_type,
+            "currency": demo["currency"],
+            "multiplier": mult,
+            "limit_order": {"stop_loss": sl_usd, "take_profit": tp_usd},
+        }
+        if self.client.is_oauth:
+            prop_req["symbol"] = symbol
+        else:
+            prop_req["underlying_symbol"] = symbol
+        prop_resp = await self._rpc(prop_req)
         if "error" in prop_resp:
             raise RuntimeError(f"Deriv Proposal Error: {prop_resp['error'].get('message')}")
 
@@ -193,7 +223,7 @@ class DerivDemoExecutor:
             open_trades.append(
                 {
                     "contract_id": cid,
-                    "symbol": detail.get("underlying_symbol") or c.get("symbol") or "—",
+                    "symbol": detail.get("underlying_symbol") or detail.get("underlying") or c.get("symbol") or "—",
                     "contract_type": c.get("contract_type", "—"),
                     "buy_price": float(c.get("buy_price", 0.0)),
                     "entry_spot": float(detail["entry_spot"]) if detail.get("entry_spot") is not None else None,

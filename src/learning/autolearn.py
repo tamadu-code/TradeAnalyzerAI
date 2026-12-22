@@ -16,6 +16,10 @@ logger = logging.getLogger(__name__)
 from src.backtest.optimizer import (
     WalkForwardCandidate,
     run_fx_breakout_walk_forward,
+    run_fx_trend_walk_forward,
+    run_mt5_mean_reversion_walk_forward,
+    run_mt5_squeeze_walk_forward,
+    run_mt5_trendline_walk_forward,
     run_walk_forward_sweep,
 )
 from src.config import AppConfig, TradeManagementConfig
@@ -28,7 +32,15 @@ from src.data.storage import (
     resample_m5_to_htf,
     save_candles,
 )
-from src.engine.forex_strategies import ForexAsianBreakoutConfig
+from src.engine.forex_strategies import (
+    ForexAsianBreakoutConfig,
+    ForexTrendPullbackConfig,
+)
+from src.engine.mt5_strategies import (
+    MT5MeanReversionConfig,
+    MT5SqueezeMACDConfig,
+    MT5TrendlineConfig,
+)
 from src.learning.analyzer import (
     MEMORY_PATH,
     analyze_trades,
@@ -45,8 +57,9 @@ ALLOWED_SCORE_MAX = 90
 ALLOWED_TP2_VALUES = (1.5, 2.0, 2.5, 3.0)
 ALLOWED_FX_SL_MODES = ("RANGE_MID", "OPPOSITE_RANGE")
 ALLOWED_FX_ENTRY_MODES = ("MARKET", "LIMIT_RETEST")
+ALLOWED_TL_MODES = ("BOUNCE", "BREAKOUT", "BOTH")
 
-# Statistical walk-forward promotion gates (identical rigor for Synthetics, Crypto & Forex)
+# Statistical walk-forward promotion gates (identical rigor across every market & strategy)
 MIN_OOS_TRADES = 8
 MIN_OOS_PF = 1.15
 MIN_IS_PF = 1.10
@@ -77,11 +90,7 @@ def _passes_oos_gate(cand: WalkForwardCandidate) -> bool:
 
 
 def _select_best_candidate(cands: list[WalkForwardCandidate]) -> tuple[WalkForwardCandidate, bool]:
-    """Validate up to top-3 in-sample candidates against the strict OOS gate.
-
-    Avoids the single-candidate cliff where an overfitted #1 IS config causes a good symbol
-    to be paused when the #2 robust IS config passes OOS cleanly.
-    """
+    """Validate up to top-3 in-sample candidates against the strict OOS gate."""
     shortlist = cands[:TOP_IS_CANDIDATES_TO_VALIDATE]
     for cand in shortlist:
         if _passes_oos_gate(cand):
@@ -89,20 +98,26 @@ def _select_best_candidate(cands: list[WalkForwardCandidate]) -> tuple[WalkForwa
     return cands[0], False
 
 
-class AutonomousLearner:
-    """Bounded, Walk-Forward-Verified Autonomous Self-Learning Manager.
+def _oos_portfolio_score(cand: WalkForwardCandidate) -> float:
+    """Rank passing strategies by OOS net return * sqrt(PF) so weekly expectancy & quality both matter."""
+    oos = cand.out_of_sample
+    pf = _safe_pf(oos.profit_factor)
+    return max(0.0, oos.expectancy_r * math.sqrt(max(oos.total_trades, 1))) * math.sqrt(max(pf, 0.1))
 
-    Covers both 24/7 Deriv Synthetic Indices / Crypto (`LSFEngine`) and Forex majors
-    (`ForexAsianBreakoutEngine`):
-    1. Refreshes stale rolling 6-month M5 candle caches from Deriv into `/app/data/cache/`.
-    2. Computes rolling, self-recovering live-trade guardrails from closed demo trades
-       (`data/trade_memory.jsonl`): mutes losing (symbol, direction/hour) buckets with a
-       14-day recovery cooldown and throttles size to 0.5x on live drift.
-    3. Runs strict 65/35 walk-forward validation aligned 1:1 with live Deriv single-SL/TP
-       execution, requiring `>= 8` OOS trades, `OOS PF >= 1.15`, `IS PF >= 1.10`, and
-       `OOS Max DD <= 12%`.
-    4. Stages all profile updates and commits atomically (`os.replace`) so readers never see
-       half-updated state or corrupted JSON.
+
+class AutonomousLearner:
+    """Bounded, Walk-Forward-Verified Multi-Strategy Autonomous Self-Learning Manager.
+
+    Automatically competes all inbuilt MT5 strategies per market:
+      - `mt5_trendline` (Automated Support/Resistance Trendline Bounce & Breakout)
+      - `mt5_mean_reversion` (MT5 Bollinger Bands + RSI + ADX Range Filter)
+      - `mt5_squeeze_macd` (MT5 Bollinger/Keltner Volatility Squeeze + MACD)
+      - `forex_trend_pullback` (H4 EMA/ADX + H1/M15 Pullback Continuation)
+      - `forex_asian_breakout` (London/NY Asian Compression Breakout, FX/Gold)
+      - `lsf` (Liquidity, Structure, Flow, 24/7 Synthetics/Crypto)
+
+    Only promotes strategies that strictly pass `>= 8` OOS trades, `OOS PF >= 1.15`,
+    `IS PF >= 1.10`, and `OOS Max DD <= 12%`, while keeping Layer 3 Risk strictly immutable.
     """
 
     def __init__(
@@ -235,11 +250,7 @@ class AutonomousLearner:
         symbols: list[str],
         initial_balance: float = 1000.0,
     ) -> dict[str, Any]:
-        """Run a full autonomous review + live guardrail update + walk-forward adaptation cycle.
-
-        All updates are staged locally and swapped atomically at cycle completion so concurrent
-        API readers never observe partially updated profiles.
-        """
+        """Run a full multi-strategy autonomous review + guardrail update + walk-forward cycle."""
         now_utc = datetime.now(tz=WAT).strftime("%Y-%m-%d %I:%M %p WAT")
         trades = collect_trade_history(memory_path=self.memory_path)
         attribution = analyze_trades(trades)
@@ -264,22 +275,15 @@ class AutonomousLearner:
             m15_c = dataframe_to_candles(m15_df, "M15")
             h1_c = dataframe_to_candles(h1_df, "H1")
 
-            if is_forex_symbol(sym):
-                new_prof, event = self._adapt_forex_symbol(
-                    base_config, sym, m5_c, m15_c, h1_c, initial_balance, now_utc, staged_profiles.get(sym)
-                )
-            else:
-                new_prof, event = self._adapt_lsf_symbol(
-                    base_config, sym, m5_c, m15_c, h1_c, initial_balance, now_utc, staged_profiles.get(sym)
-                )
-
+            new_prof, event = self._adapt_symbol_multi_strategy(
+                base_config, sym, m5_c, m15_c, h1_c, initial_balance, now_utc, staged_profiles.get(sym)
+            )
             if new_prof is not None:
                 staged_profiles[sym] = new_prof
             if event is not None:
                 adaptations.append(event)
                 staged_history.insert(0, event)
 
-        # Atomic in-memory swap + atomic disk save
         self.live_guardrails = staged_guardrails
         self.profiles = staged_profiles
         self.history = staged_history[:30]
@@ -296,7 +300,7 @@ class AutonomousLearner:
             "history": self.history[:20],
         }
 
-    def _adapt_lsf_symbol(
+    def _adapt_symbol_multi_strategy(
         self,
         base_config: AppConfig,
         sym: str,
@@ -307,36 +311,58 @@ class AutonomousLearner:
         now_utc: str,
         prev: dict[str, Any] | None,
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-        cands = run_walk_forward_sweep(
-            base_config=base_config,
-            symbol=sym,
-            m5_candles=m5_c,
-            m15_candles=m15_c,
-            h1_candles=h1_c,
-            initial_balance=initial_balance,
-        )
-        if not cands:
+        """Compete all applicable inbuilt MT5 strategies on `sym` and promote the strongest OOS winner."""
+        is_fx = is_forex_symbol(sym)
+        sweeps: list[tuple[str, list[WalkForwardCandidate]]] = [
+            ("mt5_trendline", run_mt5_trendline_walk_forward(base_config, sym, m5_c, m15_c, h1_c, initial_balance)),
+            ("mt5_mean_reversion", run_mt5_mean_reversion_walk_forward(base_config, sym, m5_c, m15_c, h1_c, initial_balance)),
+            ("mt5_squeeze_macd", run_mt5_squeeze_walk_forward(base_config, sym, m5_c, m15_c, h1_c, initial_balance)),
+            ("forex_trend_pullback", run_fx_trend_walk_forward(base_config, sym, m5_c, m15_c, h1_c, initial_balance, allow_partial_be=False)),
+        ]
+        if is_fx:
+            sweeps.append(
+                ("forex_asian_breakout", run_fx_breakout_walk_forward(base_config, sym, m5_c, m15_c, h1_c, initial_balance, allow_partial_be=False))
+            )
+        else:
+            sweeps.append(
+                ("lsf", run_walk_forward_sweep(base_config, sym, m5_c, m15_c, h1_c, initial_balance))
+            )
+
+        evaluated: list[tuple[str, WalkForwardCandidate, bool]] = []
+        for strat_name, cands in sweeps:
+            if not cands:
+                continue
+            best, passed = _select_best_candidate(cands)
+            evaluated.append((strat_name, best, passed))
+
+        if not evaluated:
             return None, None
 
-        best, passed_gate = _select_best_candidate(cands)
+        passing = [row for row in evaluated if row[2]]
+        if passing:
+            passing.sort(key=lambda r: _oos_portfolio_score(r[1]), reverse=True)
+            win_strat, best, passed_gate = passing[0]
+        else:
+            evaluated.sort(key=lambda r: _safe_pf(r[1].out_of_sample.profit_factor), reverse=True)
+            win_strat, best, passed_gate = evaluated[0]
+
         p = best.params
         oos = best.out_of_sample
         ins = best.in_sample
-
-        score = max(ALLOWED_SCORE_MIN, min(ALLOWED_SCORE_MAX, int(p["min_confluence_score"])))
-        tp2 = float(p["tp2_r"]) if float(p["tp2_r"]) in ALLOWED_TP2_VALUES else 2.0
-        tp1 = min(1.5, tp2 * 0.5)
         oos_pf = _safe_pf(oos.profit_factor)
         ins_pf = _safe_pf(ins.profit_factor)
+        tp2 = float(p.get("tp2_r", 2.0)) if float(p.get("tp2_r", 2.0)) in ALLOWED_TP2_VALUES else 2.0
+        kz_start, kz_end = (7, 17) if is_fx else (0, 24)
 
-        new_profile = {
+        new_profile: dict[str, Any] = {
             "symbol": sym,
-            "strategy": "lsf",
-            "entry_mode": str(p["entry_mode"]),
-            "use_h1_ema_filter": bool(p["use_h1_ema_filter"]),
-            "min_confluence_score": score,
-            "tp1_r": tp1,
+            "strategy": win_strat,
+            "tp1_r": min(1.5, tp2 * 0.5),
+            "tp1_close_pct": 0.0,
+            "partial_be": False,
             "tp2_r": tp2,
+            "killzone_start_utc": kz_start,
+            "killzone_end_utc": kz_end,
             "active": passed_gate,
             "in_sample_trades": ins.total_trades,
             "in_sample_wr": round(ins.win_rate_pct, 1),
@@ -348,107 +374,55 @@ class AutonomousLearner:
             "updated_utc": now_utc,
         }
 
-        changed = (prev is None) or any(
-            prev.get(k) != new_profile[k]
-            for k in ("entry_mode", "use_h1_ema_filter", "min_confluence_score", "tp2_r", "active")
-        )
+        if win_strat == "mt5_trendline":
+            mode = str(p.get("mode", "BOTH")) if str(p.get("mode", "BOTH")) in ALLOWED_TL_MODES else "BOTH"
+            new_profile.update({"mode": mode, "use_h1_trend_filter": bool(p.get("use_h1_trend_filter", True))})
+            strat_desc = f"MT5 Trendline ({mode})"
+        elif win_strat == "mt5_mean_reversion":
+            new_profile.update({
+                "rsi_oversold": float(p.get("rsi_oversold", 30.0)),
+                "rsi_overbought": float(p.get("rsi_overbought", 70.0)),
+                "max_h4_adx": float(p.get("max_h4_adx", 25.0)),
+            })
+            strat_desc = f"MT5 BB+RSI ({int(new_profile['rsi_oversold'])}/{int(new_profile['rsi_overbought'])})"
+        elif win_strat == "mt5_squeeze_macd":
+            new_profile.update({
+                "use_h1_trend_filter": bool(p.get("use_h1_trend_filter", True)),
+                "min_squeeze_bars": int(p.get("min_squeeze_bars", 3)),
+            })
+            strat_desc = f"MT5 Squeeze+MACD ({new_profile['min_squeeze_bars']}b)"
+        elif win_strat == "forex_trend_pullback":
+            entry_tf = str(p.get("entry_tf", "H1")) if str(p.get("entry_tf", "H1")) in ("H1", "M15") else "H1"
+            new_profile.update({"entry_tf": entry_tf, "min_h4_adx": float(p.get("min_h4_adx", 0.0))})
+            strat_desc = f"MT5 Trend Pullback ({entry_tf})"
+        elif win_strat == "forex_asian_breakout":
+            entry_mode = str(p.get("entry_mode", "LIMIT_RETEST")) if str(p.get("entry_mode", "LIMIT_RETEST")) in ALLOWED_FX_ENTRY_MODES else "LIMIT_RETEST"
+            sl_mode = str(p.get("sl_mode", "RANGE_MID")) if str(p.get("sl_mode", "RANGE_MID")) in ALLOWED_FX_SL_MODES else "RANGE_MID"
+            new_profile.update({
+                "entry_mode": entry_mode,
+                "use_h4_trend_filter": bool(p.get("use_h4_trend", False)),
+                "max_asian_range_atr": max(0.45, min(0.80, float(p.get("max_asian_atr", 0.75)))),
+                "sl_mode": sl_mode,
+            })
+            strat_desc = f"FX Asian Breakout ({entry_mode})"
+        else:
+            score = max(ALLOWED_SCORE_MIN, min(ALLOWED_SCORE_MAX, int(p.get("min_confluence_score", 75))))
+            new_profile.update({
+                "entry_mode": str(p.get("entry_mode", "LIMIT_RETRACE")),
+                "use_h1_ema_filter": bool(p.get("use_h1_ema_filter", True)),
+                "min_confluence_score": score,
+            })
+            strat_desc = f"L.S.F. ({new_profile['entry_mode']}, {score}%)"
 
+        changed = (prev is None) or (prev.get("strategy") != win_strat) or (prev.get("active") != passed_gate) or (prev.get("tp2_r") != tp2)
         if passed_gate:
-            entry_plain = "Pullback Limit Entry" if new_profile["entry_mode"] == "LIMIT_RETRACE" else "Instant Market Entry"
             msg = (
-                f"{sym}: Auto-verified & kept ACTIVE using {entry_plain}, "
-                f"Min Confidence {score}%, Target {tp2}R "
+                f"{sym}: Auto-verified {strat_desc}, Target {tp2}R "
                 f"(Unseen test: {oos.total_trades} trades, {new_profile['oos_wr']}% WR, PF {new_profile['oos_pf']}, DD {new_profile['oos_max_dd']}%)."
             )
         else:
             msg = (
-                f"{sym}: Auto-PAUSED (Unseen test: {oos.total_trades} trades, PF {new_profile['oos_pf']}, "
-                f"DD {new_profile['oos_max_dd']}% — requires >={MIN_OOS_TRADES} trades & PF >={MIN_OOS_PF})."
-            )
-
-        return new_profile, {
-            "utc": now_utc,
-            "symbol": sym,
-            "action": "PROMOTED" if passed_gate else "PAUSED",
-            "changed": changed,
-            "message": msg,
-        }
-
-    def _adapt_forex_symbol(
-        self,
-        base_config: AppConfig,
-        sym: str,
-        m5_c: list,
-        m15_c: list,
-        h1_c: list,
-        initial_balance: float,
-        now_utc: str,
-        prev: dict[str, Any] | None,
-    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-        cands = run_fx_breakout_walk_forward(
-            base_config=base_config,
-            symbol=sym,
-            m5_candles=m5_c,
-            m15_candles=m15_c,
-            h1_candles=h1_c,
-            initial_balance=initial_balance,
-            allow_partial_be=False,  # Matches live Deriv single-SL/TP execution 1:1
-        )
-        if not cands:
-            return None, None
-
-        best, passed_gate = _select_best_candidate(cands)
-        p = best.params
-        oos = best.out_of_sample
-        ins = best.in_sample
-
-        entry_mode = str(p["entry_mode"]) if str(p["entry_mode"]) in ALLOWED_FX_ENTRY_MODES else "LIMIT_RETEST"
-        sl_mode = str(p["sl_mode"]) if str(p["sl_mode"]) in ALLOWED_FX_SL_MODES else "RANGE_MID"
-        max_asian_atr = max(0.45, min(0.80, float(p["max_asian_atr"])))
-        tp2 = float(p["tp2_r"]) if float(p["tp2_r"]) in ALLOWED_TP2_VALUES else 2.0
-        partial_be = False
-        tp1_r = min(1.0, tp2 * 0.5)
-        tp1_close_pct = 0.0
-
-        oos_pf = _safe_pf(oos.profit_factor)
-        ins_pf = _safe_pf(ins.profit_factor)
-
-        new_profile = {
-            "symbol": sym,
-            "strategy": "forex_asian_breakout",
-            "entry_mode": entry_mode,
-            "use_h4_trend_filter": bool(p["use_h4_trend"]),
-            "max_asian_range_atr": max_asian_atr,
-            "sl_mode": sl_mode,
-            "partial_be": partial_be,
-            "tp1_r": tp1_r,
-            "tp1_close_pct": tp1_close_pct,
-            "tp2_r": tp2,
-            "active": passed_gate,
-            "in_sample_trades": ins.total_trades,
-            "in_sample_wr": round(ins.win_rate_pct, 1),
-            "in_sample_pf": round(ins_pf, 2),
-            "oos_trades": oos.total_trades,
-            "oos_wr": round(oos.win_rate_pct, 1),
-            "oos_pf": round(oos_pf, 2),
-            "oos_max_dd": round(oos.max_drawdown_pct, 2),
-            "updated_utc": now_utc,
-        }
-
-        changed = (prev is None) or any(
-            prev.get(k) != new_profile[k]
-            for k in ("entry_mode", "use_h4_trend_filter", "max_asian_range_atr", "sl_mode", "partial_be", "tp2_r", "active")
-        )
-
-        if passed_gate:
-            entry_plain = "Breakout Retest Limit" if entry_mode == "LIMIT_RETEST" else "Breakout Market Entry"
-            msg = (
-                f"{sym}: Auto-verified FX Asian Breakout ({entry_plain}), "
-                f"Target {tp2}R (Unseen test: {oos.total_trades} trades, {new_profile['oos_wr']}% WR, PF {new_profile['oos_pf']}, DD {new_profile['oos_max_dd']}%)."
-            )
-        else:
-            msg = (
-                f"{sym}: Auto-PAUSED FX Asian Breakout (Unseen test: {oos.total_trades} trades, PF {new_profile['oos_pf']}, "
+                f"{sym}: Auto-PAUSED (Best: {strat_desc} — {oos.total_trades} OOS trades, PF {new_profile['oos_pf']}, "
                 f"DD {new_profile['oos_max_dd']}% — requires >={MIN_OOS_TRADES} trades & PF >={MIN_OOS_PF})."
             )
 
@@ -465,7 +439,17 @@ class AutonomousLearner:
         prof = self.profiles.get(symbol)
         if not prof:
             return base_config
-        if prof.get("strategy") == "forex_asian_breakout" or is_forex_symbol(symbol):
+        strat = prof.get("strategy", "lsf")
+        if strat in ("forex_trend_pullback", "mt5_trendline", "mt5_mean_reversion", "mt5_squeeze_macd"):
+            new_tm = replace(
+                base_config.trade_management,
+                tp1_r=float(prof.get("tp1_r", 1.0)),
+                tp1_close_pct=0.0,
+                move_sl_to_be_at_tp1=False,
+                tp2_r=float(prof.get("tp2_r", base_config.trade_management.tp2_r)),
+            )
+            return replace(base_config, trade_management=new_tm)
+        if strat == "forex_asian_breakout" or is_forex_symbol(symbol):
             partial_be = bool(prof.get("partial_be", False))
             new_tm = replace(
                 base_config.trade_management,
@@ -492,7 +476,6 @@ class AutonomousLearner:
             move_sl_to_be_at_tp1=False,
             tp2_r=float(prof.get("tp2_r", base_config.trade_management.tp2_r)),
         )
-        # Notice: base_config.risk is NEVER modified!
         return replace(base_config, lsf=new_lsf, trade_management=new_tm)
 
     def build_fx_breakout_config(
@@ -500,25 +483,106 @@ class AutonomousLearner:
         symbol: str,
         defaults: dict[str, Any] | None = None,
     ) -> tuple[ForexAsianBreakoutConfig, TradeManagementConfig]:
-        """Build a validated `ForexAsianBreakoutConfig` + `TradeManagementConfig` for `symbol`."""
         src = dict(defaults or {})
-        if symbol in self.profiles:
+        if symbol in self.profiles and self.profiles[symbol].get("strategy") == "forex_asian_breakout":
             src.update(self.profiles[symbol])
         partial_be = bool(src.get("partial_be", False))
         tp2_r = float(src.get("tp2_r", 2.0))
         tp1_r = float(src.get("tp1_r", 0.85 if partial_be else 1.0))
         tp1_close_pct = float(src.get("tp1_close_pct", 0.60 if partial_be else 0.0))
+        return (
+            ForexAsianBreakoutConfig(
+                entry_mode=str(src.get("entry_mode", "LIMIT_RETEST")),
+                use_h4_trend_filter=bool(src.get("use_h4_trend_filter", False)),
+                max_asian_range_atr=float(src.get("max_asian_range_atr", 0.75)),
+                sl_mode=str(src.get("sl_mode", "RANGE_MID")),
+            ),
+            TradeManagementConfig(tp1_r=tp1_r, tp1_close_pct=tp1_close_pct, move_sl_to_be_at_tp1=partial_be, tp2_r=tp2_r),
+        )
 
-        fx_cfg = ForexAsianBreakoutConfig(
-            entry_mode=str(src.get("entry_mode", "LIMIT_RETEST")),
-            use_h4_trend_filter=bool(src.get("use_h4_trend_filter", False)),
-            max_asian_range_atr=float(src.get("max_asian_range_atr", 0.75)),
-            sl_mode=str(src.get("sl_mode", "RANGE_MID")),
+    def build_trend_pullback_config(
+        self,
+        symbol: str,
+        defaults: dict[str, Any] | None = None,
+    ) -> tuple[ForexTrendPullbackConfig, TradeManagementConfig]:
+        src = dict(defaults or {})
+        if symbol in self.profiles and self.profiles[symbol].get("strategy") == "forex_trend_pullback":
+            src.update(self.profiles[symbol])
+        entry_tf = str(src.get("entry_tf", "H1"))
+        if entry_tf not in ("H1", "M15"):
+            entry_tf = "H1"
+        is_fx = is_forex_symbol(symbol)
+        tp2_r = float(src.get("tp2_r", 2.5))
+        return (
+            ForexTrendPullbackConfig(
+                entry_tf=entry_tf,
+                min_h4_adx=float(src.get("min_h4_adx", 0.0)),
+                killzone_start_utc=int(src.get("killzone_start_utc", 7 if is_fx else 0)),
+                killzone_end_utc=int(src.get("killzone_end_utc", 17 if is_fx else 24)),
+            ),
+            TradeManagementConfig(tp1_r=min(1.5, tp2_r * 0.5), tp1_close_pct=0.0, move_sl_to_be_at_tp1=False, tp2_r=tp2_r),
         )
-        tm_cfg = TradeManagementConfig(
-            tp1_r=tp1_r,
-            tp1_close_pct=tp1_close_pct,
-            move_sl_to_be_at_tp1=partial_be,
-            tp2_r=tp2_r,
+
+    def build_mt5_trendline_config(
+        self,
+        symbol: str,
+        defaults: dict[str, Any] | None = None,
+    ) -> tuple[MT5TrendlineConfig, TradeManagementConfig]:
+        src = dict(defaults or {})
+        if symbol in self.profiles and self.profiles[symbol].get("strategy") == "mt5_trendline":
+            src.update(self.profiles[symbol])
+        mode = str(src.get("mode", "BOTH")).upper()
+        if mode not in ALLOWED_TL_MODES:
+            mode = "BOTH"
+        is_fx = is_forex_symbol(symbol)
+        tp2_r = float(src.get("tp2_r", 2.0))
+        return (
+            MT5TrendlineConfig(
+                mode=mode,
+                use_h1_trend_filter=bool(src.get("use_h1_trend_filter", True)),
+                killzone_start_utc=int(src.get("killzone_start_utc", 7 if is_fx else 0)),
+                killzone_end_utc=int(src.get("killzone_end_utc", 17 if is_fx else 24)),
+            ),
+            TradeManagementConfig(tp1_r=min(1.5, tp2_r * 0.5), tp1_close_pct=0.0, move_sl_to_be_at_tp1=False, tp2_r=tp2_r),
         )
-        return fx_cfg, tm_cfg
+
+    def build_mt5_mean_reversion_config(
+        self,
+        symbol: str,
+        defaults: dict[str, Any] | None = None,
+    ) -> tuple[MT5MeanReversionConfig, TradeManagementConfig]:
+        src = dict(defaults or {})
+        if symbol in self.profiles and self.profiles[symbol].get("strategy") == "mt5_mean_reversion":
+            src.update(self.profiles[symbol])
+        is_fx = is_forex_symbol(symbol)
+        tp2_r = float(src.get("tp2_r", 2.0))
+        return (
+            MT5MeanReversionConfig(
+                rsi_oversold=float(src.get("rsi_oversold", 30.0)),
+                rsi_overbought=float(src.get("rsi_overbought", 70.0)),
+                max_h4_adx=float(src.get("max_h4_adx", 25.0)),
+                killzone_start_utc=int(src.get("killzone_start_utc", 7 if is_fx else 0)),
+                killzone_end_utc=int(src.get("killzone_end_utc", 17 if is_fx else 24)),
+            ),
+            TradeManagementConfig(tp1_r=min(1.5, tp2_r * 0.5), tp1_close_pct=0.0, move_sl_to_be_at_tp1=False, tp2_r=tp2_r),
+        )
+
+    def build_mt5_squeeze_config(
+        self,
+        symbol: str,
+        defaults: dict[str, Any] | None = None,
+    ) -> tuple[MT5SqueezeMACDConfig, TradeManagementConfig]:
+        src = dict(defaults or {})
+        if symbol in self.profiles and self.profiles[symbol].get("strategy") == "mt5_squeeze_macd":
+            src.update(self.profiles[symbol])
+        is_fx = is_forex_symbol(symbol)
+        tp2_r = float(src.get("tp2_r", 2.0))
+        return (
+            MT5SqueezeMACDConfig(
+                use_h1_trend_filter=bool(src.get("use_h1_trend_filter", True)),
+                min_squeeze_bars=int(src.get("min_squeeze_bars", 3)),
+                killzone_start_utc=int(src.get("killzone_start_utc", 7 if is_fx else 0)),
+                killzone_end_utc=int(src.get("killzone_end_utc", 17 if is_fx else 24)),
+            ),
+            TradeManagementConfig(tp1_r=min(1.5, tp2_r * 0.5), tp1_close_pct=0.0, move_sl_to_be_at_tp1=False, tp2_r=tp2_r),
+        )

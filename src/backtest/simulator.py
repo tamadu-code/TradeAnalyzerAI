@@ -13,6 +13,14 @@ from src.engine.forex_strategies import (
     ForexTrendPullbackEngine,
 )
 from src.engine.lsf_engine import LSFEngine
+from src.engine.mt5_strategies import (
+    MT5MeanReversionConfig,
+    MT5MeanReversionEngine,
+    MT5SqueezeMACDConfig,
+    MT5SqueezeMACDEngine,
+    MT5TrendlineConfig,
+    MT5TrendlineEngine,
+)
 from src.models import Candle, Direction, Position, TradeRecord, TradeSignal
 from src.risk.guardian import RiskGuardian
 
@@ -54,6 +62,9 @@ class BacktestSimulator:
         fx_config: ForexSessionConfig | None = None,
         fx_trend_config: ForexTrendPullbackConfig | None = None,
         fx_breakout_config: ForexAsianBreakoutConfig | None = None,
+        mt5_trendline_config: MT5TrendlineConfig | None = None,
+        mt5_mean_rev_config: MT5MeanReversionConfig | None = None,
+        mt5_squeeze_config: MT5SqueezeMACDConfig | None = None,
     ) -> None:
         self.config = config
         self.symbol = symbol
@@ -63,6 +74,9 @@ class BacktestSimulator:
         self.fx_config = fx_config
         self.fx_trend_config = fx_trend_config
         self.fx_breakout_config = fx_breakout_config
+        self.mt5_trendline_config = mt5_trendline_config
+        self.mt5_mean_rev_config = mt5_mean_rev_config
+        self.mt5_squeeze_config = mt5_squeeze_config
 
     def run(
         self,
@@ -90,6 +104,24 @@ class BacktestSimulator:
             engine = ForexAsianBreakoutEngine(
                 symbol=self.symbol,
                 config=self.fx_breakout_config,
+                tm_config=self.config.trade_management,
+            )
+        elif self.strategy == "mt5_trendline":
+            engine = MT5TrendlineEngine(
+                symbol=self.symbol,
+                config=self.mt5_trendline_config,
+                tm_config=self.config.trade_management,
+            )
+        elif self.strategy == "mt5_mean_reversion":
+            engine = MT5MeanReversionEngine(
+                symbol=self.symbol,
+                config=self.mt5_mean_rev_config,
+                tm_config=self.config.trade_management,
+            )
+        elif self.strategy == "mt5_squeeze_macd":
+            engine = MT5SqueezeMACDEngine(
+                symbol=self.symbol,
+                config=self.mt5_squeeze_config,
                 tm_config=self.config.trade_management,
             )
         else:

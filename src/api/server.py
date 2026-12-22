@@ -16,7 +16,7 @@ from typing import Any
 import websockets
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -25,7 +25,11 @@ from src.auth.store import AuthStore
 from src.backtest.report import generate_report
 from src.backtest.simulator import BacktestSimulator
 from src.config import load_config
-from src.data.deriv_account import DerivDemoClient
+from src.data.deriv_account import (
+    OAUTH_TOKEN_PREFIX,
+    DerivDemoClient,
+    verify_deriv_oauth_token_async,
+)
 from src.data.deriv_client import DerivCandleFetcher
 from src.data.storage import (
     DEFAULT_CACHE_DIR,
@@ -35,7 +39,15 @@ from src.data.storage import (
     resample_m5_to_htf,
     save_candles,
 )
-from src.engine.forex_strategies import ForexAsianBreakoutEngine
+from src.engine.forex_strategies import (
+    ForexAsianBreakoutEngine,
+    ForexTrendPullbackEngine,
+)
+from src.engine.mt5_strategies import (
+    MT5MeanReversionEngine,
+    MT5SqueezeMACDEngine,
+    MT5TrendlineEngine,
+)
 from src.learning.analyzer import (
     analyze_trades,
     collect_trade_history,
@@ -116,21 +128,61 @@ def _check_live_risk_guardian(
 
 # Per-symbol walk-forward validated live overrides (13 high-liquidity Deriv Multiplier markets)
 LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
-    "R_10": {"strategy": "lsf", "entry_mode": "MARKET", "min_confluence_score": 80, "tp1_r": 1.0, "tp2_r": 2.0},
-    "R_25": {"strategy": "lsf", "entry_mode": "LIMIT_RETRACE", "min_confluence_score": 80, "tp1_r": 1.0, "tp2_r": 2.0},
-    "R_50": {"strategy": "lsf", "entry_mode": "LIMIT_RETRACE", "min_confluence_score": 75, "tp1_r": 1.0, "tp2_r": 2.0},
-    "R_75": {"strategy": "lsf", "entry_mode": "LIMIT_RETRACE", "min_confluence_score": 75, "tp1_r": 1.0, "tp2_r": 2.5},
-    "R_100": {"strategy": "lsf", "entry_mode": "LIMIT_RETRACE", "min_confluence_score": 75, "tp1_r": 1.5, "tp2_r": 3.0},
-    # Forex & Gold Asian Compression Breakout profiles
-    "frxEURUSD": {
-        "strategy": "forex_asian_breakout",
-        "entry_mode": "LIMIT_RETEST",
-        "use_h4_trend_filter": False,
-        "max_asian_range_atr": 0.75,
-        "sl_mode": "RANGE_MID",
-        "partial_be": False,
+    # Verified 6-month 65/35 Out-of-Sample Winners (Single-SL/TP 1:1 with Deriv Multipliers)
+    "R_10": {
+        "strategy": "mt5_mean_reversion",
+        "rsi_oversold": 25.0,
+        "rsi_overbought": 75.0,
+        "max_h4_adx": 25.0,
+        "killzone_start_utc": 0,
+        "killzone_end_utc": 24,
         "tp1_r": 1.0,
-        "tp1_close_pct": 0.0,
+        "tp2_r": 2.0,
+    },
+    "R_25": {
+        "strategy": "mt5_squeeze_macd",
+        "use_h1_trend_filter": True,
+        "min_squeeze_bars": 4,
+        "killzone_start_utc": 0,
+        "killzone_end_utc": 24,
+        "tp1_r": 1.25,
+        "tp2_r": 2.5,
+    },
+    "R_50": {
+        "strategy": "forex_trend_pullback",
+        "entry_tf": "M15",
+        "min_h4_adx": 0.0,
+        "killzone_start_utc": 0,
+        "killzone_end_utc": 24,
+        "tp1_r": 1.5,
+        "tp2_r": 3.0,
+    },
+    "R_75": {
+        "strategy": "mt5_squeeze_macd",
+        "use_h1_trend_filter": True,
+        "min_squeeze_bars": 2,
+        "killzone_start_utc": 0,
+        "killzone_end_utc": 24,
+        "tp1_r": 1.0,
+        "tp2_r": 2.0,
+    },
+    "R_100": {
+        "strategy": "forex_trend_pullback",
+        "entry_tf": "H1",
+        "min_h4_adx": 0.0,
+        "killzone_start_utc": 0,
+        "killzone_end_utc": 24,
+        "tp1_r": 1.5,
+        "tp2_r": 3.0,
+    },
+    # Forex & Gold (London/NY killzone 07:00-17:00 UTC)
+    "frxEURUSD": {
+        "strategy": "mt5_trendline",
+        "mode": "BREAKOUT",
+        "use_h1_trend_filter": False,
+        "killzone_start_utc": 7,
+        "killzone_end_utc": 17,
+        "tp1_r": 1.0,
         "tp2_r": 2.0,
     },
     "frxGBPUSD": {
@@ -145,47 +197,40 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "tp2_r": 2.0,
     },
     "frxUSDJPY": {
-        "strategy": "forex_asian_breakout",
-        "entry_mode": "MARKET",
-        "use_h4_trend_filter": False,
-        "max_asian_range_atr": 0.75,
-        "sl_mode": "OPPOSITE_RANGE",
-        "partial_be": False,
+        "strategy": "mt5_mean_reversion",
+        "rsi_oversold": 30.0,
+        "rsi_overbought": 70.0,
+        "max_h4_adx": 25.0,
+        "killzone_start_utc": 7,
+        "killzone_end_utc": 17,
         "tp1_r": 1.0,
-        "tp1_close_pct": 0.0,
-        "tp2_r": 2.5,
+        "tp2_r": 2.0,
     },
     "frxGBPJPY": {
-        "strategy": "forex_asian_breakout",
-        "entry_mode": "LIMIT_RETEST",
-        "use_h4_trend_filter": True,
-        "max_asian_range_atr": 0.75,
-        "sl_mode": "RANGE_MID",
-        "partial_be": False,
-        "tp1_r": 1.0,
-        "tp1_close_pct": 0.0,
-        "tp2_r": 2.5,
+        "strategy": "mt5_trendline",
+        "mode": "BOUNCE",
+        "use_h1_trend_filter": True,
+        "killzone_start_utc": 7,
+        "killzone_end_utc": 17,
+        "tp1_r": 1.5,
+        "tp2_r": 3.0,
     },
     "frxEURJPY": {
-        "strategy": "forex_asian_breakout",
-        "entry_mode": "LIMIT_RETEST",
-        "use_h4_trend_filter": True,
-        "max_asian_range_atr": 0.75,
-        "sl_mode": "RANGE_MID",
-        "partial_be": False,
+        "strategy": "mt5_trendline",
+        "mode": "BOTH",
+        "use_h1_trend_filter": True,
+        "killzone_start_utc": 7,
+        "killzone_end_utc": 17,
         "tp1_r": 1.0,
-        "tp1_close_pct": 0.0,
         "tp2_r": 2.0,
     },
     "frxXAUUSD": {
-        "strategy": "forex_asian_breakout",
-        "entry_mode": "LIMIT_RETEST",
-        "use_h4_trend_filter": True,
-        "max_asian_range_atr": 0.75,
-        "sl_mode": "RANGE_MID",
-        "partial_be": False,
-        "tp1_r": 1.0,
-        "tp1_close_pct": 0.0,
+        "strategy": "mt5_squeeze_macd",
+        "use_h1_trend_filter": True,
+        "min_squeeze_bars": 3,
+        "killzone_start_utc": 7,
+        "killzone_end_utc": 17,
+        "tp1_r": 1.25,
         "tp2_r": 2.5,
     },
     # 24/7 Crypto (Bitcoin & Ethereum)
@@ -197,11 +242,13 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "tp2_r": 2.5,
     },
     "cryETHUSD": {
-        "strategy": "lsf",
-        "entry_mode": "LIMIT_RETRACE",
-        "min_confluence_score": 75,
-        "tp1_r": 1.0,
-        "tp2_r": 2.5,
+        "strategy": "forex_trend_pullback",
+        "entry_tf": "H1",
+        "min_h4_adx": 20.0,
+        "killzone_start_utc": 0,
+        "killzone_end_utc": 24,
+        "tp1_r": 1.5,
+        "tp2_r": 3.0,
     },
 }
 
@@ -336,20 +383,132 @@ async def _auto_execute_demo(sig: TradeSignal) -> None:
             STATE.pending_signal["status"] = f"EXEC_ERROR: {exc}"
 
 
+def _build_scanner_for_symbol(
+    sym: str,
+    strategy: str,
+    base_cfg,
+    overrides: dict[str, Any],
+) -> LiveLSFScanner:
+    """Instantiate a `LiveLSFScanner` for any of the 6 inbuilt strategies."""
+    if strategy == "forex_asian_breakout":
+        fx_cfg, tm_cfg = LEARNER.build_fx_breakout_config(sym, overrides)
+        sym_cfg = replace(base_cfg, trade_management=tm_cfg)
+        return LiveLSFScanner(
+            config=sym_cfg,
+            symbol=sym,
+            on_signal=_on_live_signal,
+            strategy="forex_asian_breakout",
+            fx_breakout_config=fx_cfg,
+        )
+    if strategy == "forex_trend_pullback":
+        tp_cfg, tm_cfg = LEARNER.build_trend_pullback_config(sym, overrides)
+        sym_cfg = replace(base_cfg, trade_management=tm_cfg)
+        return LiveLSFScanner(
+            config=sym_cfg,
+            symbol=sym,
+            on_signal=_on_live_signal,
+            strategy="forex_trend_pullback",
+            fx_trend_config=tp_cfg,
+        )
+    if strategy == "mt5_trendline":
+        tl_cfg, tm_cfg = LEARNER.build_mt5_trendline_config(sym, overrides)
+        sym_cfg = replace(base_cfg, trade_management=tm_cfg)
+        return LiveLSFScanner(
+            config=sym_cfg,
+            symbol=sym,
+            on_signal=_on_live_signal,
+            strategy="mt5_trendline",
+            mt5_trendline_config=tl_cfg,
+        )
+    if strategy == "mt5_mean_reversion":
+        mr_cfg, tm_cfg = LEARNER.build_mt5_mean_reversion_config(sym, overrides)
+        sym_cfg = replace(base_cfg, trade_management=tm_cfg)
+        return LiveLSFScanner(
+            config=sym_cfg,
+            symbol=sym,
+            on_signal=_on_live_signal,
+            strategy="mt5_mean_reversion",
+            mt5_mean_rev_config=mr_cfg,
+        )
+    if strategy == "mt5_squeeze_macd":
+        sq_cfg, tm_cfg = LEARNER.build_mt5_squeeze_config(sym, overrides)
+        sym_cfg = replace(base_cfg, trade_management=tm_cfg)
+        return LiveLSFScanner(
+            config=sym_cfg,
+            symbol=sym,
+            on_signal=_on_live_signal,
+            strategy="mt5_squeeze_macd",
+            mt5_squeeze_config=sq_cfg,
+        )
+    sym_lsf = replace(
+        base_cfg.lsf,
+        entry_mode=overrides.get("entry_mode", base_cfg.lsf.entry_mode),
+        min_confluence_score=overrides.get("min_confluence_score", base_cfg.lsf.min_confluence_score),
+    )
+    sym_tm = replace(
+        base_cfg.trade_management,
+        tp1_r=overrides.get("tp1_r", base_cfg.trade_management.tp1_r),
+        tp2_r=overrides.get("tp2_r", base_cfg.trade_management.tp2_r),
+    )
+    sym_cfg = replace(base_cfg, lsf=sym_lsf, trade_management=sym_tm)
+    if sym in LEARNER.profiles:
+        sym_cfg = LEARNER.apply_profile_to_config(sym_cfg, sym)
+    return LiveLSFScanner(config=sym_cfg, symbol=sym, on_signal=_on_live_signal, strategy="lsf")
+
+
 def _hot_apply_learned_profiles(base_cfg) -> None:
     """Apply verified learned profiles to running scanners in real time (Layer 3 Risk untouched)."""
-    for sym, sc in SCANNERS.items():
+    for sym, sc in list(SCANNERS.items()):
         if sym not in LEARNER.profiles:
             continue
+        prof = LEARNER.profiles[sym]
+        target_strat = str(prof.get("strategy", sc.strategy))
         patched = LEARNER.apply_profile_to_config(base_cfg, sym)
+
+        # If the learner switched strategy class (e.g., lsf -> mt5_trendline), rebuild the scanner cleanly
+        if target_strat != sc.strategy:
+            asyncio.create_task(_restart_scanner_with_strategy(sym, target_strat, base_cfg))
+            continue
+
         sc.config = patched
+        overrides = LIVE_SYMBOL_PROFILES.get(sym)
         if isinstance(sc.engine, ForexAsianBreakoutEngine):
-            fx_cfg, tm_cfg = LEARNER.build_fx_breakout_config(sym, LIVE_SYMBOL_PROFILES.get(sym))
+            fx_cfg, tm_cfg = LEARNER.build_fx_breakout_config(sym, overrides)
             sc.engine.cfg = fx_cfg
+            sc.engine.tm = tm_cfg
+        elif isinstance(sc.engine, ForexTrendPullbackEngine):
+            tp_cfg, tm_cfg = LEARNER.build_trend_pullback_config(sym, overrides)
+            sc.engine.cfg = tp_cfg
+            sc.engine.tm = tm_cfg
+        elif isinstance(sc.engine, MT5TrendlineEngine):
+            tl_cfg, tm_cfg = LEARNER.build_mt5_trendline_config(sym, overrides)
+            sc.engine.cfg = tl_cfg
+            sc.engine.tm = tm_cfg
+        elif isinstance(sc.engine, MT5MeanReversionEngine):
+            mr_cfg, tm_cfg = LEARNER.build_mt5_mean_reversion_config(sym, overrides)
+            sc.engine.cfg = mr_cfg
+            sc.engine.tm = tm_cfg
+        elif isinstance(sc.engine, MT5SqueezeMACDEngine):
+            sq_cfg, tm_cfg = LEARNER.build_mt5_squeeze_config(sym, overrides)
+            sc.engine.cfg = sq_cfg
             sc.engine.tm = tm_cfg
         else:
             sc.engine.lsf = patched.lsf
             sc.engine.tm = patched.trade_management
+
+
+async def _restart_scanner_with_strategy(sym: str, strategy: str, base_cfg) -> None:
+    """Stop the old scanner for `sym` and start a fresh one using the newly promoted strategy."""
+    old = SCANNERS.get(sym)
+    if old is not None:
+        try:
+            await old.stop()
+        except Exception:
+            pass
+    overrides = LIVE_SYMBOL_PROFILES.get(sym, {})
+    sc = _build_scanner_for_symbol(sym, strategy, base_cfg, overrides)
+    sc.start()
+    SCANNERS[sym] = sc
 
 
 async def _run_full_learning_cycle(refresh_candles: bool = True) -> dict[str, Any]:
@@ -400,32 +559,9 @@ async def lifespan(_app: FastAPI):
     for sym, overrides in LIVE_SYMBOL_PROFILES.items():
         if sym not in cfg.symbols:
             continue
-        strategy = str(overrides.get("strategy", "lsf"))
-        if strategy == "forex_asian_breakout":
-            fx_cfg, tm_cfg = LEARNER.build_fx_breakout_config(sym, overrides)
-            sym_cfg = replace(cfg, trade_management=tm_cfg)
-            sc = LiveLSFScanner(
-                config=sym_cfg,
-                symbol=sym,
-                on_signal=_on_live_signal,
-                strategy="forex_asian_breakout",
-                fx_breakout_config=fx_cfg,
-            )
-        else:
-            sym_lsf = replace(
-                cfg.lsf,
-                entry_mode=overrides["entry_mode"],
-                min_confluence_score=overrides["min_confluence_score"],
-            )
-            sym_tm = replace(
-                cfg.trade_management,
-                tp1_r=overrides["tp1_r"],
-                tp2_r=overrides["tp2_r"],
-            )
-            sym_cfg = replace(cfg, lsf=sym_lsf, trade_management=sym_tm)
-            if sym in LEARNER.profiles:
-                sym_cfg = LEARNER.apply_profile_to_config(sym_cfg, sym)
-            sc = LiveLSFScanner(config=sym_cfg, symbol=sym, on_signal=_on_live_signal)
+        learned_strat = LEARNER.profiles.get(sym, {}).get("strategy")
+        strategy = str(learned_strat or overrides.get("strategy", "lsf"))
+        sc = _build_scanner_for_symbol(sym, strategy, cfg, overrides)
         sc.start()
         SCANNERS[sym] = sc
     asyncio.create_task(EXECUTOR.warmup())
@@ -503,6 +639,7 @@ STATE = _RuntimeState()
 
 class BacktestRunRequest(BaseModel):
     symbol: str = Field(default="R_10")
+    strategy: str = Field(default="auto")
     months: int = Field(default=6, ge=1, le=12)
     balance: float = Field(default=1000.0, gt=0)
     entry_mode: str = Field(default="LIMIT_RETRACE")
@@ -568,6 +705,22 @@ class UserBrokerConnectRequest(BaseModel):
     deriv_pat: str = Field(..., min_length=10)
     deriv_app_id: str = Field(..., min_length=4)
     account_mode: str = Field(default="demo", pattern="^(demo|real)$")
+
+
+class OAuthStartRequest(BaseModel):
+    account_mode: str = Field(default="demo", pattern="^(demo|real)$")
+    source: str = Field(default="web", pattern="^(web|android)$")
+
+
+class OAuthAccountItem(BaseModel):
+    acct: str = Field(..., min_length=2)
+    token: str = Field(..., min_length=6)
+    cur: str = Field(default="USD")
+
+
+class OAuthCompleteRequest(BaseModel):
+    accounts: list[OAuthAccountItem] = Field(..., min_length=1)
+    preferred_mode: str = Field(default="demo", pattern="^(demo|real)$")
 
 
 def _set_session_cookie(response: Response, user: dict[str, Any], request: Request) -> None:
@@ -636,17 +789,217 @@ def _verify_deriv_credentials(deriv_pat: str, deriv_app_id: str, account_mode: s
     return matched
 
 
+def _get_deriv_oauth_app_id() -> str:
+    return (os.environ.get("DERIV_OAUTH_APP_ID") or os.environ.get("DERIV_APP_ID") or "").strip()
+
+
+def _parse_deriv_oauth_query(params: Any) -> list[dict[str, str]]:
+    accounts: list[dict[str, str]] = []
+    for i in range(1, 20):
+        acct = str(params.get(f"acct{i}", "") or "").strip()
+        tok = str(params.get(f"token{i}", "") or "").strip()
+        cur = str(params.get(f"cur{i}", "USD") or "USD").strip().upper()
+        if acct and tok:
+            accounts.append({"acct": acct, "token": tok, "cur": cur})
+    return accounts
+
+
+def _pick_oauth_account(accounts: list[dict[str, str]], preferred_mode: str = "demo") -> dict[str, str]:
+    mode = (preferred_mode or "demo").lower()
+    if mode == "demo":
+        for a in accounts:
+            if a["acct"].upper().startswith("VRT"):
+                return a
+    else:
+        for a in accounts:
+            if not a["acct"].upper().startswith("VRT"):
+                return a
+    return accounts[0]
+
+
+def _public_base_url(request: Request) -> str:
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{proto}://{host}".rstrip("/")
+
+
 @app.get("/api/auth/me")
 def auth_me(request: Request) -> dict[str, Any]:
     user = _get_current_user(request)
+    oauth_id = _get_deriv_oauth_app_id()
     return {
         "has_owner": AUTH_STORE.has_owner(),
         "authenticated": user is not None,
         "user": user,
-        "oauth_enabled": bool(os.environ.get("DERIV_OAUTH_APP_ID")),
-        "oauth_app_id": os.environ.get("DERIV_OAUTH_APP_ID") or None,
+        "oauth_enabled": bool(oauth_id),
+        "oauth_app_id": oauth_id or None,
         "db_backend": "postgres" if AUTH_STORE.is_postgres else "sqlite",
     }
+
+
+@app.get("/api/oauth/deriv/config")
+def deriv_oauth_config(request: Request) -> dict[str, Any]:
+    oauth_id = _get_deriv_oauth_app_id()
+    base = _public_base_url(request)
+    return {
+        "enabled": bool(oauth_id),
+        "app_id": oauth_id or None,
+        "authorize_url": f"https://oauth.deriv.com/oauth2/authorize?app_id={oauth_id}&l=EN" if oauth_id else None,
+        "callback_url": f"{base}/api/oauth/deriv/callback",
+    }
+
+
+@app.post("/api/oauth/deriv/start-link")
+def deriv_oauth_start_link(req: OAuthStartRequest, request: Request) -> dict[str, Any]:
+    """Generate a short-lived signed OAuth launch URL (works seamlessly in Web & Android Custom Tabs)."""
+    user = _require_user(request)
+    oauth_id = _get_deriv_oauth_app_id()
+    if not oauth_id:
+        raise HTTPException(
+            status_code=503,
+            detail="Deriv OAuth App ID is not configured on the server yet.",
+        )
+    handoff = AUTH_STORE.crypto.create_session_token(
+        user["id"], f"oauth:{req.account_mode}:{req.source}", ttl_seconds=600
+    )
+    base = _public_base_url(request)
+    launch_url = f"{base}/api/oauth/deriv/launch?st={handoff}&mode={req.account_mode}&src={req.source}"
+    return {"launch_url": launch_url, "app_id": oauth_id}
+
+
+@app.get("/api/oauth/deriv/launch")
+def deriv_oauth_launch(
+    request: Request,
+    st: str = "",
+    mode: str = "demo",
+    src: str = "web",
+) -> Response:
+    oauth_id = _get_deriv_oauth_app_id()
+    if not oauth_id:
+        raise HTTPException(status_code=503, detail="Deriv OAuth App ID is not configured.")
+    clean_mode = "real" if mode.lower() == "real" else "demo"
+    clean_src = "android" if src.lower() == "android" else "web"
+    is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    resp = RedirectResponse(
+        url=f"https://oauth.deriv.com/oauth2/authorize?app_id={oauth_id}&l=EN",
+        status_code=302,
+    )
+    resp.set_cookie("tta_oauth_mode", clean_mode, httponly=True, samesite="lax", secure=is_https, max_age=600, path="/")
+    resp.set_cookie("tta_oauth_src", clean_src, httponly=True, samesite="lax", secure=is_https, max_age=600, path="/")
+    if st:
+        resp.set_cookie("tta_oauth_handoff", st, httponly=True, samesite="lax", secure=is_https, max_age=600, path="/")
+    return resp
+
+
+@app.get("/api/oauth/deriv/callback")
+async def deriv_oauth_callback(request: Request) -> Response:
+    """Official Deriv OAuth callback: verifies token over WS, encrypts & saves to user, redirects cleanly."""
+    oauth_id = _get_deriv_oauth_app_id()
+    accounts = _parse_deriv_oauth_query(request.query_params)
+    pref_mode = (request.cookies.get("tta_oauth_mode") or "demo").lower()
+    src = (request.cookies.get("tta_oauth_src") or "web").lower()
+
+    user = _get_current_user(request)
+    if user is None:
+        handoff_raw = request.cookies.get("tta_oauth_handoff")
+        hp = AUTH_STORE.crypto.verify_session_token(handoff_raw)
+        if hp and str(hp.get("role", "")).startswith("oauth:"):
+            parts = str(hp["role"]).split(":")
+            if len(parts) >= 3:
+                pref_mode, src = parts[1], parts[2]
+            user = AUTH_STORE.get_user_by_id(str(hp.get("uid", "")))
+
+    def _clear_oauth_cookies(r: Response) -> Response:
+        for k in ("tta_oauth_mode", "tta_oauth_src", "tta_oauth_handoff"):
+            r.delete_cookie(k, path="/")
+        return r
+
+    if not accounts:
+        if src == "android":
+            return _clear_oauth_cookies(
+                HTMLResponse(
+                    "<html><body style='background:#0B0E11;color:#E6EDF3;font-family:sans-serif;padding:32px;text-align:center;'>"
+                    "<h2>Deriv Sign-In Cancelled</h2><p>No account tokens were returned. You can close this tab and try again.</p>"
+                    "<a href='tradeanalyzer://oauth-done?status=cancelled' style='display:inline-block;margin-top:16px;padding:12px 22px;background:#2979FF;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold;'>Return to TradeAnalyzerAI</a>"
+                    "</body></html>"
+                )
+            )
+        return _clear_oauth_cookies(RedirectResponse(url="/?oauth=cancelled", status_code=302))
+
+    if user is None:
+        return _clear_oauth_cookies(RedirectResponse(url="/?oauth=login_required", status_code=302))
+
+    chosen = _pick_oauth_account(accounts, pref_mode)
+    try:
+        verified = await verify_deriv_oauth_token_async(chosen["token"], oauth_id)
+    except Exception as exc:
+        err_msg = str(exc)[:140]
+        if src == "android":
+            return _clear_oauth_cookies(
+                HTMLResponse(
+                    f"<html><body style='background:#0B0E11;color:#E6EDF3;font-family:sans-serif;padding:32px;text-align:center;'>"
+                    f"<h2>Connection Failed</h2><p>{err_msg}</p>"
+                    f"<a href='tradeanalyzer://oauth-done?status=error' style='display:inline-block;margin-top:16px;padding:12px 22px;background:#2979FF;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold;'>Return to App</a>"
+                    f"</body></html>",
+                    status_code=400,
+                )
+            )
+        return _clear_oauth_cookies(RedirectResponse(url="/?oauth=error", status_code=302))
+
+    AUTH_STORE.update_user_broker(
+        user_id=user["id"],
+        deriv_pat=f"{OAUTH_TOKEN_PREFIX}{chosen['token']}",
+        deriv_app_id=oauth_id,
+        deriv_account_id=verified["account_id"],
+        account_mode=verified["account_type"],
+        deriv_currency=verified["currency"],
+        deriv_balance=float(verified["balance"]),
+    )
+
+    if src == "android":
+        acct = verified["account_id"]
+        bal = f"{float(verified['balance']):,.2f} {verified['currency']}"
+        deep = f"tradeanalyzer://oauth-done?status=connected&account={acct}"
+        return _clear_oauth_cookies(
+            HTMLResponse(
+                f"<html><head><meta http-equiv='refresh' content='1;url={deep}' /></head>"
+                f"<body style='background:#0B0E11;color:#E6EDF3;font-family:sans-serif;padding:36px;text-align:center;'>"
+                f"<h2 style='color:#26A69A;'>Deriv Account Connected!</h2>"
+                f"<p style='font-size:15px;'>Account <strong>{acct}</strong> ({verified['account_type'].upper()}) · Balance <strong>${bal}</strong></p>"
+                f"<p style='color:#848E9C;font-size:13px;'>Returning to TradeAnalyzerAI automatically...</p>"
+                f"<a href='{deep}' style='display:inline-block;margin-top:18px;padding:12px 24px;background:#2979FF;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold;'>Open TradeAnalyzerAI</a>"
+                f"</body></html>"
+            )
+        )
+    return _clear_oauth_cookies(
+        RedirectResponse(url=f"/?oauth=connected&account={verified['account_id']}", status_code=302)
+    )
+
+
+@app.post("/api/me/broker/oauth")
+async def complete_my_broker_oauth(req: OAuthCompleteRequest, request: Request) -> dict[str, Any]:
+    """Complete Deriv OAuth when Deriv redirects back to the root domain with `acct1`/`token1` params."""
+    user = _require_user(request)
+    oauth_id = _get_deriv_oauth_app_id()
+    if not oauth_id:
+        raise HTTPException(status_code=503, detail="Deriv OAuth App ID is not configured on the server.")
+    raw_accounts = [{"acct": a.acct, "token": a.token, "cur": a.cur} for a in req.accounts]
+    chosen = _pick_oauth_account(raw_accounts, req.preferred_mode)
+    try:
+        verified = await verify_deriv_oauth_token_async(chosen["token"], oauth_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Deriv OAuth verification failed: {exc}") from exc
+
+    updated = AUTH_STORE.update_user_broker(
+        user_id=user["id"],
+        deriv_pat=f"{OAUTH_TOKEN_PREFIX}{chosen['token']}",
+        deriv_app_id=oauth_id,
+        deriv_account_id=verified["account_id"],
+        account_mode=verified["account_type"],
+        deriv_currency=verified["currency"],
+        deriv_balance=float(verified["balance"]),
+    )
+    return {"connected": True, "user": updated, "account": verified}
 
 
 @app.post("/api/auth/setup-owner")
@@ -1063,26 +1416,58 @@ def _build_plain_english_playbook(attribution: dict[str, Any], profiles: dict[st
 
     market_rules: list[dict[str, str]] = []
     for sym, p in profiles.items():
-        is_fx = p.get("strategy") == "forex_asian_breakout" or is_forex_symbol(sym)
-        if is_fx:
-            entry_sentence = (
-                "waits for a pullback retest of the broken Asian High/Low before entering"
-                if p.get("entry_mode") == "LIMIT_RETEST"
-                else "enters on the 15-minute breakout close outside the compressed Asian range"
-            )
-        else:
-            entry_sentence = (
-                "waits for a brief 50% price pullback before entering (to get a better price and tighter safety stop)"
-                if p.get("entry_mode") == "LIMIT_RETRACE"
-                else "enters immediately when the 5-minute confirmation candle closes (because fast moves on this market rarely pull back deeply)"
-            )
+        strat = p.get("strategy", "")
         status_sentence = (
             "ACTIVE — approved for live Demo auto-trading"
             if p.get("active")
             else "PAUSED — held back automatically until unseen test results improve"
         )
         tp_mult = p.get("tp2_r", 2.0)
-        if is_fx:
+        if strat == "mt5_trendline":
+            tl_mode = str(p.get("mode", "BOTH")).upper()
+            mode_desc = (
+                "breaks past an automated M15 diagonal trendline"
+                if tl_mode == "BREAKOUT"
+                else (
+                    "bounces off an automated M15 diagonal trendline"
+                    if tl_mode == "BOUNCE"
+                    else "bounces off or breaks an automated M15 diagonal trendline"
+                )
+            )
+            plain_rule = (
+                f"MT5 Automated Trendlines ({tl_mode}): draws rising Support & falling Resistance trendlines on M15, "
+                f"enters when price {mode_desc}, and targets {tp_mult}R. "
+                f"In unseen test data ({p.get('oos_trades', 0)} trades), this rule won {p.get('oos_wr', 0)}% of trades "
+                f"(Profit Score {p.get('oos_pf', 0)})."
+            )
+        elif strat == "mt5_mean_reversion":
+            plain_rule = (
+                f"MT5 Bollinger + RSI Mean Reversion: waits for calm sideways regimes (H4 ADX <= {int(p.get('max_h4_adx', 25))}), "
+                f"fades Bollinger Band extremes when RSI hits {int(p.get('rsi_oversold', 30))}/{int(p.get('rsi_overbought', 70))}, "
+                f"and targets {tp_mult}R. In unseen test data ({p.get('oos_trades', 0)} trades), this rule won {p.get('oos_wr', 0)}% of trades "
+                f"(Profit Score {p.get('oos_pf', 0)})."
+            )
+        elif strat == "mt5_squeeze_macd":
+            plain_rule = (
+                f"MT5 Volatility Squeeze + MACD: waits for Bollinger Bands to coil tightly inside Keltner Channels "
+                f"({int(p.get('min_squeeze_bars', 3))}+ bars) and fires with MACD momentum, targeting {tp_mult}R. "
+                f"In unseen test data ({p.get('oos_trades', 0)} trades), this rule won {p.get('oos_wr', 0)}% of trades "
+                f"(Profit Score {p.get('oos_pf', 0)})."
+            )
+        elif strat == "forex_trend_pullback":
+            entry_sentence = f"waits for a {p.get('entry_tf', 'H1')} pullback to the 20 EMA inside the 4-hour trend"
+            adx_note = f" (ADX >= {int(p['min_h4_adx'])})" if float(p.get("min_h4_adx", 0)) > 0 else ""
+            plain_rule = (
+                f"MT5 Trend Pullback{adx_note}: {entry_sentence}, and targets {tp_mult}R. "
+                f"In unseen test data ({p.get('oos_trades', 0)} trades), this rule won {p.get('oos_wr', 0)}% of trades "
+                f"(Profit Score {p.get('oos_pf', 0)})."
+            )
+        elif strat == "forex_asian_breakout" or (not strat and is_forex_symbol(sym)):
+            entry_sentence = (
+                "waits for a pullback retest of the broken Asian High/Low before entering"
+                if p.get("entry_mode") == "LIMIT_RETEST"
+                else "enters on the 15-minute breakout close outside the compressed Asian range"
+            )
             be_note = (
                 f" Takes 60% partial profit at {p.get('tp1_r', 0.85)}R and moves SL to breakeven."
                 if p.get("partial_be")
@@ -1095,8 +1480,13 @@ def _build_plain_english_playbook(attribution: dict[str, Any], profiles: dict[st
                 f"(Profit Score {p.get('oos_pf', 0)})."
             )
         else:
+            entry_sentence = (
+                "waits for a brief 50% price pullback before entering (to get a better price and tighter safety stop)"
+                if p.get("entry_mode") == "LIMIT_RETRACE"
+                else "enters immediately when the 5-minute confirmation candle closes (because fast moves on this market rarely pull back deeply)"
+            )
             plain_rule = (
-                f"Only takes trades with at least {p.get('min_confluence_score', 80)}% confidence, "
+                f"L.S.F. Smart Money: only takes trades with at least {p.get('min_confluence_score', 80)}% confidence, "
                 f"{entry_sentence}, and aims to make {tp_mult}x the amount risked. "
                 f"In unseen test data, this rule won {p.get('oos_wr', 0)}% of trades "
                 f"(making ${p.get('oos_pf', 0)} for every $1 lost)."
@@ -1218,6 +1608,102 @@ async def get_recent_candles(symbol: str, limit: int = 120) -> dict[str, Any]:
     }
 
 
+def _build_simulator_for_request(req: BacktestRunRequest, cfg) -> tuple[BacktestSimulator, str]:
+    """Build a `BacktestSimulator` for any of the 6 inbuilt MT5/LSF strategies (or `auto`)."""
+    overrides = LIVE_SYMBOL_PROFILES.get(req.symbol, {})
+    req_strat = (req.strategy or "auto").strip().lower()
+    if req_strat == "auto":
+        learned_strat = LEARNER.profiles.get(req.symbol, {}).get("strategy")
+        strat = str(learned_strat or overrides.get("strategy", "lsf"))
+    else:
+        strat = req_strat
+
+    if strat == "mt5_trendline":
+        tl_cfg, tm_cfg = LEARNER.build_mt5_trendline_config(req.symbol, overrides)
+        tl_cfg = replace(tl_cfg, use_h1_trend_filter=req.use_h1_ema_filter)
+        if not req.use_session_filter:
+            tl_cfg = replace(tl_cfg, killzone_start_utc=0, killzone_end_utc=24)
+        tm_cfg = replace(tm_cfg, tp2_r=req.tp2_r, tp1_r=min(1.5, req.tp2_r * 0.5))
+        sim = BacktestSimulator(
+            replace(cfg, trade_management=tm_cfg),
+            symbol=req.symbol,
+            initial_balance=req.balance,
+            strategy="mt5_trendline",
+            mt5_trendline_config=tl_cfg,
+        )
+        return sim, f"tl_{tl_cfg.mode.lower()}"
+
+    if strat == "mt5_mean_reversion":
+        mr_cfg, tm_cfg = LEARNER.build_mt5_mean_reversion_config(req.symbol, overrides)
+        if not req.use_session_filter:
+            mr_cfg = replace(mr_cfg, killzone_start_utc=0, killzone_end_utc=24)
+        tm_cfg = replace(tm_cfg, tp2_r=req.tp2_r, tp1_r=min(1.5, req.tp2_r * 0.5))
+        sim = BacktestSimulator(
+            replace(cfg, trade_management=tm_cfg),
+            symbol=req.symbol,
+            initial_balance=req.balance,
+            strategy="mt5_mean_reversion",
+            mt5_mean_rev_config=mr_cfg,
+        )
+        return sim, "mt5_bbrsi"
+
+    if strat == "mt5_squeeze_macd":
+        sq_cfg, tm_cfg = LEARNER.build_mt5_squeeze_config(req.symbol, overrides)
+        sq_cfg = replace(sq_cfg, use_h1_trend_filter=req.use_h1_ema_filter)
+        if not req.use_session_filter:
+            sq_cfg = replace(sq_cfg, killzone_start_utc=0, killzone_end_utc=24)
+        tm_cfg = replace(tm_cfg, tp2_r=req.tp2_r, tp1_r=min(1.5, req.tp2_r * 0.5))
+        sim = BacktestSimulator(
+            replace(cfg, trade_management=tm_cfg),
+            symbol=req.symbol,
+            initial_balance=req.balance,
+            strategy="mt5_squeeze_macd",
+            mt5_squeeze_config=sq_cfg,
+        )
+        return sim, "mt5_squeeze"
+
+    if strat == "forex_trend_pullback":
+        tp_cfg, tm_cfg = LEARNER.build_trend_pullback_config(req.symbol, overrides)
+        if not req.use_session_filter:
+            tp_cfg = replace(tp_cfg, killzone_start_utc=0, killzone_end_utc=24)
+        tm_cfg = replace(tm_cfg, tp2_r=req.tp2_r, tp1_r=min(1.5, req.tp2_r * 0.5))
+        sim = BacktestSimulator(
+            replace(cfg, trade_management=tm_cfg),
+            symbol=req.symbol,
+            initial_balance=req.balance,
+            strategy="forex_trend_pullback",
+            fx_trend_config=tp_cfg,
+        )
+        return sim, f"trend_{tp_cfg.entry_tf.lower()}"
+
+    if strat == "forex_asian_breakout":
+        fx_cfg, tm_cfg = LEARNER.build_fx_breakout_config(req.symbol, overrides)
+        mapped_mode = "LIMIT_RETEST" if req.entry_mode == "LIMIT_RETRACE" else req.entry_mode
+        if mapped_mode in ("MARKET", "LIMIT_RETEST"):
+            fx_cfg = replace(fx_cfg, entry_mode=mapped_mode)
+        fx_cfg = replace(fx_cfg, use_h4_trend_filter=req.use_h1_ema_filter)
+        tm_cfg = replace(tm_cfg, tp2_r=req.tp2_r, tp1_r=min(1.5, req.tp2_r * 0.5))
+        sim = BacktestSimulator(
+            replace(cfg, trade_management=tm_cfg),
+            symbol=req.symbol,
+            initial_balance=req.balance,
+            strategy="forex_asian_breakout",
+            fx_breakout_config=fx_cfg,
+        )
+        return sim, f"fx_{fx_cfg.entry_mode.lower()}"
+
+    new_lsf = replace(
+        cfg.lsf,
+        entry_mode=req.entry_mode,
+        use_h1_ema_filter=req.use_h1_ema_filter,
+        use_session_filter=req.use_session_filter,
+        min_confluence_score=req.min_confluence_score,
+    )
+    new_tm = replace(cfg.trade_management, tp2_r=req.tp2_r, tp1_r=min(1.5, req.tp2_r * 0.5))
+    run_cfg = replace(cfg, lsf=new_lsf, trade_management=new_tm)
+    return BacktestSimulator(run_cfg, symbol=req.symbol, initial_balance=req.balance), f"lsf_{req.entry_mode.lower()}"
+
+
 @app.post("/api/backtest/run")
 async def run_backtest_api(req: BacktestRunRequest) -> dict[str, Any]:
     cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
@@ -1237,36 +1723,7 @@ async def run_backtest_api(req: BacktestRunRequest) -> dict[str, Any]:
         m15_df = resample_m5_to_htf(sliced, "M15")
         h1_df = resample_m5_to_htf(sliced, "H1")
 
-        if is_forex_symbol(req.symbol):
-            fx_cfg, tm_cfg = LEARNER.build_fx_breakout_config(
-                req.symbol, LIVE_SYMBOL_PROFILES.get(req.symbol)
-            )
-            mapped_mode = "LIMIT_RETEST" if req.entry_mode == "LIMIT_RETRACE" else req.entry_mode
-            if mapped_mode in ("MARKET", "LIMIT_RETEST"):
-                fx_cfg = replace(fx_cfg, entry_mode=mapped_mode)
-            fx_cfg = replace(fx_cfg, use_h4_trend_filter=req.use_h1_ema_filter)
-            tm_cfg = replace(tm_cfg, tp2_r=req.tp2_r)
-            run_cfg = replace(cfg, trade_management=tm_cfg)
-            sim = BacktestSimulator(
-                run_cfg,
-                symbol=req.symbol,
-                initial_balance=req.balance,
-                strategy="forex_asian_breakout",
-                fx_breakout_config=fx_cfg,
-            )
-            tag = f"fx_{fx_cfg.entry_mode.lower()}"
-        else:
-            new_lsf = replace(
-                cfg.lsf,
-                entry_mode=req.entry_mode,
-                use_h1_ema_filter=req.use_h1_ema_filter,
-                use_session_filter=req.use_session_filter,
-                min_confluence_score=req.min_confluence_score,
-            )
-            new_tm = replace(cfg.trade_management, tp2_r=req.tp2_r, tp1_r=min(1.5, req.tp2_r * 0.5))
-            run_cfg = replace(cfg, lsf=new_lsf, trade_management=new_tm)
-            sim = BacktestSimulator(run_cfg, symbol=req.symbol, initial_balance=req.balance)
-            tag = req.entry_mode.lower()
+        sim, tag = _build_simulator_for_request(req, cfg)
 
         result = sim.run(
             m5_candles=dataframe_to_candles(sliced, "M5"),
@@ -1360,36 +1817,7 @@ async def stream_backtest_api(req: BacktestRunRequest) -> StreamingResponse:
                     m15_df = resample_m5_to_htf(sliced, "M15")
                     h1_df = resample_m5_to_htf(sliced, "H1")
 
-                    if is_forex_symbol(req.symbol):
-                        fx_cfg, tm_cfg = LEARNER.build_fx_breakout_config(
-                            req.symbol, LIVE_SYMBOL_PROFILES.get(req.symbol)
-                        )
-                        mapped_mode = "LIMIT_RETEST" if req.entry_mode == "LIMIT_RETRACE" else req.entry_mode
-                        if mapped_mode in ("MARKET", "LIMIT_RETEST"):
-                            fx_cfg = replace(fx_cfg, entry_mode=mapped_mode)
-                        fx_cfg = replace(fx_cfg, use_h4_trend_filter=req.use_h1_ema_filter)
-                        tm_cfg = replace(tm_cfg, tp2_r=req.tp2_r)
-                        run_cfg = replace(cfg, trade_management=tm_cfg)
-                        sim = BacktestSimulator(
-                            run_cfg,
-                            symbol=req.symbol,
-                            initial_balance=req.balance,
-                            strategy="forex_asian_breakout",
-                            fx_breakout_config=fx_cfg,
-                        )
-                        tag = f"fx_{fx_cfg.entry_mode.lower()}"
-                    else:
-                        new_lsf = replace(
-                            cfg.lsf,
-                            entry_mode=req.entry_mode,
-                            use_h1_ema_filter=req.use_h1_ema_filter,
-                            use_session_filter=req.use_session_filter,
-                            min_confluence_score=req.min_confluence_score,
-                        )
-                        new_tm = replace(cfg.trade_management, tp2_r=req.tp2_r, tp1_r=min(1.5, req.tp2_r * 0.5))
-                        run_cfg = replace(cfg, lsf=new_lsf, trade_management=new_tm)
-                        sim = BacktestSimulator(run_cfg, symbol=req.symbol, initial_balance=req.balance)
-                        tag = req.entry_mode.lower()
+                    sim, tag = _build_simulator_for_request(req, cfg)
 
                     def _sim_cb(ev: dict[str, Any]) -> None:
                         scaled_pct = round(40.0 + (float(ev["pct"]) * 0.58), 1)

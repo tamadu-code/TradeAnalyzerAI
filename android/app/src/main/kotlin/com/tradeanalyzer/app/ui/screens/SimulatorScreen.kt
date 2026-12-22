@@ -60,15 +60,26 @@ import com.tradeanalyzer.app.ui.theme.TradeAnalyzerTheme
 import kotlin.math.abs
 import kotlin.math.max
 
+private val SIM_STRATEGIES = listOf(
+    "auto" to "Auto (Best)",
+    "mt5_trendline" to "Trendlines",
+    "forex_trend_pullback" to "Trend Pullback",
+    "mt5_mean_reversion" to "BB + RSI",
+    "mt5_squeeze_macd" to "Squeeze+MACD",
+    "forex_asian_breakout" to "Asian Breakout",
+    "lsf" to "L.S.F.",
+)
+
 @Composable
 fun SimulatorScreen(
     state: AppUiState,
-    onRunSimulation: (symbol: String, entryMode: String, tp2R: Double, useTrend: Boolean) -> Unit,
+    onRunSimulation: (symbol: String, strategy: String, entryMode: String, tp2R: Double, useTrend: Boolean) -> Unit,
 ) {
     val c = LocalBrandColors.current
     val sim = state.simulation
 
     var symbol by remember { mutableStateOf("cryBTCUSD") }
+    var strategy by remember { mutableStateOf("auto") }
     var entryMode by remember { mutableStateOf("LIMIT_RETEST") }
     var tp2R by remember { mutableDoubleStateOf(2.0) }
     var useTrend by remember { mutableStateOf(true) }
@@ -112,6 +123,38 @@ fun SimulatorScreen(
                                 text = shortLabel,
                                 color = if (selected) Color.White else c.textPrimary,
                                 fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Inbuilt MT5 Strategy",
+                    color = c.textMuted,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SIM_STRATEGIES.forEach { (code, label) ->
+                        val selected = strategy == code
+                        Surface(
+                            color = if (selected) c.mt5Blue else c.surface,
+                            shape = RoundedCornerShape(4.dp),
+                            modifier = Modifier
+                                .border(1.dp, if (selected) c.mt5Blue else c.border, RoundedCornerShape(4.dp))
+                                .clickable { strategy = code },
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) Color.White else c.textPrimary,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             )
@@ -190,7 +233,7 @@ fun SimulatorScreen(
                 }
 
                 Button(
-                    onClick = { onRunSimulation(symbol, entryMode, tp2R, useTrend) },
+                    onClick = { onRunSimulation(symbol, strategy, entryMode, tp2R, useTrend) },
                     enabled = !sim.running,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = c.mt5Blue,
@@ -433,7 +476,7 @@ private fun SimulatorPreviewDark() {
                     ),
                 ),
             ),
-            onRunSimulation = { _, _, _, _ -> },
+            onRunSimulation = { _, _, _, _, _ -> },
         )
     }
 }

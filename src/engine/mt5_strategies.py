@@ -1,0 +1,759 @@
+from __future__ import annotations
+
+import math
+from collections import deque
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from src.config import TradeManagementConfig
+from src.engine.forex_strategies import H4CandleAggregator, IncrementalADX
+from src.engine.indicators import IncrementalATR, IncrementalEMA
+from src.models import Candle, Direction, TradeSignal
+
+
+class IncrementalRSI:
+    """O(1) Wilder's RSI (standard MT5 built-in RSI) with zero lookahead."""
+
+    def __init__(self, period: int = 14) -> None:
+        self.period = period
+        self._prev_close: float | None = None
+        self._gains: list[float] = []
+        self._losses: list[float] = []
+        self._avg_gain: float | None = None
+        self._avg_loss: float | None = None
+        self._rsi: float | None = None
+
+    @property
+    def value(self) -> float | None:
+        return self._rsi
+
+    def update(self, close: float) -> float | None:
+        if self._prev_close is None:
+            self._prev_close = close
+            return None
+        delta = close - self._prev_close
+        self._prev_close = close
+        gain = max(delta, 0.0)
+        loss = max(-delta, 0.0)
+
+        if self._avg_gain is None:
+            self._gains.append(gain)
+            self._losses.append(loss)
+            if len(self._gains) < self.period:
+                return None
+            self._avg_gain = sum(self._gains) / self.period
+            self._avg_loss = sum(self._losses) / self.period
+        else:
+            p = float(self.period)
+            self._avg_gain = ((self._avg_gain * (p - 1.0)) + gain) / p
+            self._avg_loss = ((self._avg_loss * (p - 1.0)) + loss) / p
+
+        if self._avg_loss <= 1e-12:
+            self._rsi = 100.0
+        else:
+            rs = self._avg_gain / self._avg_loss
+            self._rsi = 100.0 - (100.0 / (1.0 + rs))
+        return self._rsi
+
+
+class IncrementalBollinger:
+    """Rolling SMA + standard deviation Bollinger Bands (standard MT5 built-in)."""
+
+    def __init__(self, period: int = 20, num_std: float = 2.0) -> None:
+        self.period = period
+        self.num_std = num_std
+        self._buf: deque[float] = deque(maxlen=period)
+        self.mid: float | None = None
+        self.upper: float | None = None
+        self.lower: float | None = None
+        self.width: float | None = None
+
+    def update(self, close: float) -> tuple[float, float, float] | None:
+        self._buf.append(close)
+        if len(self._buf) < self.period:
+            return None
+        mean = sum(self._buf) / self.period
+        var = sum((x - mean) ** 2 for x in self._buf) / self.period
+        std = math.sqrt(max(var, 0.0))
+        self.mid = mean
+        self.upper = mean + self.num_std * std
+        self.lower = mean - self.num_std * std
+        self.width = (self.upper - self.lower) / mean if mean > 1e-12 else 0.0
+        return (self.lower, self.mid, self.upper)
+
+
+class IncrementalMACD:
+    """Standard MT5 MACD(12, 26, 9) oscillator with zero lookahead."""
+
+    def __init__(self, fast: int = 12, slow: int = 26, signal: int = 9) -> None:
+        self._fast = IncrementalEMA(fast)
+        self._slow = IncrementalEMA(slow)
+        self._signal = IncrementalEMA(signal)
+        self.macd: float | None = None
+        self.signal_line: float | None = None
+        self.hist: float | None = None
+        self.prev_hist: float | None = None
+
+    def update(self, close: float) -> float | None:
+        f = self._fast.update(close)
+        s = self._slow.update(close)
+        if f is None or s is None:
+            return None
+        self.prev_hist = self.hist
+        self.macd = f - s
+        self.signal_line = self._signal.update(self.macd)
+        if self.signal_line is not None:
+            self.hist = self.macd - self.signal_line
+        return self.hist
+
+
+# ==============================================================================
+# STRATEGY 1: MT5 AUTOMATED TRENDLINE ENGINE (BOUNCE & BREAKOUT)
+# ==============================================================================
+
+@dataclass(frozen=True)
+class TrendlineAnchor:
+    index: int
+    epoch: int
+    price: float
+
+
+@dataclass(frozen=True)
+class ActiveTrendline:
+    kind: str  # "SUPPORT" (rising lows) or "RESISTANCE" (falling highs)
+    p1: TrendlineAnchor
+    p2: TrendlineAnchor
+    slope_per_bar: float
+
+    def value_at(self, bar_index: int) -> float:
+        return self.p2.price + self.slope_per_bar * (bar_index - self.p2.index)
+
+
+@dataclass(frozen=True)
+class MT5TrendlineConfig:
+    """Deterministic MT5 Automated Trendline Bounce & Breakout configuration."""
+
+    mode: str = "BOTH"                 # "BOUNCE", "BREAKOUT", or "BOTH"
+    pivot_left: int = 3                # M15 pivot confirmation bars on each side
+    pivot_right: int = 3
+    min_anchor_gap: int = 6            # Minimum M15 bars between two trendline pivots
+    max_anchor_gap: int = 80           # Maximum M15 bars between two trendline pivots
+    touch_tol_atr: float = 0.35        # Proximity tolerance to trendline for bounce
+    break_min_body_atr: float = 0.65   # Minimum breakout candle body in ATR multiples
+    use_h1_trend_filter: bool = True
+    killzone_start_utc: int = 0
+    killzone_end_utc: int = 24
+    sl_buffer_atr: float = 0.40
+    min_sl_atr: float = 0.8
+    max_sl_atr: float = 4.5
+    max_trades_per_day: int = 3
+
+
+class MT5TrendlineEngine:
+    """Zero-lookahead MT5 Automated Trendline Bounce & Breakout Engine on M15/H1.
+
+    Maintains causal confirmed M15 swing highs (falling resistance trendline) and
+    swing lows (rising support trendline), projects their live values onto every
+    closed M15 candle, and fires either:
+      - **Trendline Bounce:** Price tests a rising support line in an uptrend (or falling
+        resistance line in a downtrend) and prints a rejection candle closing back with trend.
+      - **Trendline Breakout:** Price decisively closes across a valid trendline with
+        momentum confirmation (`body >= break_min_body_atr * ATR`).
+    """
+
+    def __init__(
+        self,
+        symbol: str,
+        config: MT5TrendlineConfig | None = None,
+        tm_config: TradeManagementConfig | None = None,
+    ) -> None:
+        self.symbol = symbol
+        self.cfg = config or MT5TrendlineConfig()
+        self.tm = tm_config or TradeManagementConfig(
+            tp1_r=1.0, tp1_close_pct=0.0, move_sl_to_be_at_tp1=False, tp2_r=2.0
+        )
+
+        self._h1_ema_fast = IncrementalEMA(20)
+        self._h1_ema_slow = IncrementalEMA(50)
+        self._h1_close: float | None = None
+
+        self._m15_atr = IncrementalATR(14)
+        win_len = self.cfg.pivot_left + self.cfg.pivot_right + 1
+        self._m15_win: deque[tuple[int, Candle]] = deque(maxlen=win_len)
+        self._m15_idx = 0
+
+        self._swing_highs: deque[TrendlineAnchor] = deque(maxlen=12)
+        self._swing_lows: deque[TrendlineAnchor] = deque(maxlen=12)
+        self.support_line: ActiveTrendline | None = None
+        self.resistance_line: ActiveTrendline | None = None
+
+        self._cur_day: str | None = None
+        self._trades_today = 0
+        self._last_line_traded_id: str | None = None
+        self._pending_signal: TradeSignal | None = None
+
+    @property
+    def h1_trend(self) -> Direction:
+        f, s = self._h1_ema_fast.value, self._h1_ema_slow.value
+        if f is None or s is None or self._h1_close is None:
+            return Direction.NEUTRAL
+        if f > s and self._h1_close > s:
+            return Direction.LONG
+        if f < s and self._h1_close < s:
+            return Direction.SHORT
+        return Direction.NEUTRAL
+
+    def on_h1_close(self, h1_candle: Candle) -> Direction:
+        self._h1_ema_fast.update(h1_candle.close)
+        self._h1_ema_slow.update(h1_candle.close)
+        self._h1_close = h1_candle.close
+        return self.h1_trend
+
+    def _rebuild_trendlines(self) -> None:
+        # Rising support trendline from latest 2 valid higher swing lows
+        lows = list(self._swing_lows)
+        self.support_line = None
+        for i in range(len(lows) - 1, 0, -1):
+            p2 = lows[i]
+            found = False
+            for j in range(i - 1, -1, -1):
+                p1 = lows[j]
+                gap = p2.index - p1.index
+                if gap < self.cfg.min_anchor_gap or gap > self.cfg.max_anchor_gap:
+                    continue
+                if p2.price > p1.price:
+                    slope = (p2.price - p1.price) / float(gap)
+                    self.support_line = ActiveTrendline("SUPPORT", p1, p2, slope)
+                    found = True
+                    break
+            if found:
+                break
+
+        # Falling resistance trendline from latest 2 valid lower swing highs
+        highs = list(self._swing_highs)
+        self.resistance_line = None
+        for i in range(len(highs) - 1, 0, -1):
+            p2 = highs[i]
+            found = False
+            for j in range(i - 1, -1, -1):
+                p1 = highs[j]
+                gap = p2.index - p1.index
+                if gap < self.cfg.min_anchor_gap or gap > self.cfg.max_anchor_gap:
+                    continue
+                if p2.price < p1.price:
+                    slope = (p2.price - p1.price) / float(gap)
+                    self.resistance_line = ActiveTrendline("RESISTANCE", p1, p2, slope)
+                    found = True
+                    break
+            if found:
+                break
+
+    def on_m15_close(self, bar: Candle) -> list:
+        idx = self._m15_idx
+        self._m15_idx += 1
+        atr = self._m15_atr.update(bar)
+        self._m15_win.append((idx, bar))
+
+        # Causal pivot detection (confirmed `pivot_right` bars after pivot)
+        if len(self._m15_win) == self._m15_win.maxlen:
+            center_pos = self.cfg.pivot_left
+            c_idx, c_bar = self._m15_win[center_pos]
+            is_sh = all(
+                c_bar.high >= b.high for pos, (_, b) in enumerate(self._m15_win) if pos != center_pos
+            ) and any(
+                c_bar.high > b.high for pos, (_, b) in enumerate(self._m15_win) if pos != center_pos
+            )
+            is_sl = all(
+                c_bar.low <= b.low for pos, (_, b) in enumerate(self._m15_win) if pos != center_pos
+            ) and any(
+                c_bar.low < b.low for pos, (_, b) in enumerate(self._m15_win) if pos != center_pos
+            )
+            updated = False
+            if is_sh:
+                self._swing_highs.append(TrendlineAnchor(c_idx, c_bar.epoch, c_bar.high))
+                updated = True
+            if is_sl:
+                self._swing_lows.append(TrendlineAnchor(c_idx, c_bar.epoch, c_bar.low))
+                updated = True
+            if updated:
+                self._rebuild_trendlines()
+
+        close_ep = bar.close_epoch if bar.close_epoch is not None else bar.epoch + 900
+        dt = datetime.fromtimestamp(close_ep, tz=timezone.utc)
+        day_str = dt.strftime("%Y-%m-%d")
+        if day_str != self._cur_day:
+            self._cur_day = day_str
+            self._trades_today = 0
+
+        if atr is None or atr <= 0.0:
+            return []
+        if not (self.cfg.killzone_start_utc <= dt.hour < self.cfg.killzone_end_utc):
+            return []
+        if self._trades_today >= self.cfg.max_trades_per_day:
+            return []
+
+        sig = self._evaluate_trendlines(idx, bar, atr, close_ep)
+        if sig is not None:
+            self._pending_signal = sig
+            self._trades_today += 1
+        return []
+
+    def _evaluate_trendlines(
+        self, idx: int, bar: Candle, atr: float, close_ep: int
+    ) -> TradeSignal | None:
+        trend = self.h1_trend
+        tol = self.cfg.touch_tol_atr * atr
+        mode = self.cfg.mode.upper()
+
+        # 1. Check Rising Support Trendline
+        if self.support_line is not None and (idx - self.support_line.p2.index) <= 45:
+            sup_px = self.support_line.value_at(idx)
+            prev_sup = self.support_line.value_at(idx - 1)
+            line_id = f"SUP:{self.support_line.p1.index}:{self.support_line.p2.index}"
+
+            # Bounce LONG off rising support
+            if (
+                mode in ("BOUNCE", "BOTH")
+                and line_id != self._last_line_traded_id
+                and (not self.cfg.use_h1_trend_filter or trend == Direction.LONG)
+                and bar.low <= sup_px + tol
+                and bar.close > sup_px
+                and bar.is_bullish
+                and bar.body_ratio >= 0.45
+            ):
+                entry = bar.close
+                sl = min(bar.low, sup_px) - self.cfg.sl_buffer_atr * atr
+                sl_dist = entry - sl
+                if self.cfg.min_sl_atr * atr <= sl_dist <= self.cfg.max_sl_atr * atr:
+                    self._last_line_traded_id = line_id
+                    return TradeSignal(
+                        symbol=self.symbol,
+                        direction=Direction.LONG,
+                        entry_price=entry,
+                        stop_loss=sl,
+                        tp1=entry + self.tm.tp1_r * sl_dist,
+                        tp2=entry + self.tm.tp2_r * sl_dist,
+                        timestamp=close_ep,
+                        reason=f"MT5 Support Trendline Bounce at {sup_px:.4f} (H1 {trend.value})",
+                        confluence_score=82,
+                        metadata={"strategy": "mt5_trendline", "setup": "BOUNCE", "trendline_price": sup_px},
+                    )
+
+            # Breakout SHORT below rising support
+            if (
+                mode in ("BREAKOUT", "BOTH")
+                and line_id != self._last_line_traded_id
+                and bar.open >= prev_sup - tol * 0.5
+                and bar.close < sup_px - tol * 0.4
+                and bar.is_bearish
+                and bar.body >= self.cfg.break_min_body_atr * atr
+                and (not self.cfg.use_h1_trend_filter or trend != Direction.LONG)
+            ):
+                entry = bar.close
+                sl = max(bar.high, sup_px) + self.cfg.sl_buffer_atr * atr
+                sl_dist = sl - entry
+                if self.cfg.min_sl_atr * atr <= sl_dist <= self.cfg.max_sl_atr * atr:
+                    self._last_line_traded_id = line_id
+                    return TradeSignal(
+                        symbol=self.symbol,
+                        direction=Direction.SHORT,
+                        entry_price=entry,
+                        stop_loss=sl,
+                        tp1=entry - self.tm.tp1_r * sl_dist,
+                        tp2=entry - self.tm.tp2_r * sl_dist,
+                        timestamp=close_ep,
+                        reason=f"MT5 Support Trendline Breakdown at {sup_px:.4f}",
+                        confluence_score=80,
+                        metadata={"strategy": "mt5_trendline", "setup": "BREAKOUT", "trendline_price": sup_px},
+                    )
+
+        # 2. Check Falling Resistance Trendline
+        if self.resistance_line is not None and (idx - self.resistance_line.p2.index) <= 45:
+            res_px = self.resistance_line.value_at(idx)
+            prev_res = self.resistance_line.value_at(idx - 1)
+            line_id = f"RES:{self.resistance_line.p1.index}:{self.resistance_line.p2.index}"
+
+            # Bounce SHORT off falling resistance
+            if (
+                mode in ("BOUNCE", "BOTH")
+                and line_id != self._last_line_traded_id
+                and (not self.cfg.use_h1_trend_filter or trend == Direction.SHORT)
+                and bar.high >= res_px - tol
+                and bar.close < res_px
+                and bar.is_bearish
+                and bar.body_ratio >= 0.45
+            ):
+                entry = bar.close
+                sl = max(bar.high, res_px) + self.cfg.sl_buffer_atr * atr
+                sl_dist = sl - entry
+                if self.cfg.min_sl_atr * atr <= sl_dist <= self.cfg.max_sl_atr * atr:
+                    self._last_line_traded_id = line_id
+                    return TradeSignal(
+                        symbol=self.symbol,
+                        direction=Direction.SHORT,
+                        entry_price=entry,
+                        stop_loss=sl,
+                        tp1=entry - self.tm.tp1_r * sl_dist,
+                        tp2=entry - self.tm.tp2_r * sl_dist,
+                        timestamp=close_ep,
+                        reason=f"MT5 Resistance Trendline Rejection at {res_px:.4f} (H1 {trend.value})",
+                        confluence_score=82,
+                        metadata={"strategy": "mt5_trendline", "setup": "BOUNCE", "trendline_price": res_px},
+                    )
+
+            # Breakout LONG above falling resistance
+            if (
+                mode in ("BREAKOUT", "BOTH")
+                and line_id != self._last_line_traded_id
+                and bar.open <= prev_res + tol * 0.5
+                and bar.close > res_px + tol * 0.4
+                and bar.is_bullish
+                and bar.body >= self.cfg.break_min_body_atr * atr
+                and (not self.cfg.use_h1_trend_filter or trend != Direction.SHORT)
+            ):
+                entry = bar.close
+                sl = min(bar.low, res_px) - self.cfg.sl_buffer_atr * atr
+                sl_dist = entry - sl
+                if self.cfg.min_sl_atr * atr <= sl_dist <= self.cfg.max_sl_atr * atr:
+                    self._last_line_traded_id = line_id
+                    return TradeSignal(
+                        symbol=self.symbol,
+                        direction=Direction.LONG,
+                        entry_price=entry,
+                        stop_loss=sl,
+                        tp1=entry + self.tm.tp1_r * sl_dist,
+                        tp2=entry + self.tm.tp2_r * sl_dist,
+                        timestamp=close_ep,
+                        reason=f"MT5 Resistance Trendline Breakout at {res_px:.4f}",
+                        confluence_score=80,
+                        metadata={"strategy": "mt5_trendline", "setup": "BREAKOUT", "trendline_price": res_px},
+                    )
+
+        return None
+
+    def on_m5_close(self, m5_candle: Candle) -> TradeSignal | None:
+        if self._pending_signal is not None:
+            sig = self._pending_signal
+            self._pending_signal = None
+            return sig
+        return None
+
+
+# ==============================================================================
+# STRATEGY 2: MT5 BOLLINGER + RSI MEAN REVERSION (RANGE HARVESTER)
+# ==============================================================================
+
+@dataclass(frozen=True)
+class MT5MeanReversionConfig:
+    """Built-in MT5 Bollinger Bands(20, 2.0) + RSI(14) + H4 ADX Range Filter."""
+
+    bb_period: int = 20
+    bb_std: float = 2.0
+    rsi_period: int = 14
+    rsi_oversold: float = 30.0
+    rsi_overbought: float = 70.0
+    max_h4_adx: float = 25.0          # Only mean-revert in ranging/moderate regimes (0 disables)
+    killzone_start_utc: int = 0
+    killzone_end_utc: int = 24
+    sl_buffer_atr: float = 0.50
+    min_sl_atr: float = 0.8
+    max_sl_atr: float = 4.0
+    max_trades_per_day: int = 3
+
+
+class MT5MeanReversionEngine:
+    """Zero-lookahead MT5 Bollinger Band + RSI Reversal Engine for ranging regimes."""
+
+    def __init__(
+        self,
+        symbol: str,
+        config: MT5MeanReversionConfig | None = None,
+        tm_config: TradeManagementConfig | None = None,
+    ) -> None:
+        self.symbol = symbol
+        self.cfg = config or MT5MeanReversionConfig()
+        self.tm = tm_config or TradeManagementConfig(
+            tp1_r=1.0, tp1_close_pct=0.0, move_sl_to_be_at_tp1=False, tp2_r=1.5
+        )
+
+        self._h4_agg = H4CandleAggregator()
+        self._h4_adx = IncrementalADX(14)
+        self._bb = IncrementalBollinger(self.cfg.bb_period, self.cfg.bb_std)
+        self._rsi = IncrementalRSI(self.cfg.rsi_period)
+        self._atr = IncrementalATR(14)
+
+        self._prev_bar: Candle | None = None
+        self._prev_rsi: float | None = None
+        self._prev_lower: float | None = None
+        self._prev_upper: float | None = None
+        self._cur_day: str | None = None
+        self._trades_today = 0
+        self._pending_signal: TradeSignal | None = None
+
+    @property
+    def h4_adx(self) -> float | None:
+        return self._h4_adx.value
+
+    def on_h1_close(self, h1_candle: Candle) -> Direction:
+        for h4 in self._h4_agg.update(h1_candle):
+            self._h4_adx.update(h4)
+        return Direction.NEUTRAL
+
+    def on_m15_close(self, bar: Candle) -> list:
+        bands = self._bb.update(bar.close)
+        rsi = self._rsi.update(bar.close)
+        atr = self._atr.update(bar)
+
+        close_ep = bar.close_epoch if bar.close_epoch is not None else bar.epoch + 900
+        dt = datetime.fromtimestamp(close_ep, tz=timezone.utc)
+        day_str = dt.strftime("%Y-%m-%d")
+        if day_str != self._cur_day:
+            self._cur_day = day_str
+            self._trades_today = 0
+
+        sig: TradeSignal | None = None
+        if (
+            bands is not None
+            and rsi is not None
+            and atr is not None
+            and atr > 0.0
+            and self._prev_bar is not None
+            and self._prev_rsi is not None
+            and self._prev_lower is not None
+            and self._prev_upper is not None
+            and self.cfg.killzone_start_utc <= dt.hour < self.cfg.killzone_end_utc
+            and self._trades_today < self.cfg.max_trades_per_day
+        ):
+            adx = self._h4_adx.value
+            regime_ok = (self.cfg.max_h4_adx <= 0.0) or (adx is not None and adx <= self.cfg.max_h4_adx)
+            lower, mid, upper = bands
+            if regime_ok:
+                # LONG: previous bar pierced lower BB with oversold RSI; current bar snaps back bullish
+                if (
+                    self._prev_bar.low <= self._prev_lower
+                    and self._prev_rsi <= self.cfg.rsi_oversold
+                    and bar.is_bullish
+                    and bar.close > lower
+                    and bar.body_ratio >= 0.40
+                ):
+                    entry = bar.close
+                    sl = min(self._prev_bar.low, bar.low) - self.cfg.sl_buffer_atr * atr
+                    sl_dist = entry - sl
+                    if self.cfg.min_sl_atr * atr <= sl_dist <= self.cfg.max_sl_atr * atr:
+                        sig = TradeSignal(
+                            symbol=self.symbol,
+                            direction=Direction.LONG,
+                            entry_price=entry,
+                            stop_loss=sl,
+                            tp1=entry + self.tm.tp1_r * sl_dist,
+                            tp2=entry + self.tm.tp2_r * sl_dist,
+                            timestamp=close_ep,
+                            reason=f"MT5 BB+RSI Oversold Snapback (RSI {self._prev_rsi:.1f}, ADX {adx or 0:.1f})",
+                            confluence_score=80,
+                            metadata={"strategy": "mt5_mean_reversion", "bb_mid": mid},
+                        )
+                # SHORT: previous bar pierced upper BB with overbought RSI; current bar snaps back bearish
+                elif (
+                    self._prev_bar.high >= self._prev_upper
+                    and self._prev_rsi >= self.cfg.rsi_overbought
+                    and bar.is_bearish
+                    and bar.close < upper
+                    and bar.body_ratio >= 0.40
+                ):
+                    entry = bar.close
+                    sl = max(self._prev_bar.high, bar.high) + self.cfg.sl_buffer_atr * atr
+                    sl_dist = sl - entry
+                    if self.cfg.min_sl_atr * atr <= sl_dist <= self.cfg.max_sl_atr * atr:
+                        sig = TradeSignal(
+                            symbol=self.symbol,
+                            direction=Direction.SHORT,
+                            entry_price=entry,
+                            stop_loss=sl,
+                            tp1=entry - self.tm.tp1_r * sl_dist,
+                            tp2=entry - self.tm.tp2_r * sl_dist,
+                            timestamp=close_ep,
+                            reason=f"MT5 BB+RSI Overbought Snapback (RSI {self._prev_rsi:.1f}, ADX {adx or 0:.1f})",
+                            confluence_score=80,
+                            metadata={"strategy": "mt5_mean_reversion", "bb_mid": mid},
+                        )
+
+        self._prev_bar = bar
+        self._prev_rsi = rsi
+        if bands is not None:
+            self._prev_lower, _, self._prev_upper = bands
+
+        if sig is not None:
+            self._pending_signal = sig
+            self._trades_today += 1
+        return []
+
+    def on_m5_close(self, m5_candle: Candle) -> TradeSignal | None:
+        if self._pending_signal is not None:
+            sig = self._pending_signal
+            self._pending_signal = None
+            return sig
+        return None
+
+
+# ==============================================================================
+# STRATEGY 3: MT5 VOLATILITY SQUEEZE + MACD BREAKOUT
+# ==============================================================================
+
+@dataclass(frozen=True)
+class MT5SqueezeMACDConfig:
+    """Built-in MT5 Bollinger/Keltner Volatility Squeeze + MACD(12,26,9) Breakout."""
+
+    bb_period: int = 20
+    bb_std: float = 2.0
+    kc_atr_mult: float = 1.5
+    min_squeeze_bars: int = 3         # Consecutive compressed M15 bars before breakout
+    break_body_atr: float = 0.75
+    use_h1_trend_filter: bool = True
+    killzone_start_utc: int = 0
+    killzone_end_utc: int = 24
+    sl_atr_mult: float = 1.6
+    max_trades_per_day: int = 3
+
+
+class MT5SqueezeMACDEngine:
+    """Zero-lookahead MT5 Bollinger/Keltner Squeeze + MACD Momentum Breakout Engine."""
+
+    def __init__(
+        self,
+        symbol: str,
+        config: MT5SqueezeMACDConfig | None = None,
+        tm_config: TradeManagementConfig | None = None,
+    ) -> None:
+        self.symbol = symbol
+        self.cfg = config or MT5SqueezeMACDConfig()
+        self.tm = tm_config or TradeManagementConfig(
+            tp1_r=1.0, tp1_close_pct=0.0, move_sl_to_be_at_tp1=False, tp2_r=2.5
+        )
+
+        self._h1_ema_fast = IncrementalEMA(20)
+        self._h1_ema_slow = IncrementalEMA(50)
+        self._h1_close: float | None = None
+
+        self._bb = IncrementalBollinger(self.cfg.bb_period, self.cfg.bb_std)
+        self._kc_ema = IncrementalEMA(self.cfg.bb_period)
+        self._atr = IncrementalATR(14)
+        self._macd = IncrementalMACD(12, 26, 9)
+
+        self._squeeze_count = 0
+        self._cur_day: str | None = None
+        self._trades_today = 0
+        self._pending_signal: TradeSignal | None = None
+
+    @property
+    def h1_trend(self) -> Direction:
+        f, s = self._h1_ema_fast.value, self._h1_ema_slow.value
+        if f is None or s is None or self._h1_close is None:
+            return Direction.NEUTRAL
+        if f > s and self._h1_close > s:
+            return Direction.LONG
+        if f < s and self._h1_close < s:
+            return Direction.SHORT
+        return Direction.NEUTRAL
+
+    def on_h1_close(self, h1_candle: Candle) -> Direction:
+        self._h1_ema_fast.update(h1_candle.close)
+        self._h1_ema_slow.update(h1_candle.close)
+        self._h1_close = h1_candle.close
+        return self.h1_trend
+
+    def on_m15_close(self, bar: Candle) -> list:
+        bands = self._bb.update(bar.close)
+        kc_mid = self._kc_ema.update(bar.close)
+        atr = self._atr.update(bar)
+        hist = self._macd.update(bar.close)
+
+        close_ep = bar.close_epoch if bar.close_epoch is not None else bar.epoch + 900
+        dt = datetime.fromtimestamp(close_ep, tz=timezone.utc)
+        day_str = dt.strftime("%Y-%m-%d")
+        if day_str != self._cur_day:
+            self._cur_day = day_str
+            self._trades_today = 0
+
+        if bands is None or kc_mid is None or atr is None or atr <= 0.0 or hist is None:
+            return []
+
+        bb_lower, _, bb_upper = bands
+        kc_upper = kc_mid + self.cfg.kc_atr_mult * atr
+        kc_lower = kc_mid - self.cfg.kc_atr_mult * atr
+        in_squeeze = (bb_upper <= kc_upper) and (bb_lower >= kc_lower)
+
+        if in_squeeze:
+            self._squeeze_count += 1
+            return []
+
+        was_squeezed = self._squeeze_count >= self.cfg.min_squeeze_bars
+        self._squeeze_count = 0
+        if not was_squeezed:
+            return []
+        if not (self.cfg.killzone_start_utc <= dt.hour < self.cfg.killzone_end_utc):
+            return []
+        if self._trades_today >= self.cfg.max_trades_per_day:
+            return []
+
+        trend = self.h1_trend
+        prev_h = self._macd.prev_hist or 0.0
+        sig: TradeSignal | None = None
+
+        if (
+            bar.is_bullish
+            and bar.close > bb_upper
+            and bar.body >= self.cfg.break_body_atr * atr
+            and hist > 0.0
+            and hist > prev_h
+            and (not self.cfg.use_h1_trend_filter or trend == Direction.LONG)
+        ):
+            entry = bar.close
+            sl_dist = self.cfg.sl_atr_mult * atr
+            sl = entry - sl_dist
+            sig = TradeSignal(
+                symbol=self.symbol,
+                direction=Direction.LONG,
+                entry_price=entry,
+                stop_loss=sl,
+                tp1=entry + self.tm.tp1_r * sl_dist,
+                tp2=entry + self.tm.tp2_r * sl_dist,
+                timestamp=close_ep,
+                reason=f"MT5 Volatility Squeeze + MACD Bullish Breakout (H1 {trend.value})",
+                confluence_score=84,
+                metadata={"strategy": "mt5_squeeze_macd"},
+            )
+        elif (
+            bar.is_bearish
+            and bar.close < bb_lower
+            and bar.body >= self.cfg.break_body_atr * atr
+            and hist < 0.0
+            and hist < prev_h
+            and (not self.cfg.use_h1_trend_filter or trend == Direction.SHORT)
+        ):
+            entry = bar.close
+            sl_dist = self.cfg.sl_atr_mult * atr
+            sl = entry + sl_dist
+            sig = TradeSignal(
+                symbol=self.symbol,
+                direction=Direction.SHORT,
+                entry_price=entry,
+                stop_loss=sl,
+                tp1=entry - self.tm.tp1_r * sl_dist,
+                tp2=entry - self.tm.tp2_r * sl_dist,
+                timestamp=close_ep,
+                reason=f"MT5 Volatility Squeeze + MACD Bearish Breakout (H1 {trend.value})",
+                confluence_score=84,
+                metadata={"strategy": "mt5_squeeze_macd"},
+            )
+
+        if sig is not None:
+            self._pending_signal = sig
+            self._trades_today += 1
+        return []
+
+    def on_m5_close(self, m5_candle: Candle) -> TradeSignal | None:
+        if self._pending_signal is not None:
+            sig = self._pending_signal
+            self._pending_signal = None
+            return sig
+        return None

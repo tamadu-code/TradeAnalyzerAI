@@ -343,6 +343,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun startDerivOAuth(mode: String, onLaunchUrl: (String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                val url = api.startDerivOAuth(mode)
+                onLaunchUrl(url)
+            } catch (e: Exception) {
+                _ui.update { it.copy(bannerMessage = "Could not start Deriv login: ${e.message}") }
+            }
+        }
+    }
+
+    fun onOAuthDeepLinkReturned(status: String?, account: String?) {
+        viewModelScope.launch {
+            if (status == "connected") {
+                runCatching { api.getAuthMe() }.onSuccess { me ->
+                    if (me.user != null) {
+                        _ui.update { it.copy(user = me.user) }
+                    }
+                }
+                refreshDashboard(forceRefresh = true)
+                _ui.update {
+                    it.copy(
+                        bannerMessage = "Connected Deriv ${account.orEmpty().ifBlank { "account" }} via 1-Click OAuth!",
+                    )
+                }
+            } else if (status == "cancelled") {
+                _ui.update { it.copy(bannerMessage = "Deriv sign-in cancelled.") }
+            } else if (status == "error") {
+                _ui.update { it.copy(bannerMessage = "Could not verify Deriv sign-in. Try again.") }
+            }
+        }
+    }
+
     fun generateInvite(onCreated: (String) -> Unit) {
         viewModelScope.launch {
             try {
@@ -365,7 +398,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun runLiveSimulation(symbol: String, entryMode: String, tp2R: Double, useTrend: Boolean) {
+    fun runLiveSimulation(
+        symbol: String,
+        strategy: String = "auto",
+        entryMode: String,
+        tp2R: Double,
+        useTrend: Boolean,
+    ) {
         viewModelScope.launch {
             _ui.update {
                 it.copy(
@@ -378,7 +417,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
-                api.streamBacktest(symbol, entryMode, tp2R, useTrend) { ev ->
+                api.streamBacktest(symbol, strategy, entryMode, tp2R, useTrend) { ev ->
                     when (ev.optString("type")) {
                         "status" -> _ui.update { st ->
                             st.copy(

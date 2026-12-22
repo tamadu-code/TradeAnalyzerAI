@@ -318,3 +318,142 @@ def test_all_live_markets_have_config_multipliers_and_fx_correlation_guard() -> 
         assert ok_div is True
     finally:
         _LIVE_GUARDIANS.pop(key, None)
+
+
+def test_trend_pullback_scanner_and_24_7_config_builder(tmp_path: Path) -> None:
+    cfg = load_config()
+    learner = AutonomousLearner(state_path=tmp_path / "learned.json", memory_path=tmp_path / "mem.jsonl")
+    learner.profiles["R_100"] = {
+        "symbol": "R_100",
+        "strategy": "forex_trend_pullback",
+        "entry_tf": "H1",
+        "min_h4_adx": 0.0,
+        "killzone_start_utc": 0,
+        "killzone_end_utc": 24,
+        "tp1_r": 1.5,
+        "tp2_r": 3.0,
+        "active": True,
+    }
+    tp_cfg, tm_cfg = learner.build_trend_pullback_config("R_100")
+    assert tp_cfg.entry_tf == "H1"
+    assert tp_cfg.killzone_start_utc == 0 and tp_cfg.killzone_end_utc == 24
+    assert tm_cfg.tp2_r == 3.0 and tm_cfg.move_sl_to_be_at_tp1 is False
+
+    patched = learner.apply_profile_to_config(cfg, "R_100")
+    assert patched.risk == cfg.risk
+
+    sc = LiveLSFScanner(
+        config=patched,
+        symbol="R_100",
+        strategy="forex_trend_pullback",
+        fx_trend_config=tp_cfg,
+    )
+    snap = sc.get_analysis_snapshot()
+    assert snap["symbol"] == "R_100"
+    assert snap["strategy"] == "forex_trend_pullback"
+    assert isinstance(snap["liquidity_pools"], list)
+    assert isinstance(snap["trendlines"], list)
+
+
+def test_mt5_inbuilt_strategies_and_trendline_overlay(tmp_path: Path) -> None:
+    from src.engine.mt5_strategies import (
+        MT5MeanReversionConfig,
+        MT5SqueezeMACDConfig,
+        MT5TrendlineConfig,
+        MT5TrendlineEngine,
+    )
+    from src.models import Candle
+
+    cfg = load_config()
+    learner = AutonomousLearner(state_path=tmp_path / "learned.json", memory_path=tmp_path / "mem.jsonl")
+    learner.profiles["frxEURUSD"] = {
+        "symbol": "frxEURUSD",
+        "strategy": "mt5_trendline",
+        "mode": "BREAKOUT",
+        "use_h1_trend_filter": False,
+        "tp2_r": 2.0,
+        "active": True,
+    }
+    learner.profiles["R_10"] = {
+        "symbol": "R_10",
+        "strategy": "mt5_mean_reversion",
+        "rsi_oversold": 25.0,
+        "rsi_overbought": 75.0,
+        "max_h4_adx": 25.0,
+        "tp2_r": 2.0,
+        "active": True,
+    }
+    learner.profiles["R_75"] = {
+        "symbol": "R_75",
+        "strategy": "mt5_squeeze_macd",
+        "use_h1_trend_filter": True,
+        "min_squeeze_bars": 2,
+        "tp2_r": 2.0,
+        "active": True,
+    }
+
+    tl_cfg, tl_tm = learner.build_mt5_trendline_config("frxEURUSD")
+    mr_cfg, mr_tm = learner.build_mt5_mean_reversion_config("R_10")
+    sq_cfg, sq_tm = learner.build_mt5_squeeze_config("R_75")
+
+    assert isinstance(tl_cfg, MT5TrendlineConfig) and tl_cfg.mode == "BREAKOUT" and tl_tm.tp2_r == 2.0
+    assert isinstance(mr_cfg, MT5MeanReversionConfig) and mr_cfg.rsi_oversold == 25.0 and mr_tm.tp2_r == 2.0
+    assert isinstance(sq_cfg, MT5SqueezeMACDConfig) and sq_cfg.min_squeeze_bars == 2 and sq_tm.tp2_r == 2.0
+    assert learner.apply_profile_to_config(cfg, "frxEURUSD").risk == cfg.risk
+
+    # Verify causal rising support trendline forms cleanly across synthetic M15 swing lows
+    # (pivot_left=3, pivot_right=3, min_anchor_gap=5 -> lows at idx 4 and idx 12)
+    eng = MT5TrendlineEngine(symbol="frxEURUSD", config=tl_cfg, tm_config=tl_tm)
+    prices = [
+        1.110, 1.108, 1.105, 1.102, 1.098, 1.103, 1.107, 1.111, 1.114,
+        1.110, 1.107, 1.105, 1.103, 1.106, 1.110, 1.115, 1.119, 1.122,
+    ]
+    base_ep = 1_750_000_000
+    for idx, px in enumerate(prices):
+        c = Candle(
+            epoch=base_ep + idx * 900,
+            open=px,
+            high=px + 0.002,
+            low=px - 0.002,
+            close=px + 0.0005,
+            timeframe="M15",
+        )
+        eng.on_m15_close(c)
+
+    assert eng.support_line is not None
+    assert eng.support_line.p2.price > eng.support_line.p1.price
+    assert eng.support_line.value_at(len(prices) - 1) > eng.support_line.p2.price
+
+    sc = LiveLSFScanner(
+        config=learner.apply_profile_to_config(cfg, "frxEURUSD"),
+        symbol="frxEURUSD",
+        strategy="mt5_trendline",
+        mt5_trendline_config=tl_cfg,
+    )
+    snap = sc.get_analysis_snapshot()
+    assert snap["strategy"] == "mt5_trendline"
+    assert isinstance(snap["trendlines"], list)
+
+
+def test_deriv_oauth_token_and_account_selection() -> None:
+    from src.api.server import _parse_deriv_oauth_query, _pick_oauth_account
+    from src.data.deriv_account import is_oauth_token, strip_oauth_prefix
+
+    assert is_oauth_token("oauth:a1-sampletoken") is True
+    assert is_oauth_token("a1-sampletoken") is True
+    assert is_oauth_token("pat_abc123456789") is False
+    assert strip_oauth_prefix("oauth:a1-sampletoken") == "a1-sampletoken"
+
+    parsed = _parse_deriv_oauth_query(
+        {
+            "acct1": "CR123456",
+            "token1": "a1-real-tok",
+            "cur1": "USD",
+            "acct2": "VRTC999999",
+            "token2": "a1-demo-tok",
+            "cur2": "USD",
+        }
+    )
+    assert len(parsed) == 2
+    assert _pick_oauth_account(parsed, "demo")["acct"] == "VRTC999999"
+    assert _pick_oauth_account(parsed, "real")["acct"] == "CR123456"

@@ -36,7 +36,7 @@ fun BotScreen(
     onOpenDrawer: () -> Unit,
     onLoadLearning: () -> Unit,
     onRunCycle: () -> Unit,
-    onRunSimulation: (symbol: String, entryMode: String, tp2R: Double, useTrend: Boolean) -> Unit,
+    onRunSimulation: (symbol: String, strategy: String, entryMode: String, tp2R: Double, useTrend: Boolean) -> Unit,
 ) {
     val c = LocalBrandColors.current
     var subTab by rememberSaveable { mutableStateOf(BotSubTab.LEARNING) }

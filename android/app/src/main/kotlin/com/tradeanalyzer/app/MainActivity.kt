@@ -1,9 +1,11 @@
 package com.tradeanalyzer.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -87,12 +89,29 @@ private enum class Mt5Tab(val label: String, val icon: ImageVector) {
 }
 
 class MainActivity : ComponentActivity() {
+    private val vm: AppViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleOAuthIntent(intent)
         setContent {
-            val vm: AppViewModel = viewModel()
             TradeAnalyzerAppRoot(vm)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleOAuthIntent(intent)
+    }
+
+    private fun handleOAuthIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "tradeanalyzer" && data.host == "oauth-done") {
+            vm.onOAuthDeepLinkReturned(
+                status = data.getQueryParameter("status"),
+                account = data.getQueryParameter("account"),
+            )
         }
     }
 }
@@ -341,6 +360,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                 state = state,
                                 onSetTheme = vm::setThemeMode,
                                 onSaveSettings = vm::saveMySettings,
+                                onStartDerivOAuth = vm::startDerivOAuth,
                                 onConnectBroker = vm::connectBroker,
                                 onGenerateInvite = vm::generateInvite,
                                 onToggleMember = vm::toggleMember,

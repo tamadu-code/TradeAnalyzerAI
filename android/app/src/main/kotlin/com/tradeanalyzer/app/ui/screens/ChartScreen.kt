@@ -27,7 +27,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -74,6 +77,16 @@ fun ChartScreen(
     val lastBar = resampled.lastOrNull()
     val livePrice = scanner?.lastPrice ?: lastBar?.close
     val symbolTrades = state.openTrades.filter { it.symbol.equals(state.selectedSymbol, ignoreCase = true) }
+    var showTrendlines by remember { mutableStateOf(true) }
+
+    val strategyLabel = when (scanner?.strategy) {
+        "mt5_trendline" -> "MT5 Trendlines"
+        "mt5_mean_reversion" -> "MT5 BB+RSI"
+        "mt5_squeeze_macd" -> "MT5 Squeeze+MACD"
+        "forex_trend_pullback" -> "MT5 Trend Pullback"
+        "forex_asian_breakout" -> "Asian Breakout"
+        else -> "L.S.F. Smart Money"
+    }
 
     Column(
         modifier = Modifier
@@ -85,6 +98,27 @@ fun ChartScreen(
             title = "${spec.code} · ${state.selectedTimeframe}",
             onOpenDrawer = onOpenDrawer,
             actions = {
+                Surface(
+                    color = if (showTrendlines) c.mt5Blue.copy(alpha = 0.16f) else Color.Transparent,
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier
+                        .border(
+                            1.dp,
+                            if (showTrendlines) c.mt5Blue else c.border,
+                            RoundedCornerShape(4.dp),
+                        )
+                        .clickable { showTrendlines = !showTrendlines },
+                ) {
+                    Text(
+                        text = "TL",
+                        color = if (showTrendlines) c.mt5Blue else c.textMuted,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
                 Mt5TagPill(text = "LIVE", color = c.mt5Green)
                 IconButton(onClick = onRefresh) {
                     Icon(
@@ -181,6 +215,7 @@ fun ChartScreen(
                 candles = resampled,
                 openTrades = symbolTrades,
                 livePrice = livePrice,
+                showTrendlines = showTrendlines,
                 modifier = Modifier.fillMaxSize(),
             )
 
@@ -237,7 +272,7 @@ fun ChartScreen(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "H1 Trend: ${PlainEnglish.trendLabel(scanner?.bias ?: "NEUTRAL")} · ${scanner?.activeZones ?: 0} Key Zones",
+                    text = "$strategyLabel · H1 ${PlainEnglish.trendLabel(scanner?.bias ?: "NEUTRAL")}",
                     color = c.textPrimary,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -278,6 +313,7 @@ private fun Mt5CandlestickCanvas(
     candles: List<CandlePoint>,
     openTrades: List<OpenTrade>,
     livePrice: Double?,
+    showTrendlines: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalBrandColors.current
@@ -397,6 +433,60 @@ private fun Mt5CandlestickCanvas(
                 topLeft = Offset(cx - bodyWidth / 2f, top),
                 size = Size(bodyWidth, bodyH),
             )
+        }
+
+        // Automated MT5 Causal Support & Resistance Trendlines
+        if (showTrendlines && visible.size >= 10) {
+            val pivotLows = mutableListOf<Pair<Int, Double>>()
+            val pivotHighs = mutableListOf<Pair<Int, Double>>()
+            for (i in 2 until visible.size - 2) {
+                val cur = visible[i]
+                if (cur.low <= visible[i - 1].low && cur.low <= visible[i - 2].low &&
+                    cur.low < visible[i + 1].low && cur.low < visible[i + 2].low
+                ) {
+                    pivotLows.add(i to cur.low)
+                }
+                if (cur.high >= visible[i - 1].high && cur.high >= visible[i - 2].high &&
+                    cur.high > visible[i + 1].high && cur.high > visible[i + 2].high
+                ) {
+                    pivotHighs.add(i to cur.high)
+                }
+            }
+            val lastIdx = visible.lastIndex
+            // Rising Support Trendline (MT5 Green)
+            if (pivotLows.size >= 2) {
+                val p2 = pivotLows.last()
+                val p1 = pivotLows.dropLast(1).lastOrNull { p2.first - it.first >= 3 && p2.second > it.second }
+                if (p1 != null) {
+                    val slope = (p2.second - p1.second) / (p2.first - p1.first).toDouble()
+                    val endPrice = p1.second + slope * (lastIdx - p1.first)
+                    val x1 = p1.first * step + step / 2f
+                    val x2 = lastIdx * step + step / 2f
+                    drawLine(
+                        color = bullColor.copy(alpha = 0.9f),
+                        start = Offset(x1, yOf(p1.second).coerceIn(0f, chartH)),
+                        end = Offset(x2, yOf(endPrice).coerceIn(0f, chartH)),
+                        strokeWidth = 2.4f,
+                    )
+                }
+            }
+            // Falling Resistance Trendline (MT5 Red)
+            if (pivotHighs.size >= 2) {
+                val p2 = pivotHighs.last()
+                val p1 = pivotHighs.dropLast(1).lastOrNull { p2.first - it.first >= 3 && p2.second < it.second }
+                if (p1 != null) {
+                    val slope = (p2.second - p1.second) / (p2.first - p1.first).toDouble()
+                    val endPrice = p1.second + slope * (lastIdx - p1.first)
+                    val x1 = p1.first * step + step / 2f
+                    val x2 = lastIdx * step + step / 2f
+                    drawLine(
+                        color = bearColor.copy(alpha = 0.9f),
+                        start = Offset(x1, yOf(p1.second).coerceIn(0f, chartH)),
+                        end = Offset(x2, yOf(endPrice).coerceIn(0f, chartH)),
+                        strokeWidth = 2.4f,
+                    )
+                }
+            }
         }
 
         // Open Trade Entry Lines

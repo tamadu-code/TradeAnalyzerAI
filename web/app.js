@@ -6,6 +6,7 @@ let tvChart = null;
 let candleSeries = null;
 let liveWs = null;
 let priceLines = [];
+let trendlineSeries = [];
 let latestState = null;
 let latestAnalysis = null;
 let latestOpenTrades = [];
@@ -14,6 +15,7 @@ let latestAccount = null;
 let latestScanners = {};
 let lastPrices = {};
 let showAnalysisLevels = false;
+let showTrendlines = true;
 let currentUser = null;
 let currentThemePref = localStorage.getItem("tta_theme") || "auto";
 
@@ -363,10 +365,50 @@ function updateOhlcHud(candle, precision) {
   hud.textContent = `O ${Number(candle.open).toFixed(precision)}   H ${Number(candle.high).toFixed(precision)}   L ${Number(candle.low).toFixed(precision)}   C ${Number(candle.close).toFixed(precision)}`;
 }
 
+function updateTrendlineOverlays() {
+  if (!tvChart) return;
+  trendlineSeries.forEach(s => {
+    try { tvChart.removeSeries(s); } catch { /* ignore */ }
+  });
+  trendlineSeries = [];
+
+  if (!showTrendlines || !latestAnalysis || latestAnalysis.symbol !== currentSymbol) return;
+  const lines = latestAnalysis.trendlines || [];
+  lines.forEach(tl => {
+    const t1 = Number(tl.p1_epoch);
+    const p1 = Number(tl.p1_price);
+    const t2 = Number(tl.p2_epoch);
+    const p2 = Number(tl.p2_price);
+    const tEnd = Number(tl.end_epoch);
+    const pEnd = Number(tl.end_price);
+    if (!Number.isFinite(t1) || !Number.isFinite(p1) || !Number.isFinite(tEnd) || !Number.isFinite(pEnd)) return;
+    if (tEnd <= t1) return;
+
+    const pts = [{ time: t1, value: p1 }];
+    if (Number.isFinite(t2) && Number.isFinite(p2) && t2 > t1 && t2 < tEnd) {
+      pts.push({ time: t2, value: p2 });
+    }
+    pts.push({ time: tEnd, value: pEnd });
+
+    const color = tl.kind === "SUPPORT" ? "#26A69A" : "#F23645";
+    const series = tvChart.addLineSeries({
+      color,
+      lineWidth: 2,
+      lineStyle: 0,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+    });
+    series.setData(pts);
+    trendlineSeries.push(series);
+  });
+}
+
 function updateSignalPriceLines() {
   if (!candleSeries) return;
   priceLines.forEach(pl => candleSeries.removePriceLine(pl));
   priceLines = [];
+  updateTrendlineOverlays();
 
   if (showAnalysisLevels && latestAnalysis && latestAnalysis.symbol === currentSymbol) {
     (latestAnalysis.liquidity_pools || []).forEach(p => {
@@ -1101,6 +1143,33 @@ async function init() {
     }
   });
 
+  // 1-Click Official Deriv OAuth Connect
+  const oauthBtn = document.getElementById("derivOAuthBtn");
+  if (oauthBtn) {
+    oauthBtn.addEventListener("click", async () => {
+      const fb = document.getElementById("oauthFeedback");
+      const mode = document.getElementById("oauthAccountMode")?.value || "demo";
+      oauthBtn.disabled = true;
+      oauthBtn.textContent = "Opening Deriv Login...";
+      if (fb) fb.textContent = "";
+      try {
+        localStorage.setItem("tta_oauth_pref_mode", mode);
+        const res = await api("/api/oauth/deriv/start-link", {
+          method: "POST",
+          body: JSON.stringify({ account_mode: mode, source: "web" }),
+        });
+        location.href = res.launch_url;
+      } catch (err) {
+        if (fb) {
+          fb.className = "card-sub mt5-neg";
+          fb.textContent = "Could not start Deriv login: " + extractApiError(err);
+        }
+        oauthBtn.disabled = false;
+        oauthBtn.textContent = "Connect With Deriv (1-Click)";
+      }
+    });
+  }
+
   document.getElementById("joinVaultForm").addEventListener("submit", async e => {
     e.preventDefault();
     const btn = document.getElementById("joinSubmitBtn");
@@ -1174,6 +1243,7 @@ async function init() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           symbol: sym,
+          strategy: document.getElementById("btStrategy").value,
           months: 6,
           balance: 1000,
           entry_mode: document.getElementById("btEntryMode").value,
@@ -1440,7 +1510,20 @@ async function init() {
 
   // Check session
   const auth = await api("/api/auth/me").catch(() => ({ has_owner: false, authenticated: false }));
-  const urlInvite = new URLSearchParams(location.search).get("invite");
+  const urlParams = new URLSearchParams(location.search);
+  const urlInvite = urlParams.get("invite");
+
+  // Capture Deriv OAuth redirect params if Deriv redirected to root (`/?acct1=...&token1=...`)
+  const oauthAccounts = [];
+  for (let i = 1; i <= 15; i++) {
+    const acct = urlParams.get(`acct${i}`);
+    const tok = urlParams.get(`token${i}`);
+    const cur = urlParams.get(`cur${i}`) || "USD";
+    if (acct && tok) oauthAccounts.push({ acct, token: tok, cur });
+  }
+  const oauthStatus = urlParams.get("oauth");
+  const oauthAccount = urlParams.get("account");
+
   if (!auth.has_owner) {
     overlay.style.display = "flex";
     showAuthTab("owner");
@@ -1454,6 +1537,44 @@ async function init() {
     }
   } else {
     applyRoleUI(auth.user);
+    if (oauthAccounts.length) {
+      history.replaceState({}, document.title, location.pathname);
+      try {
+        const prefMode = localStorage.getItem("tta_oauth_pref_mode") || "demo";
+        const res = await api("/api/me/broker/oauth", {
+          method: "POST",
+          body: JSON.stringify({ accounts: oauthAccounts, preferred_mode: prefMode }),
+        });
+        currentUser = res.user;
+        applyRoleUI(currentUser);
+        const fb = document.getElementById("oauthFeedback");
+        if (fb) {
+          fb.className = "card-sub mt5-pos";
+          fb.textContent = `Connected Deriv ${res.user.deriv_account_id} ($${Number(res.user.deriv_balance || 0).toFixed(2)} ${res.user.deriv_currency}) via 1-Click OAuth!`;
+        }
+        setView("safety");
+      } catch (err) {
+        const fb = document.getElementById("oauthFeedback");
+        if (fb) {
+          fb.className = "card-sub mt5-neg";
+          fb.textContent = "Deriv OAuth failed: " + extractApiError(err);
+        }
+        setView("safety");
+      }
+    } else if (oauthStatus) {
+      history.replaceState({}, document.title, location.pathname);
+      const fb = document.getElementById("oauthFeedback");
+      if (fb) {
+        if (oauthStatus === "connected") {
+          fb.className = "card-sub mt5-pos";
+          fb.textContent = `Connected Deriv account ${oauthAccount || ""} via 1-Click OAuth!`;
+        } else {
+          fb.className = "card-sub mt5-neg";
+          fb.textContent = oauthStatus === "cancelled" ? "Deriv sign-in was cancelled." : "Could not complete Deriv sign-in.";
+        }
+      }
+      setView("safety");
+    }
   }
 
   renderQuotesList();
@@ -1469,6 +1590,10 @@ async function init() {
   document.getElementById("toggleOverlays").addEventListener("change", e => {
     showAnalysisLevels = e.target.checked;
     updateSignalPriceLines();
+  });
+  document.getElementById("toggleTrendlines").addEventListener("change", e => {
+    showTrendlines = e.target.checked;
+    updateTrendlineOverlays();
   });
 
   const refreshLiveTelemetry = async () => {
