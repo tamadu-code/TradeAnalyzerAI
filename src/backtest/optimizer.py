@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from itertools import product
 
@@ -20,6 +21,17 @@ class WalkForwardCandidate:
     out_of_sample: PerformanceMetrics
 
 
+def _robust_in_sample_rank(c: WalkForwardCandidate, min_is_trades: int = 10) -> tuple[int, float, float]:
+    """Rank candidates by drawdown-adjusted in-sample quality with statistical sample floor."""
+    ins = c.in_sample
+    has_sample = 1 if ins.total_trades >= min_is_trades else 0
+    pf = min(ins.profit_factor, 6.0) if math.isfinite(ins.profit_factor) else 6.0
+    dd_penalty = 1.0 + max(0.0, ins.max_drawdown_pct) / 10.0
+    # Expectancy weighted by sqrt(trades) and penalized by drawdown avoids 2-trade lucky outliers
+    quality = (ins.expectancy_r * math.sqrt(max(ins.total_trades, 1))) / dd_penalty
+    return (has_sample, round(quality, 6), pf)
+
+
 def run_walk_forward_sweep(
     base_config: AppConfig,
     symbol: str,
@@ -29,7 +41,11 @@ def run_walk_forward_sweep(
     initial_balance: float = 1000.0,
     train_ratio: float = 0.65,
 ) -> list[WalkForwardCandidate]:
-    """Evaluate L.S.F. parameter sets on an in-sample split, then validate strictly out-of-sample."""
+    """Evaluate L.S.F. parameter sets on an in-sample split, then validate strictly out-of-sample.
+
+    Grid values strictly match `AutonomousLearner` safety bounds (`min_confluence_score` in 70..85,
+    `tp2_r` in 1.5..3.0) so there is zero post-optimization clamping mismatch.
+    """
     split_idx = int(len(m5_candles) * train_ratio)
     split_epoch = m5_candles[split_idx].epoch
 
@@ -46,8 +62,8 @@ def run_walk_forward_sweep(
         product(
             ["MARKET", "LIMIT_RETRACE"],   # entry_mode
             [True, False],                 # use_h1_ema_filter
-            [65, 75, 80],                  # min_confluence_score
-            [2.0, 3.0],                    # tp2_r
+            [70, 75, 80, 85],              # min_confluence_score (matches ALLOWED_SCORE_MIN..MAX)
+            [1.5, 2.0, 2.5, 3.0],          # tp2_r
         )
     )
 
@@ -59,10 +75,13 @@ def run_walk_forward_sweep(
             use_h1_ema_filter=use_ema,
             min_confluence_score=min_score,
         )
+        # Live Deriv Multipliers execute single SL + single TP2 (no broker-side partial close)
         new_tm = replace(
             base_config.trade_management,
-            tp2_r=tp2_r,
             tp1_r=min(1.5, tp2_r * 0.5),
+            tp1_close_pct=0.0,
+            move_sl_to_be_at_tp1=False,
+            tp2_r=tp2_r,
         )
         trial_cfg = replace(base_config, lsf=new_lsf, trade_management=new_tm)
 
@@ -82,13 +101,7 @@ def run_walk_forward_sweep(
             )
         )
 
-    # Rank by in-sample expectancy & profit factor (only configs with >= 5 in-sample trades)
-    def _rank(c: WalkForwardCandidate) -> tuple[int, float, float]:
-        has_trades = 1 if c.in_sample.total_trades >= 5 else 0
-        pf = min(c.in_sample.profit_factor, 10.0)
-        return (has_trades, c.in_sample.expectancy_r, pf)
-
-    candidates.sort(key=_rank, reverse=True)
+    candidates.sort(key=lambda c: _robust_in_sample_rank(c, min_is_trades=10), reverse=True)
     return candidates
 
 
@@ -100,6 +113,7 @@ def run_fx_trend_walk_forward(
     h1_candles: list[Candle],
     initial_balance: float = 1000.0,
     train_ratio: float = 0.65,
+    allow_partial_be: bool = False,
 ) -> list[WalkForwardCandidate]:
     """Strict 65/35 walk-forward sweep for `ForexTrendPullbackEngine`."""
     split_idx = int(len(m5_candles) * train_ratio)
@@ -111,12 +125,13 @@ def run_fx_trend_walk_forward(
     is_h1 = [c for c in h1_candles if c.epoch < split_epoch]
     oos_h1 = [c for c in h1_candles if c.epoch >= split_epoch]
 
+    tp1_options = [0.0, 0.5] if allow_partial_be else [0.0]
     grid = list(
         product(
             ["H1", "M15"],        # entry_tf
             [0.0, 20.0],          # min_h4_adx
-            [2.0, 2.5, 3.0],      # tp2_r
-            [0.0, 0.5],           # tp1_close_pct (0.0 = pure full target, 0.5 = partial+BE)
+            [1.5, 2.0, 2.5, 3.0], # tp2_r
+            tp1_options,          # tp1_close_pct
         )
     )
 
@@ -156,12 +171,7 @@ def run_fx_trend_walk_forward(
             )
         )
 
-    def _rank(c: WalkForwardCandidate) -> tuple[int, float, float]:
-        has_trades = 1 if c.in_sample.total_trades >= 8 else 0
-        pf = min(c.in_sample.profit_factor, 10.0)
-        return (has_trades, c.in_sample.expectancy_r, pf)
-
-    candidates.sort(key=_rank, reverse=True)
+    candidates.sort(key=lambda c: _robust_in_sample_rank(c, min_is_trades=10), reverse=True)
     return candidates
 
 
@@ -173,8 +183,13 @@ def run_fx_breakout_walk_forward(
     h1_candles: list[Candle],
     initial_balance: float = 1000.0,
     train_ratio: float = 0.65,
+    allow_partial_be: bool = False,
 ) -> list[WalkForwardCandidate]:
-    """Strict 65/35 walk-forward sweep for `ForexAsianBreakoutEngine`."""
+    """Strict 65/35 walk-forward sweep for `ForexAsianBreakoutEngine`.
+
+    `allow_partial_be` defaults to `False` so the learner only promotes exit mechanics that
+    match Deriv Multiplier single-SL / single-TP live execution 1:1.
+    """
     split_idx = int(len(m5_candles) * train_ratio)
     split_epoch = m5_candles[split_idx].epoch
 
@@ -184,14 +199,15 @@ def run_fx_breakout_walk_forward(
     is_h1 = [c for c in h1_candles if c.epoch < split_epoch]
     oos_h1 = [c for c in h1_candles if c.epoch >= split_epoch]
 
+    partial_options = [(0.0, 1.0), (0.60, 0.85)] if allow_partial_be else [(0.0, 1.0)]
     grid = list(
         product(
             ["MARKET", "LIMIT_RETEST"],       # entry_mode
             [True, False],                    # use_h4_trend_filter
             [0.55, 0.75],                     # max_asian_range_atr
             ["RANGE_MID", "OPPOSITE_RANGE"],  # sl_mode
-            [2.0, 3.0],                       # tp2_r
-            [(0.0, 1.0), (0.60, 0.85)],       # (tp1_close_pct, tp1_r)
+            [1.5, 2.0, 2.5, 3.0],             # tp2_r
+            partial_options,                  # (tp1_close_pct, tp1_r)
         )
     )
 
@@ -236,10 +252,5 @@ def run_fx_breakout_walk_forward(
             )
         )
 
-    def _rank(c: WalkForwardCandidate) -> tuple[int, float, float]:
-        has_trades = 1 if c.in_sample.total_trades >= 8 else 0
-        pf = min(c.in_sample.profit_factor, 10.0)
-        return (has_trades, c.in_sample.expectancy_r, pf)
-
-    candidates.sort(key=_rank, reverse=True)
+    candidates.sort(key=lambda c: _robust_in_sample_rank(c, min_is_trades=10), reverse=True)
     return candidates

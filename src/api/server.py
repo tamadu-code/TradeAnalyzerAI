@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import csv
 import json
+import logging
 import os
 import secrets
+import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
@@ -44,6 +46,9 @@ from src.live.executor import DerivDemoExecutor
 from src.live.notifier import AlertNotifier
 from src.live.scanner import LiveLSFScanner
 from src.models import TradeSignal
+from src.risk.guardian import RiskGuardian
+
+logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REPORTS_DIR = PROJECT_ROOT / "reports"
@@ -55,7 +60,48 @@ NOTIFIER = AlertNotifier()
 LEARNER = AutonomousLearner()
 AUTH_STORE = AuthStore()
 _LEARN_TASK: asyncio.Task[None] | None = None
+_LEARNING_LOCK = asyncio.Lock()
+_LIVE_GUARDIANS: dict[str, RiskGuardian] = {}
 SESSION_COOKIE_NAME = "tta_session"
+
+
+def _check_live_risk_guardian(
+    account_key: str,
+    balance: float,
+    open_trades: list[dict[str, Any]],
+    symbol: str,
+) -> tuple[bool, str | None, RiskGuardian | None]:
+    """Enforce Layer 3 Daily Loss Lock (-3%), Max Drawdown Kill-Switch (-10%), and position caps live."""
+    cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
+    if balance <= 0:
+        return (False, "ZERO_OR_NEGATIVE_BALANCE", None)
+    guardian = _LIVE_GUARDIANS.get(account_key)
+    if guardian is None:
+        guardian = RiskGuardian(config=cfg.risk, initial_equity=balance)
+        _LIVE_GUARDIANS[account_key] = guardian
+    guardian.on_timestamp(int(time.time()), current_equity=balance)
+
+    if guardian.max_dd_killed:
+        return (
+            False,
+            f"MAX_DRAWDOWN_KILL_SWITCH ({guardian.current_drawdown_pct:.2f}% >= {cfg.risk.max_drawdown_kill_pct:.1f}%)",
+            guardian,
+        )
+    if guardian.daily_locked:
+        return (
+            False,
+            f"DAILY_LOSS_LOCK ({guardian.current_daily_loss_pct:.2f}% >= {cfg.risk.daily_loss_lock_pct:.1f}%)",
+            guardian,
+        )
+    if any(t.get("symbol") == symbol for t in open_trades):
+        return (False, f"MAX_1_OPEN_{symbol}", guardian)
+    if is_forex_symbol(symbol) and any(
+        is_forex_symbol(str(t.get("symbol", ""))) for t in open_trades
+    ):
+        return (False, "MAX_1_OPEN_USD_FX_CORRELATION_CAP", guardian)
+    if len(open_trades) >= cfg.risk.max_total_open_trades:
+        return (False, f"MAX_{cfg.risk.max_total_open_trades}_TOTAL_OPEN", guardian)
+    return (True, None, guardian)
 
 # Per-symbol walk-forward validated live overrides (from 6-month 65/35 OOS sweeps)
 LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
@@ -80,9 +126,9 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "use_h4_trend_filter": True,
         "max_asian_range_atr": 0.75,
         "sl_mode": "OPPOSITE_RANGE",
-        "partial_be": True,
-        "tp1_r": 0.85,
-        "tp1_close_pct": 0.60,
+        "partial_be": False,
+        "tp1_r": 1.0,
+        "tp1_close_pct": 0.0,
         "tp2_r": 2.0,
     },
     "frxUSDJPY": {
@@ -91,10 +137,10 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "use_h4_trend_filter": False,
         "max_asian_range_atr": 0.75,
         "sl_mode": "OPPOSITE_RANGE",
-        "partial_be": True,
-        "tp1_r": 0.85,
-        "tp1_close_pct": 0.60,
-        "tp2_r": 3.0,
+        "partial_be": False,
+        "tp1_r": 1.0,
+        "tp1_close_pct": 0.0,
+        "tp2_r": 2.5,
     },
     # Walk-forward validated 24/7 Crypto (Bitcoin)
     "cryBTCUSD": {
@@ -149,26 +195,20 @@ async def _auto_execute_demo(sig: TradeSignal) -> None:
                 STATE.pending_signal["status"] = f"SKIPPED ({block_reason})"
             return
 
-        # Layer 3 Duplicate-Order Guard: max 1 open trade per symbol, max 1 USD FX pair, max 3 total
+        # Layer 3 Live RiskGuardian: -3% Daily Loss Lock, -10% Max DD Kill-Switch, duplicate & correlation caps
         live_book = await EXECUTOR.get_demo_trades(limit=25)
         sync_closed_demo_trades(live_book.get("closed_trades", []))
         open_trades = live_book.get("open_trades", [])
-        if any(t.get("symbol") == sig.symbol for t in open_trades):
-            if STATE.pending_signal:
-                STATE.pending_signal["status"] = f"SKIPPED (MAX_1_OPEN_{sig.symbol})"
-            return
-        if is_forex_symbol(sig.symbol) and any(
-            is_forex_symbol(str(t.get("symbol", ""))) for t in open_trades
-        ):
-            if STATE.pending_signal:
-                STATE.pending_signal["status"] = "SKIPPED (MAX_1_OPEN_USD_FX_CORRELATION_CAP)"
-            return
-        if len(open_trades) >= 3:
-            if STATE.pending_signal:
-                STATE.pending_signal["status"] = "SKIPPED (MAX_3_TOTAL_OPEN)"
-            return
 
         demo = DerivDemoClient().get_demo_account()
+        allowed, risk_reason, _ = _check_live_risk_guardian(
+            "owner", float(demo.get("balance", 0.0)), open_trades, sig.symbol
+        )
+        if not allowed:
+            if STATE.pending_signal:
+                STATE.pending_signal["status"] = f"SKIPPED ({risk_reason})"
+            return
+
         risk_mult = LEARNER.risk_multiplier_for(sig.symbol)  # 0.5x on live drift, 1.0x normal
         risk_usd = round(max(1.0, demo["balance"] * 0.01 * risk_mult), 2)
         profile = LEARNER.profiles.get(sig.symbol) or LIVE_SYMBOL_PROFILES.get(sig.symbol, {"tp2_r": 2.0})
@@ -186,6 +226,7 @@ async def _auto_execute_demo(sig: TradeSignal) -> None:
             app_id = friend.get("_deriv_app_id")
             if not pat or not app_id:
                 continue
+            f_exec: DerivDemoExecutor | None = None
             try:
                 f_client = DerivDemoClient(
                     env={
@@ -203,7 +244,14 @@ async def _auto_execute_demo(sig: TradeSignal) -> None:
                 )
                 if target_acc and str(target_acc.get("account_type", "")).lower() == "demo":
                     f_bal = float(target_acc.get("balance", 0.0))
-                    f_risk = round(max(1.0, f_bal * (float(friend.get("risk_pct", 0.5)) / 100.0) * risk_mult), 2)
+                    f_book = await f_exec.get_demo_trades(limit=10)
+                    f_allowed, _, _ = _check_live_risk_guardian(
+                        f"friend:{friend['id']}", f_bal, f_book.get("open_trades", []), sig.symbol
+                    )
+                    if not f_allowed:
+                        continue
+                    f_risk_pct = min(1.0, max(0.1, float(friend.get("risk_pct", 0.5))))
+                    f_risk = round(max(1.0, f_bal * (f_risk_pct / 100.0) * risk_mult), 2)
                     f_tp = round(f_risk * float(profile.get("tp2_r", 2.0)), 2)
                     await f_exec.execute_demo_trade(
                         symbol=sig.symbol,
@@ -219,9 +267,12 @@ async def _auto_execute_demo(sig: TradeSignal) -> None:
                             f"<b>TradeAnalyzerAI</b>\nOpened <b>{dir_txt}</b> on {sig.symbol}\n"
                             f"Risking: ${f_risk:.2f} | Profit Goal: ${f_tp:.2f}",
                         )
-                    await f_exec.close()
-            except Exception:
+            except Exception as f_exc:
+                logger.warning("Friend execution skipped for %s: %s", friend.get("id"), f_exc)
                 continue
+            finally:
+                if f_exec is not None:
+                    await f_exec.close()
 
         _DERIV_TRADES_CACHE["ts"] = 0.0
         _DERIV_ACC_CACHE["ts"] = 0.0
@@ -249,23 +300,27 @@ def _hot_apply_learned_profiles(base_cfg) -> None:
 
 
 async def _run_full_learning_cycle(refresh_candles: bool = True) -> dict[str, Any]:
-    """Sync closed Demo trades, refresh stale Deriv M5 caches, run walk-forward learning, and hot-apply."""
-    cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
-    symbols = list(LIVE_SYMBOL_PROFILES.keys())
-    try:
-        live_book = await EXECUTOR.get_demo_trades(limit=50)
-        sync_closed_demo_trades(live_book.get("closed_trades", []))
-    except Exception:
-        pass
+    """Sync closed Demo trades, refresh stale Deriv M5 caches, run walk-forward learning, and hot-apply.
 
-    cache_status: dict[str, str] = {}
-    if refresh_candles:
-        cache_status = await LEARNER.refresh_stale_caches(cfg, symbols, months=6, max_age_hours=24.0)
+    Serialized by `_LEARNING_LOCK` so scheduled runs and manual clicks never overlap or mutate concurrently.
+    """
+    async with _LEARNING_LOCK:
+        cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
+        symbols = list(LIVE_SYMBOL_PROFILES.keys())
+        try:
+            live_book = await EXECUTOR.get_demo_trades(limit=50)
+            sync_closed_demo_trades(live_book.get("closed_trades", []))
+        except Exception as exc:
+            logger.warning("Closed demo trade sync skipped during learning cycle: %s", exc)
 
-    res = await asyncio.to_thread(LEARNER.run_learning_cycle, cfg, symbols)
-    _hot_apply_learned_profiles(cfg)
-    res["cache_refresh"] = cache_status
-    return res
+        cache_status: dict[str, str] = {}
+        if refresh_candles:
+            cache_status = await LEARNER.refresh_stale_caches(cfg, symbols, months=6, max_age_hours=24.0)
+
+        res = await asyncio.to_thread(LEARNER.run_learning_cycle, cfg, symbols)
+        _hot_apply_learned_profiles(cfg)
+        res["cache_refresh"] = cache_status
+        return res
 
 
 async def _periodic_autonomous_learning() -> None:
@@ -280,6 +335,7 @@ async def _periodic_autonomous_learning() -> None:
         except asyncio.CancelledError:
             break
         except Exception:
+            logger.exception("Autonomous learning background cycle failed; retrying in 5 minutes.")
             await asyncio.sleep(300)
 
 
@@ -808,10 +864,17 @@ def get_state(request: Request = None) -> dict[str, Any]:
     cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
     user = _get_current_user(request)
     is_owner = (not AUTH_STORE.has_owner()) or (user is not None and user["role"] == "owner")
+    owner_g = _LIVE_GUARDIANS.get("owner")
     return {
         "emergency_stop": STATE.emergency_stop,
         "execution_mode": STATE.execution_mode,
         "risk_config": asdict(cfg.risk),
+        "live_risk": {
+            "daily_loss_pct": round(owner_g.current_daily_loss_pct, 2) if owner_g else 0.0,
+            "drawdown_pct": round(owner_g.current_drawdown_pct, 2) if owner_g else 0.0,
+            "daily_locked": owner_g.daily_locked if owner_g else False,
+            "max_dd_killed": owner_g.max_dd_killed if owner_g else False,
+        },
         "pending_signal": STATE.pending_signal,
         "members": AUTH_STORE.list_users(role="friend") if is_owner else [],
         "invite_codes": AUTH_STORE.list_invites(limit=20) if is_owner else [],
@@ -872,10 +935,29 @@ async def act_on_signal(req: SignalActionRequest) -> dict[str, Any]:
         if STATE.emergency_stop:
             raise HTTPException(status_code=409, detail="EMERGENCY_STOP_ACTIVE")
         sig = STATE.pending_signal
+        now_utc_hour = datetime.now(tz=timezone.utc).hour
+        blocked, block_reason = LEARNER.should_block_signal(
+            sig["symbol"], sig["direction"], now_utc_hour
+        )
+        if blocked:
+            STATE.pending_signal["status"] = f"BLOCKED ({block_reason})"
+            raise HTTPException(status_code=409, detail=block_reason)
         try:
+            live_book = await EXECUTOR.get_demo_trades(limit=25)
+            open_trades = live_book.get("open_trades", [])
             demo = DerivDemoClient().get_demo_account()
-            risk_usd = round(max(1.0, demo["balance"] * (float(sig.get("risk_pct", 1.0)) / 100.0)), 2)
-            tp_usd = round(risk_usd * 2.0, 2)
+            allowed, risk_reason, _ = _check_live_risk_guardian(
+                "owner", float(demo.get("balance", 0.0)), open_trades, sig["symbol"]
+            )
+            if not allowed:
+                STATE.pending_signal["status"] = f"BLOCKED ({risk_reason})"
+                raise HTTPException(status_code=409, detail=risk_reason)
+
+            risk_mult = LEARNER.risk_multiplier_for(sig["symbol"])
+            risk_pct = min(1.0, max(0.1, float(sig.get("risk_pct", 1.0))))
+            risk_usd = round(max(1.0, demo["balance"] * (risk_pct / 100.0) * risk_mult), 2)
+            profile = LEARNER.profiles.get(sig["symbol"]) or LIVE_SYMBOL_PROFILES.get(sig["symbol"], {"tp2_r": 2.0})
+            tp_usd = round(risk_usd * float(profile.get("tp2_r", 2.0)), 2)
             rec = await EXECUTOR.execute_demo_trade(
                 symbol=sig["symbol"],
                 direction=sig["direction"],
@@ -885,7 +967,10 @@ async def act_on_signal(req: SignalActionRequest) -> dict[str, Any]:
             )
             STATE.pending_signal["status"] = f"DEMO EXECUTED (#{rec.get('contract_id')})"
             _DERIV_ACC_CACHE["ts"] = 0.0
+            _DERIV_TRADES_CACHE["ts"] = 0.0
             return {"pending_signal": STATE.pending_signal, "execution": rec}
+        except HTTPException:
+            raise
         except Exception as exc:
             STATE.pending_signal["status"] = f"DEMO_ERROR: {exc}"
             raise HTTPException(status_code=502, detail=str(exc)) from exc

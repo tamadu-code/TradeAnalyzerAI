@@ -140,3 +140,155 @@ def test_fx_scanner_snapshot_and_layer3_risk_immutability(tmp_path: Path) -> Non
     assert snap["symbol"] == "frxGBPUSD"
     assert snap["strategy"] == "forex_asian_breakout"
     assert isinstance(snap["liquidity_pools"], list)
+
+
+def test_oos_gate_rejects_tiny_samples_and_selects_robust_candidate() -> None:
+    from src.backtest.metrics import PerformanceMetrics
+    from src.backtest.optimizer import WalkForwardCandidate
+    from src.learning.autolearn import _passes_oos_gate, _select_best_candidate
+
+    def _m(trades: int, pf: float, dd: float = 4.0) -> PerformanceMetrics:
+        return PerformanceMetrics(
+            symbol="R_100",
+            initial_balance=1000.0,
+            final_equity=1100.0,
+            net_pnl=100.0,
+            total_return_pct=10.0,
+            total_trades=trades,
+            wins=trades,
+            losses=0,
+            breakevens=0,
+            win_rate_pct=100.0 if trades else 0.0,
+            profit_factor=pf,
+            expectancy_r=0.5,
+            avg_win_r=2.0,
+            avg_loss_r=-1.0,
+            max_drawdown_pct=dd,
+            sharpe_ratio=1.5,
+            sortino_ratio=2.0,
+            max_consecutive_wins=trades,
+            max_consecutive_losses=1,
+            trades_per_day=0.5,
+            long_trades=trades,
+            long_win_rate_pct=100.0 if trades else 0.0,
+            short_trades=0,
+            short_win_rate_pct=0.0,
+            signals_generated=trades,
+            signals_rejected=0,
+            max_dd_killed=False,
+            monthly_pnl={},
+        )
+
+    # 1 lucky OOS win (PF=inf) MUST NOT pass
+    lucky_1_trade = WalkForwardCandidate(
+        params={"min_confluence_score": 75, "tp2_r": 3.0},
+        in_sample=_m(20, 2.0),
+        out_of_sample=_m(1, float("inf")),
+    )
+    assert _passes_oos_gate(lucky_1_trade) is False
+
+    # Losing OOS strategy (PF=0.95) MUST NOT pass
+    losing_oos = WalkForwardCandidate(
+        params={"min_confluence_score": 75, "tp2_r": 2.0},
+        in_sample=_m(25, 1.8),
+        out_of_sample=_m(14, 0.95),
+    )
+    assert _passes_oos_gate(losing_oos) is False
+
+    # Solid #2 candidate (>=8 OOS trades, PF>=1.15, DD<=12%) SHOULD be selected over overfitted #1
+    solid_second = WalkForwardCandidate(
+        params={"min_confluence_score": 80, "tp2_r": 2.0},
+        in_sample=_m(22, 1.6),
+        out_of_sample=_m(12, 1.55, dd=5.2),
+    )
+    assert _passes_oos_gate(solid_second) is True
+    chosen, passed = _select_best_candidate([lucky_1_trade, solid_second, losing_oos])
+    assert passed is True
+    assert chosen is solid_second
+
+
+def test_live_guardrails_auto_recover_after_cooldown() -> None:
+    now_ts = 1_800_000_000
+    old_ts = now_ts - (16 * 86400)  # 16 days ago -> past 14-day cooldown, still within 30-day window
+    recent_ts = now_ts - (2 * 86400)  # 2 days ago -> active mute
+
+    old_losses = [
+        {
+            "source": "live_demo",
+            "trade_id": f"old-{i}",
+            "symbol": "R_10",
+            "direction": "SHORT",
+            "entry_hour": 10,
+            "won": False,
+            "pnl": -10.0,
+            "r_multiple": -1.0,
+            "sell_time": old_ts,
+        }
+        for i in range(10)
+    ]
+    recent_losses = [
+        {
+            "source": "live_demo",
+            "trade_id": f"new-{i}",
+            "symbol": "R_25",
+            "direction": "SHORT",
+            "entry_hour": 11,
+            "won": False,
+            "pnl": -10.0,
+            "r_multiple": -1.0,
+            "sell_time": recent_ts,
+        }
+        for i in range(10)
+    ]
+
+    guards = compute_live_guardrails(
+        old_losses + recent_losses,
+        min_bucket_trades=8,
+        window_days=30,
+        cooldown_days=14,
+        now_epoch=now_ts,
+    )
+    # R_10 expired cooldown -> auto-recovered; R_25 still muted
+    assert not any(b["symbol"] == "R_10" for b in guards["blocked_directions"])
+    assert any(b["symbol"] == "R_25" and b["direction"] == "SHORT" for b in guards["blocked_directions"])
+
+
+def test_analyze_trades_isolates_live_from_backtest_once_live_accumulates() -> None:
+    from src.learning.analyzer import analyze_trades
+
+    live = [
+        {"source": "live_demo", "symbol": "R_25", "direction": "LONG", "won": True, "pnl": 20.0, "r_multiple": 2.0}
+        for _ in range(6)
+    ]
+    backtests = [
+        {"source": "backtest:run1", "symbol": "R_10", "direction": "SHORT", "won": False, "pnl": -10.0, "r_multiple": -1.0}
+        for _ in range(40)
+    ]
+    rep = analyze_trades(live + backtests, min_live_for_isolation=5)
+    assert rep["attribution_scope"] == "live_only"
+    assert rep["total_analyzed"] == 6
+    assert rep["overall_win_rate"] == 100.0
+    assert rep["backtest_trades_count"] == 40
+
+
+def test_live_risk_guardian_enforces_daily_and_drawdown_locks() -> None:
+    from src.api.server import _LIVE_GUARDIANS, _check_live_risk_guardian
+
+    key = "test_audit_acct"
+    _LIVE_GUARDIANS.pop(key, None)
+    try:
+        # Start at $1,000 -> allowed
+        ok, reason, _ = _check_live_risk_guardian(key, 1000.0, [], "R_25")
+        assert ok is True and reason is None
+
+        # Drop 3.5% intraday ($965) -> Daily Loss Lock triggers
+        ok_day, reason_day, _ = _check_live_risk_guardian(key, 965.0, [], "R_25")
+        assert ok_day is False
+        assert "DAILY_LOSS_LOCK" in (reason_day or "")
+
+        # Drop 10.5% ($895) -> Max Drawdown Kill-Switch triggers
+        ok_dd, reason_dd, _ = _check_live_risk_guardian(key, 895.0, [], "R_25")
+        assert ok_dd is False
+        assert "MAX_DRAWDOWN_KILL_SWITCH" in (reason_dd or "")
+    finally:
+        _LIVE_GUARDIANS.pop(key, None)

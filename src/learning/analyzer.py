@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,11 +28,25 @@ def _parse_hour(ts_str: str) -> int | None:
     if not ts_str:
         return None
     try:
-        # Format: YYYY-MM-DD HH:MM:SS or ISO
         cleaned = ts_str.replace("T", " ")[:19]
         return datetime.strptime(cleaned, "%Y-%m-%d %H:%M:%S").hour
     except Exception:
         return None
+
+
+def _trade_epoch(t: dict[str, Any]) -> int:
+    """Extract best available UNIX timestamp for a live trade (0 if untimestamped)."""
+    for k in ("sell_time", "purchase_time"):
+        val = t.get(k)
+        if isinstance(val, (int, float)) and val > 0:
+            return int(val)
+    rec = t.get("recorded_utc")
+    if isinstance(rec, str) and rec:
+        try:
+            return int(datetime.fromisoformat(rec.replace("Z", "+00:00")).timestamp())
+        except Exception:
+            return 0
+    return 0
 
 
 def collect_trade_history(reports_dir: Path = REPORTS_DIR, memory_path: Path = MEMORY_PATH) -> list[dict[str, Any]]:
@@ -86,25 +101,40 @@ def collect_trade_history(reports_dir: Path = REPORTS_DIR, memory_path: Path = M
     return trades
 
 
-def analyze_trades(trades: list[dict[str, Any]]) -> dict[str, Any]:
-    """Compute plain-English Win/Loss Attribution: What's Working vs. Where It Failed."""
-    if not trades:
+def analyze_trades(trades: list[dict[str, Any]], min_live_for_isolation: int = 5) -> dict[str, Any]:
+    """Compute plain-English Win/Loss Attribution: What's Working vs. Where It Failed.
+
+    Prevents backtest simulator runs from drowning out live performance: once at least
+    `min_live_for_isolation` live trades exist, attribution runs strictly on live trades
+    while still reporting backtest counts separately.
+    """
+    live_trades = [t for t in trades if t.get("source") == "live_demo"]
+    bt_trades = [t for t in trades if t.get("source") != "live_demo"]
+
+    use_live_only = len(live_trades) >= min_live_for_isolation
+    scoped = live_trades if use_live_only else trades
+    scope_label = "live_only" if use_live_only else "bootstrap_combined"
+
+    if not scoped:
         return {
             "total_analyzed": 0,
+            "live_trades_count": len(live_trades),
+            "backtest_trades_count": len(bt_trades),
+            "attribution_scope": scope_label,
             "overall_win_rate": 0.0,
             "whats_working": [],
             "whats_failing": [],
             "by_symbol": {},
         }
 
-    total = len(trades)
-    wins = sum(1 for t in trades if t.get("won"))
+    total = len(scoped)
+    wins = sum(1 for t in scoped if t.get("won"))
     overall_wr = round((wins / total) * 100.0, 1)
 
     buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
     by_symbol: dict[str, list[dict[str, Any]]] = defaultdict(list)
 
-    for t in trades:
+    for t in scoped:
         sym = t.get("symbol", "UNKNOWN")
         by_symbol[sym].append(t)
 
@@ -167,6 +197,9 @@ def analyze_trades(trades: list[dict[str, Any]]) -> dict[str, Any]:
 
     return {
         "total_analyzed": total,
+        "live_trades_count": len(live_trades),
+        "backtest_trades_count": len(bt_trades),
+        "attribution_scope": scope_label,
         "overall_win_rate": overall_wr,
         "whats_working": working[:6],
         "whats_failing": failing[:6],
@@ -268,15 +301,30 @@ def compute_live_guardrails(
     trades: list[dict[str, Any]],
     min_bucket_trades: int = 8,
     drift_window: int = 15,
+    window_days: int = 30,
+    cooldown_days: int = 14,
+    now_epoch: int | None = None,
 ) -> dict[str, Any]:
-    """Derive bounded, statistically significant safety guardrails from real live/demo outcomes.
+    """Derive bounded, self-recovering safety guardrails from real live/demo outcomes.
 
-    - Mutes `(symbol, direction)` or `(symbol, utc_hour)` buckets with >= `min_bucket_trades`
-      live trades that have win rate < 35% and avg R < -0.20.
+    - Evaluates a rolling `window_days` window (default 30 days) for timestamped trades so stale
+      losing regimes age out cleanly instead of permanently banning a symbol/hour.
+    - Auto-expires a bucket mute after `cooldown_days` (default 14 days) since its last trade
+      so blocked buckets can recover and re-prove themselves.
     - Flags `drift_throttled_symbols` (0.5x risk multiplier) when the last `drift_window`
-      live trades for a symbol average < -0.15R.
+      live trades for a symbol average < -0.15R (also recovers after `cooldown_days` quiet).
     """
-    live = [t for t in trades if t.get("source") == "live_demo"]
+    now_ts = int(now_epoch if now_epoch is not None else time.time())
+    window_cutoff = now_ts - int(window_days * 86400)
+    cooldown_cutoff = now_ts - int(cooldown_days * 86400)
+
+    live_all = [t for t in trades if t.get("source") == "live_demo"]
+    # Keep untimestamped trades (unit tests / legacy rows) + trades inside rolling window
+    live = [
+        t for t in live_all
+        if (_trade_epoch(t) == 0) or (_trade_epoch(t) >= window_cutoff)
+    ]
+
     by_sym: dict[str, list[dict[str, Any]]] = defaultdict(list)
     by_sym_dir: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     by_sym_hour: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
@@ -293,26 +341,54 @@ def compute_live_guardrails(
         if isinstance(hr, int) and 0 <= hr <= 23:
             by_sym_hour[(sym, hr)].append(t)
 
+    def _cooldown_active(grp: list[dict[str, Any]]) -> tuple[bool, int | None]:
+        """Return (is_active, expires_epoch). Expired mutes auto-recover."""
+        epochs = [_trade_epoch(x) for x in grp if _trade_epoch(x) > 0]
+        if not epochs:
+            return (True, None)
+        last_ts = max(epochs)
+        if last_ts < cooldown_cutoff:
+            return (False, None)
+        return (True, last_ts + int(cooldown_days * 86400))
+
     blocked_directions: list[dict[str, Any]] = []
     for (sym, direction), grp in by_sym_dir.items():
-        if len(grp) < min_bucket_trades:
+        recent_grp = grp[-25:]
+        if len(recent_grp) < min_bucket_trades:
             continue
-        wr = (sum(1 for x in grp if x.get("won")) / len(grp)) * 100.0
-        avg_r = sum(float(x.get("r_multiple", 0.0)) for x in grp) / len(grp)
-        if wr < 35.0 and avg_r < -0.20:
+        wr = (sum(1 for x in recent_grp if x.get("won")) / len(recent_grp)) * 100.0
+        avg_r = sum(float(x.get("r_multiple", 0.0)) for x in recent_grp) / len(recent_grp)
+        active, expires_ep = _cooldown_active(recent_grp)
+        if active and wr < 35.0 and avg_r < -0.20:
             blocked_directions.append(
-                {"symbol": sym, "direction": direction, "trades": len(grp), "win_rate": round(wr, 1), "avg_r": round(avg_r, 3)}
+                {
+                    "symbol": sym,
+                    "direction": direction,
+                    "trades": len(recent_grp),
+                    "win_rate": round(wr, 1),
+                    "avg_r": round(avg_r, 3),
+                    "expires_epoch": expires_ep,
+                }
             )
 
     blocked_hours: list[dict[str, Any]] = []
     for (sym, hr), grp in by_sym_hour.items():
-        if len(grp) < min_bucket_trades:
+        recent_grp = grp[-25:]
+        if len(recent_grp) < min_bucket_trades:
             continue
-        wr = (sum(1 for x in grp if x.get("won")) / len(grp)) * 100.0
-        avg_r = sum(float(x.get("r_multiple", 0.0)) for x in grp) / len(grp)
-        if wr < 35.0 and avg_r < -0.20:
+        wr = (sum(1 for x in recent_grp if x.get("won")) / len(recent_grp)) * 100.0
+        avg_r = sum(float(x.get("r_multiple", 0.0)) for x in recent_grp) / len(recent_grp)
+        active, expires_ep = _cooldown_active(recent_grp)
+        if active and wr < 35.0 and avg_r < -0.20:
             blocked_hours.append(
-                {"symbol": sym, "utc_hour": hr, "trades": len(grp), "win_rate": round(wr, 1), "avg_r": round(avg_r, 3)}
+                {
+                    "symbol": sym,
+                    "utc_hour": hr,
+                    "trades": len(recent_grp),
+                    "win_rate": round(wr, 1),
+                    "avg_r": round(avg_r, 3),
+                    "expires_epoch": expires_ep,
+                }
             )
 
     drift_throttled: list[str] = []
@@ -328,7 +404,8 @@ def compute_live_guardrails(
             if recent
             else 0.0
         )
-        throttled = len(recent) >= drift_window and recent_avg_r < -0.15
+        active, _ = _cooldown_active(recent)
+        throttled = active and len(recent) >= drift_window and recent_avg_r < -0.15
         if throttled:
             drift_throttled.append(sym)
         live_stats[sym] = {
@@ -341,6 +418,9 @@ def compute_live_guardrails(
 
     return {
         "live_trades_total": len(live),
+        "live_trades_all_time": len(live_all),
+        "window_days": window_days,
+        "cooldown_days": cooldown_days,
         "blocked_directions": blocked_directions,
         "blocked_hours": blocked_hours,
         "drift_throttled_symbols": sorted(drift_throttled),
