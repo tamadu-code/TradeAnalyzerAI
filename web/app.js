@@ -835,7 +835,7 @@ window.toggleMember = async function(memberId) {
     e.preventDefault();
     const btn = document.getElementById("btRunBtn");
     btn.disabled = true;
-    btn.textContent = "Running...";
+    btn.textContent = "Fetching & Running...";
     try {
       const res = await api("/api/backtest/run", {
         method: "POST",
@@ -851,6 +851,13 @@ window.toggleMember = async function(memberId) {
         }),
       });
       await loadReports(res.run_id);
+    } catch (err) {
+      let msg = err.message || "Backtest failed";
+      try {
+        const parsed = JSON.parse(msg);
+        if (parsed && parsed.detail) msg = parsed.detail;
+      } catch (_) {}
+      alert("Backtest error: " + msg);
     } finally {
       btn.disabled = false;
       btn.textContent = "Run Backtest";

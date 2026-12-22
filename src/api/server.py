@@ -21,12 +21,14 @@ from src.backtest.report import generate_report
 from src.backtest.simulator import BacktestSimulator
 from src.config import load_config
 from src.data.deriv_account import DerivDemoClient
+from src.data.deriv_client import DerivCandleFetcher
 from src.data.storage import (
     DEFAULT_CACHE_DIR,
     cache_path,
     dataframe_to_candles,
     load_candles,
     resample_m5_to_htf,
+    save_candles,
 )
 from src.engine.forex_strategies import ForexAsianBreakoutEngine
 from src.learning.analyzer import (
@@ -786,13 +788,32 @@ def get_report_trades(run_id: str) -> dict[str, Any]:
     return {"run_id": run_id, "trades": rows}
 
 
-@app.get("/api/candles/{symbol}")
-def get_recent_candles(symbol: str, limit: int = 120) -> dict[str, Any]:
+async def _load_or_fetch_m5(symbol: str, months: int, cfg) -> Any:
+    """Load cached M5 candles from `/app/data/cache/`, or auto-fetch from Deriv on demand."""
     c_dir = PROJECT_ROOT / DEFAULT_CACHE_DIR
     try:
-        df = load_candles(symbol, "M5", c_dir)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return load_candles(symbol, "M5", c_dir)
+    except FileNotFoundError:
+        fetcher = DerivCandleFetcher(config=cfg.deriv)
+        df = await fetcher.fetch_candles(symbol=symbol, timeframe="M5", months=months)
+        if df.empty:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Deriv returned no M5 candles for {symbol}. Try again in a moment.",
+            )
+        save_candles(df, symbol, "M5", c_dir)
+        return df
+
+
+@app.get("/api/candles/{symbol}")
+async def get_recent_candles(symbol: str, limit: int = 120) -> dict[str, Any]:
+    cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
+    try:
+        df = await _load_or_fetch_m5(symbol, months=1, cfg=cfg)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     tail = df.tail(max(20, min(limit, 300)))
     return {
         "symbol": symbol,
@@ -802,40 +823,66 @@ def get_recent_candles(symbol: str, limit: int = 120) -> dict[str, Any]:
 
 
 @app.post("/api/backtest/run")
-def run_backtest_api(req: BacktestRunRequest) -> dict[str, Any]:
+async def run_backtest_api(req: BacktestRunRequest) -> dict[str, Any]:
     cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
-    c_dir = PROJECT_ROOT / DEFAULT_CACHE_DIR
+    if req.symbol not in cfg.symbols:
+        raise HTTPException(status_code=400, detail=f"Unsupported symbol: {req.symbol}")
     try:
-        m5_df = load_candles(req.symbol, "M5", c_dir)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        m5_df = await _load_or_fetch_m5(req.symbol, months=req.months, cfg=cfg)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to fetch Deriv history: {exc}") from exc
 
-    max_ep = int(m5_df["epoch"].max())
-    min_ep = max_ep - int(req.months * 30 * 86400)
-    m5_df = m5_df[m5_df["epoch"] >= min_ep].reset_index(drop=True)
-    m15_df = resample_m5_to_htf(m5_df, "M15")
-    h1_df = resample_m5_to_htf(m5_df, "H1")
+    def _run_sim() -> dict[str, Any]:
+        max_ep = int(m5_df["epoch"].max())
+        min_ep = max_ep - int(req.months * 30 * 86400)
+        sliced = m5_df[m5_df["epoch"] >= min_ep].reset_index(drop=True)
+        m15_df = resample_m5_to_htf(sliced, "M15")
+        h1_df = resample_m5_to_htf(sliced, "H1")
 
-    new_lsf = replace(
-        cfg.lsf,
-        entry_mode=req.entry_mode,
-        use_h1_ema_filter=req.use_h1_ema_filter,
-        use_session_filter=req.use_session_filter,
-        min_confluence_score=req.min_confluence_score,
-    )
-    new_tm = replace(cfg.trade_management, tp2_r=req.tp2_r, tp1_r=min(1.5, req.tp2_r * 0.5))
-    run_cfg = replace(cfg, lsf=new_lsf, trade_management=new_tm)
+        if is_forex_symbol(req.symbol):
+            fx_cfg, tm_cfg = LEARNER.build_fx_breakout_config(
+                req.symbol, LIVE_SYMBOL_PROFILES.get(req.symbol)
+            )
+            mapped_mode = "LIMIT_RETEST" if req.entry_mode == "LIMIT_RETRACE" else req.entry_mode
+            if mapped_mode in ("MARKET", "LIMIT_RETEST"):
+                fx_cfg = replace(fx_cfg, entry_mode=mapped_mode)
+            fx_cfg = replace(fx_cfg, use_h4_trend_filter=req.use_h1_ema_filter)
+            tm_cfg = replace(tm_cfg, tp2_r=req.tp2_r)
+            run_cfg = replace(cfg, trade_management=tm_cfg)
+            sim = BacktestSimulator(
+                run_cfg,
+                symbol=req.symbol,
+                initial_balance=req.balance,
+                strategy="forex_asian_breakout",
+                fx_breakout_config=fx_cfg,
+            )
+            tag = f"fx_{fx_cfg.entry_mode.lower()}"
+        else:
+            new_lsf = replace(
+                cfg.lsf,
+                entry_mode=req.entry_mode,
+                use_h1_ema_filter=req.use_h1_ema_filter,
+                use_session_filter=req.use_session_filter,
+                min_confluence_score=req.min_confluence_score,
+            )
+            new_tm = replace(cfg.trade_management, tp2_r=req.tp2_r, tp1_r=min(1.5, req.tp2_r * 0.5))
+            run_cfg = replace(cfg, lsf=new_lsf, trade_management=new_tm)
+            sim = BacktestSimulator(run_cfg, symbol=req.symbol, initial_balance=req.balance)
+            tag = req.entry_mode.lower()
 
-    sim = BacktestSimulator(run_cfg, symbol=req.symbol, initial_balance=req.balance)
-    result = sim.run(
-        m5_candles=dataframe_to_candles(m5_df, "M5"),
-        m15_candles=dataframe_to_candles(m15_df, "M15"),
-        h1_candles=dataframe_to_candles(h1_df, "H1"),
-    )
-    label = f"{req.symbol}_{req.entry_mode.lower()}_{datetime.now(tz=timezone.utc).strftime('%H%M%S')}"
-    run_dir, _ = generate_report(result, output_dir=REPORTS_DIR, run_label=label)
-    metrics = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
-    return {"run_id": run_dir.name, "metrics": metrics}
+        result = sim.run(
+            m5_candles=dataframe_to_candles(sliced, "M5"),
+            m15_candles=dataframe_to_candles(m15_df, "M15"),
+            h1_candles=dataframe_to_candles(h1_df, "H1"),
+        )
+        label = f"{req.symbol}_{tag}_{datetime.now(tz=timezone.utc).strftime('%H%M%S')}"
+        run_dir, _ = generate_report(result, output_dir=REPORTS_DIR, run_label=label)
+        metrics = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
+        return {"run_id": run_dir.name, "metrics": metrics}
+
+    return await asyncio.to_thread(_run_sim)
 
 
 GRANULARITY_MAP: dict[str, int] = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600}
