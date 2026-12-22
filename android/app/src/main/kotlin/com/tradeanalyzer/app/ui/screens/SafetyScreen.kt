@@ -18,18 +18,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.GroupAdd
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -66,6 +62,7 @@ fun SafetyScreen(
     onGenerateInvite: ((String) -> Unit) -> Unit,
     onToggleMember: (String) -> Unit,
     onLogout: () -> Unit,
+    onBack: (() -> Unit)? = null,
 ) {
     val c = LocalBrandColors.current
     val context = LocalContext.current
@@ -80,71 +77,69 @@ fun SafetyScreen(
     var lastInviteLink by remember { mutableStateOf<String?>(null) }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = c.cyan,
+        focusedBorderColor = c.mt5Blue,
         unfocusedBorderColor = c.border,
         focusedTextColor = c.textPrimary,
         unfocusedTextColor = c.textPrimary,
-        focusedLabelColor = c.cyan,
+        focusedLabelColor = c.mt5Blue,
         unfocusedLabelColor = c.textMuted,
-        cursorColor = c.cyan,
+        cursorColor = c.mt5Blue,
     )
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Header
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text(
-                        text = if (isOwner) "Safety, Broker & Friends" else "My Safety & Account",
-                        color = c.textPrimary,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "${user?.name ?: "Member"} · ${user?.email ?: ""}",
-                        color = c.textMuted,
-                        fontSize = 13.sp,
+        // MT5 Manage Accounts & Safety Top Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .background(c.surface)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        tint = c.textPrimary,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
-                Icon(
-                    imageVector = Icons.Rounded.Shield,
-                    contentDescription = null,
-                    tint = c.emerald,
-                    modifier = Modifier.size(28.dp),
+            } else {
+                Spacer(Modifier.width(12.dp))
+            }
+            Column {
+                Text(
+                    text = "Manage Accounts & Safety",
+                    color = c.textPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "${user?.name ?: "Member"} · ${user?.email ?: ""}",
+                    color = c.textMuted,
+                    fontSize = 11.sp,
                 )
             }
         }
+        HorizontalDivider(color = c.border, thickness = 1.dp)
 
-        // 1. Appearance / Theme Card (Auto / Light / Dark)
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = c.surface),
-                border = BorderStroke(1.dp, c.border),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            // 1. Appearance / Theme
+            item {
+                Mt5SectionBar(title = "Appearance")
                 Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "App Appearance",
-                        color = c.textPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "Choose Auto to automatically match your phone's Light or Dark mode.",
+                        text = "Choose Auto to follow your phone's Light or Dark theme.",
                         color = c.textMuted,
                         fontSize = 12.sp,
                     )
@@ -153,64 +148,37 @@ fun SafetyScreen(
                         onSelect = onSetTheme,
                     )
                 }
+                HorizontalDivider(color = c.border, thickness = 1.dp)
             }
-        }
 
-        // 2. Permanent Safety Shield (Locked)
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = c.surface),
-                border = BorderStroke(1.dp, c.emerald.copy(alpha = 0.4f)),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            // 2. Permanent Safety Shield (Locked)
+            item {
+                Mt5SectionBar(
+                    title = "Permanent Safety Shield",
+                    trailing = { Mt5TagPill(text = "LOCKED ON", color = c.mt5Green) },
+                )
                 Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = null,
-                            tint = c.emerald,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "Permanent Safety Shield (Locked)",
-                            color = c.textPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Text(
-                        text = "• Max Risk Per Trade: 1.0% hard cap\n• Daily Safety Limit: pauses automatically at 3.0% daily loss\n• Emergency Loss Shield: stops all trading at 10.0% total drawdown\n• Non-Custodial: we can NEVER withdraw or move your money",
-                        color = c.textMuted,
-                        fontSize = 12.sp,
-                        lineHeight = 19.sp,
-                    )
+                    Mt5KvRow("Max Risk / Trade", "1.0% Hard Cap", c.mt5Blue)
+                    Mt5KvRow("Daily Loss Pause", "Auto-stops at -3.0%", c.mt5Red)
+                    Mt5KvRow("Total Kill-Switch", "Full stop at -10.0%", c.mt5Red)
+                    Mt5KvRow("Custody", "100% Non-Custodial", c.mt5Green)
                 }
+                HorizontalDivider(color = c.border, thickness = 1.dp)
             }
-        }
 
-        // 3. Personal Risk & Notifications
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = c.surface),
-                border = BorderStroke(1.dp, c.border),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            // 3. Personal Risk & Telegram Alerts
+            item {
+                Mt5SectionBar(title = "Personal Risk & Alerts")
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(
-                        text = "My Personal Risk Level",
-                        color = c.textPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -226,7 +194,7 @@ fun SafetyScreen(
                         RiskOptionCard(
                             title = "Balanced",
                             pctText = "0.50%",
-                            subtitle = "Recommended",
+                            subtitle = "Default",
                             selected = riskPct == 0.5,
                             onClick = { riskPct = 0.5 },
                             modifier = Modifier.weight(1f),
@@ -244,79 +212,74 @@ fun SafetyScreen(
                     OutlinedTextField(
                         value = telegramId,
                         onValueChange = { telegramId = it },
-                        label = { Text("Telegram Chat ID (optional trade alerts)") },
+                        label = { Text("Telegram Chat ID (optional)") },
                         singleLine = true,
                         colors = fieldColors,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(5.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
 
                     Button(
                         onClick = { onSaveSettings(riskPct, telegramId) },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = c.emerald,
-                            contentColor = if (c.isDark) Color(0xFF04130C) else Color.White,
+                            containerColor = c.mt5Blue,
+                            contentColor = Color.White,
                         ),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(5.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp),
+                            .height(44.dp),
                     ) {
                         Text("Save Personal Settings", fontWeight = FontWeight.Bold)
                     }
                 }
+                HorizontalDivider(color = c.border, thickness = 1.dp)
             }
-        }
 
-        // 4. Connect / Update Deriv Broker
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = c.surface),
-                border = BorderStroke(1.dp, c.border),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Link, contentDescription = null, tint = c.cyan, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "Connect Your Deriv Account",
-                            color = c.textPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
+            // 4. Connect Deriv Account
+            item {
+                Mt5SectionBar(
+                    title = "Deriv Broker Connection",
+                    trailing = {
+                        Mt5TagPill(
+                            text = if (user?.brokerConnected == true) "LINKED" else "CONNECT",
+                            color = if (user?.brokerConnected == true) c.mt5Green else c.amber,
                         )
-                    }
+                    },
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Text(
                         text = if (user?.brokerConnected == true) {
-                            "Connected to ${user.derivAccountId ?: "Deriv"} (${user.accountMode.uppercase()}). Paste a new token anytime to switch accounts."
+                            "Connected to ${user.derivAccountId ?: "Deriv"} (${user.accountMode.uppercase()}). Paste a new token to switch accounts."
                         } else {
-                            "Create a Read + Trade only token at app.deriv.com → Settings → API Token. Your token is encrypted with AES-256."
+                            "Create a Read + Trade only token at app.deriv.com → Settings → API Token (AES-256 encrypted)."
                         },
                         color = c.textMuted,
                         fontSize = 12.sp,
-                        lineHeight = 18.sp,
+                        lineHeight = 17.sp,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { brokerMode = "demo" },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (brokerMode == "demo") c.cyan else c.surfaceElevated,
+                                containerColor = if (brokerMode == "demo") c.mt5Blue else c.surfaceElevated,
                                 contentColor = if (brokerMode == "demo") Color.White else c.textPrimary,
                             ),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier.weight(1f),
-                        ) { Text("Demo (Practice)", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        ) { Text("Demo", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                         Button(
                             onClick = { brokerMode = "live" },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (brokerMode == "live") c.amber else c.surfaceElevated,
                                 contentColor = if (brokerMode == "live") Color.White else c.textPrimary,
                             ),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier.weight(1f),
                         ) { Text("Live (Real)", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     }
@@ -327,7 +290,7 @@ fun SafetyScreen(
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         colors = fieldColors,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(5.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
@@ -337,7 +300,7 @@ fun SafetyScreen(
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         colors = fieldColors,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(5.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Button(
@@ -347,49 +310,29 @@ fun SafetyScreen(
                         },
                         enabled = pat.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = c.cyan,
-                            contentColor = if (c.isDark) Color(0xFF041318) else Color.White,
+                            containerColor = c.mt5Blue,
+                            contentColor = Color.White,
                         ),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(5.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp),
+                            .height(44.dp),
                     ) {
                         Text("Verify & Connect Deriv", fontWeight = FontWeight.Bold)
                     }
                 }
+                HorizontalDivider(color = c.border, thickness = 1.dp)
             }
-        }
 
-        // 5. Owner-Only Friends & Invites Manager
-        if (isOwner) {
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = c.surface),
-                    border = BorderStroke(1.dp, c.border),
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.GroupAdd, contentDescription = null, tint = c.emerald, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Invite Friends (${state.members.size})",
-                                    color = c.textPrimary,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            Button(
+            // 5. Owner-Only Friends & Invites Manager
+            if (isOwner) {
+                item {
+                    Mt5SectionBar(
+                        title = "Friends & Invites (${state.members.size})",
+                        trailing = {
+                            Surface(
+                                color = c.mt5Blue,
+                                shape = RoundedCornerShape(4.dp),
                                 onClick = {
                                     onGenerateInvite { link ->
                                         lastInviteLink = link
@@ -403,119 +346,131 @@ fun SafetyScreen(
                                         context.startActivity(Intent.createChooser(share, "Share Invite Link"))
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = c.emerald,
-                                    contentColor = if (c.isDark) Color(0xFF04130C) else Color.White,
-                                ),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             ) {
-                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("+ Share Invite", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-
-                        if (!lastInviteLink.isNullOrBlank()) {
-                            Surface(
-                                color = c.emerald.copy(alpha = 0.12f),
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, c.emerald.copy(alpha = 0.35f)),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = "Latest Invite Link:\n$lastInviteLink",
-                                    color = c.emerald,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.padding(10.dp),
-                                )
-                            }
-                        }
-
-                        if (state.members.isEmpty()) {
-                            Text(
-                                text = "No friends have joined yet. Tap '+ Share Invite' to send a one-time invite link via WhatsApp, Telegram, or SMS.",
-                                color = c.textMuted,
-                                fontSize = 12.sp,
-                            )
-                        } else {
-                            state.members.forEachIndexed { idx, m ->
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Share,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = "+ Invite",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        },
+                    )
+
+                    if (!lastInviteLink.isNullOrBlank()) {
+                        Surface(
+                            color = c.mt5Blue.copy(alpha = 0.12f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Invite Link: $lastInviteLink",
+                                color = c.mt5Blue,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
+                        }
+                        HorizontalDivider(color = c.border, thickness = 0.8.dp)
+                    }
+
+                    if (state.members.isEmpty()) {
+                        Text(
+                            text = "No friends connected yet. Tap '+ Invite' to share a one-time invite link.",
+                            color = c.textMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        )
+                    } else {
+                        state.members.forEach { m ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${m.name} (${m.role.replaceFirstChar { it.uppercase() }})",
+                                        color = c.textPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "Risk ${m.riskPct}% · ${if (m.brokerConnected) "Deriv Linked" else "No Broker"}",
+                                        color = c.textMuted,
+                                        fontSize = 11.5.sp,
+                                    )
+                                }
+                                if (!m.isOwner) {
+                                    OutlinedButton(
+                                        onClick = { onToggleMember(m.id) },
+                                        border = BorderStroke(1.dp, if (m.active) c.mt5Red else c.mt5Blue),
+                                        shape = RoundedCornerShape(4.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    ) {
                                         Text(
-                                            text = "${m.name} (${m.role.replaceFirstChar { it.uppercase() }})",
-                                            color = c.textPrimary,
-                                            fontSize = 13.sp,
+                                            text = if (m.active) "Pause" else "Resume",
+                                            color = if (m.active) c.mt5Red else c.mt5Blue,
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
                                         )
-                                        Text(
-                                            text = "Risk ${m.riskPct}% · ${if (m.brokerConnected) "Deriv Connected" else "No Broker Yet"}",
-                                            color = c.textMuted,
-                                            fontSize = 11.sp,
-                                        )
                                     }
-                                    if (!m.isOwner) {
-                                        OutlinedButton(
-                                            onClick = { onToggleMember(m.id) },
-                                            border = BorderStroke(1.dp, if (m.active) c.coral else c.emerald),
-                                            shape = RoundedCornerShape(10.dp),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                        ) {
-                                            Text(
-                                                text = if (m.active) "Pause" else "Resume",
-                                                color = if (m.active) c.coral else c.emerald,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                        }
-                                    }
-                                }
-                                if (idx < state.members.lastIndex) {
-                                    HorizontalDivider(color = c.border.copy(alpha = 0.6f))
                                 }
                             }
+                            HorizontalDivider(color = c.border, thickness = 0.8.dp)
                         }
                     }
                 }
             }
-        }
 
-        // 6. Sign Out Button
-        item {
-            OutlinedButton(
-                onClick = onLogout,
-                border = BorderStroke(1.dp, c.coral.copy(alpha = 0.6f)),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Logout,
-                    contentDescription = null,
-                    tint = c.coral,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "Sign Out",
-                    color = c.coral,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                )
+            // 6. Sign Out
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onLogout,
+                        border = BorderStroke(1.dp, c.mt5Red.copy(alpha = 0.65f)),
+                        shape = RoundedCornerShape(5.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Logout,
+                            contentDescription = null,
+                            tint = c.mt5Red,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Sign Out",
+                            color = c.mt5Red,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                        )
+                    }
+                }
             }
-            Spacer(Modifier.height(12.dp))
         }
     }
 }
 
-@Preview(name = "Safety Dark", showBackground = true, widthDp = 390, heightDp = 820)
+@Preview(name = "MT5 Safety Dark", showBackground = true, widthDp = 390, heightDp = 820)
 @Composable
 private fun SafetyPreviewDark() {
     TradeAnalyzerTheme(ThemeMode.DARK) {
@@ -532,6 +487,7 @@ private fun SafetyPreviewDark() {
             onGenerateInvite = {},
             onToggleMember = {},
             onLogout = {},
+            onBack = {},
         )
     }
 }

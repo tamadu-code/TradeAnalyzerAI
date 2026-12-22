@@ -630,10 +630,10 @@ fun ThemeModePillGroup(
     val c = LocalBrandColors.current
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(c.surface)
-            .border(1.dp, c.border, RoundedCornerShape(12.dp))
-            .padding(3.dp),
+            .clip(RoundedCornerShape(5.dp))
+            .background(c.bg)
+            .border(1.dp, c.border, RoundedCornerShape(5.dp))
+            .padding(2.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         listOf(
@@ -644,8 +644,9 @@ fun ThemeModePillGroup(
             val selected = current == mode
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (selected) c.cyan.copy(alpha = 0.18f) else Color.Transparent)
+                    .weight(1f, fill = false)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (selected) c.mt5Blue else Color.Transparent)
                     .clickable { onSelect(mode) }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -654,12 +655,12 @@ fun ThemeModePillGroup(
                 Icon(
                     imageVector = icon,
                     contentDescription = label,
-                    tint = if (selected) c.cyan else c.textMuted,
-                    modifier = Modifier.size(15.dp),
+                    tint = if (selected) Color.White else c.textMuted,
+                    modifier = Modifier.size(14.dp),
                 )
                 Text(
                     text = label,
-                    color = if (selected) c.cyan else c.textMuted,
+                    color = if (selected) Color.White else c.textMuted,
                     fontSize = 11.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 )
@@ -678,15 +679,15 @@ private fun AuthSegmentButton(
     val c = LocalBrandColors.current
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) c.cyan.copy(alpha = 0.18f) else Color.Transparent)
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (selected) c.mt5Blue else Color.Transparent)
             .clickable { onClick() }
-            .padding(vertical = 10.dp),
+            .padding(vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            color = if (selected) c.cyan else c.textMuted,
+            color = if (selected) Color.White else c.textMuted,
             fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
         )
@@ -705,12 +706,12 @@ fun RiskOptionCard(
     val c = LocalBrandColors.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) c.emerald.copy(alpha = 0.14f) else c.surfaceElevated)
+            .clip(RoundedCornerShape(5.dp))
+            .background(if (selected) c.mt5Blue.copy(alpha = 0.14f) else c.surface)
             .border(
                 width = if (selected) 1.5.dp else 1.dp,
-                color = if (selected) c.emerald else c.border,
-                shape = RoundedCornerShape(12.dp),
+                color = if (selected) c.mt5Blue else c.border,
+                shape = RoundedCornerShape(5.dp),
             )
             .clickable { onClick() }
             .padding(10.dp),
@@ -718,14 +719,14 @@ fun RiskOptionCard(
     ) {
         Text(
             text = title,
-            color = if (selected) c.emerald else c.textPrimary,
+            color = if (selected) c.mt5Blue else c.textPrimary,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
         )
         Text(
             text = pctText,
             color = c.textPrimary,
-            fontSize = 16.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.ExtraBold,
         )
         Text(

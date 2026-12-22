@@ -1,6 +1,7 @@
 let allReports = [];
 let currentSymbol = "R_10";
 let currentTf = "M5";
+let currentView = "quotes";
 let tvChart = null;
 let candleSeries = null;
 let liveWs = null;
@@ -8,9 +9,60 @@ let priceLines = [];
 let latestState = null;
 let latestAnalysis = null;
 let latestOpenTrades = [];
+let latestClosedTrades = [];
+let latestAccount = null;
+let latestScanners = {};
+let lastPrices = {};
 let showAnalysisLevels = false;
 let currentUser = null;
 let currentThemePref = localStorage.getItem("tta_theme") || "auto";
+
+const QUOTES_CATALOG = [
+  { symbol: "R_10", code: "Vol 10", desc: "Volatility 10 Index", spread: 0.15, dec: 3 },
+  { symbol: "R_25", code: "Vol 25", desc: "Volatility 25 Index", spread: 0.18, dec: 3 },
+  { symbol: "R_100", code: "Vol 100", desc: "Volatility 100 Index", spread: 0.40, dec: 2 },
+  { symbol: "frxEURUSD", code: "EURUSD", desc: "Euro vs US Dollar", spread: 0.00012, dec: 5 },
+  { symbol: "frxGBPUSD", code: "GBPUSD", desc: "British Pound vs USD", spread: 0.00015, dec: 5 },
+  { symbol: "frxUSDJPY", code: "USDJPY", desc: "US Dollar vs Japanese Yen", spread: 0.015, dec: 3 },
+  { symbol: "cryBTCUSD", code: "BTCUSD", desc: "Bitcoin vs US Dollar", spread: 18.0, dec: 2 },
+  { symbol: "frxXAUUSD", code: "XAUUSD", desc: "Gold vs US Dollar", spread: 0.35, dec: 2 },
+];
+
+const VIEW_TITLES = {
+  quotes: "Quotes",
+  chart: "Chart",
+  trade: "Trade",
+  history: "History",
+  bot: "Bot & Lab",
+  safety: "Manage Accounts",
+};
+
+const FRIENDLY_SYMBOLS = {
+  R_10: "Volatility 10",
+  R_25: "Volatility 25",
+  R_50: "Volatility 50",
+  R_75: "Volatility 75",
+  R_100: "Volatility 100",
+  frxEURUSD: "EURUSD",
+  frxGBPUSD: "GBPUSD",
+  frxUSDJPY: "USDJPY",
+  frxXAUUSD: "XAUUSD",
+  cryBTCUSD: "BTCUSD",
+};
+
+const FRIENDLY_TFS = { M1: "M1", M5: "M5", M15: "M15", H1: "H1", H4: "H4", D1: "D1" };
+
+function symbolDecimals(sym) {
+  const s = String(sym || "");
+  if (s === "frxUSDJPY") return 3;
+  if (s === "frxXAUUSD" || s.startsWith("cry") || s === "R_100") return 2;
+  if (s.startsWith("frx")) return 5;
+  return 3;
+}
+
+function friendlySymbol(sym) {
+  return FRIENDLY_SYMBOLS[sym] || sym;
+}
 
 function resolveEffectiveTheme(pref = currentThemePref) {
   if (pref === "light" || pref === "dark") return pref;
@@ -23,15 +75,15 @@ function applyChartTheme() {
   if (tvChart) {
     tvChart.applyOptions({
       layout: {
-        background: { color: isLight ? "#FFFFFF" : "#0B0E14" },
-        textColor: isLight ? "#475569" : "#94A3B8",
+        background: { color: isLight ? "#FFFFFF" : "#0B0E11" },
+        textColor: isLight ? "#6B7280" : "#848E9C",
       },
       grid: {
-        vertLines: { color: isLight ? "rgba(15,23,42,0.06)" : "rgba(148,163,184,0.08)" },
-        horzLines: { color: isLight ? "rgba(15,23,42,0.06)" : "rgba(148,163,184,0.08)" },
+        vertLines: { color: isLight ? "rgba(15,23,42,0.06)" : "rgba(255,255,255,0.06)", style: 3 },
+        horzLines: { color: isLight ? "rgba(15,23,42,0.06)" : "rgba(255,255,255,0.06)", style: 3 },
       },
-      rightPriceScale: { borderColor: isLight ? "#E2E8F0" : "#1F2937" },
-      timeScale: { borderColor: isLight ? "#E2E8F0" : "#1F2937" },
+      rightPriceScale: { borderColor: isLight ? "#E1E5EC" : "#232A38" },
+      timeScale: { borderColor: isLight ? "#E1E5EC" : "#232A38" },
     });
   }
   if (allReports.length) {
@@ -47,7 +99,7 @@ function applyTheme(pref) {
   const eff = resolveEffectiveTheme(currentThemePref);
   document.documentElement.setAttribute("data-theme", eff);
   const meta = document.getElementById("metaThemeColor");
-  if (meta) meta.setAttribute("content", eff === "light" ? "#F8FAFC" : "#0B0E14");
+  if (meta) meta.setAttribute("content", eff === "light" ? "#FFFFFF" : "#131722");
   document.querySelectorAll("[data-theme-switcher] .theme-btn").forEach(btn => {
     btn.classList.toggle("active", btn.dataset.themeVal === currentThemePref);
   });
@@ -63,25 +115,6 @@ function extractApiError(err) {
   return msg;
 }
 
-const FRIENDLY_SYMBOLS = {
-  R_10: "Volatility 10",
-  R_25: "Volatility 25",
-  R_50: "Volatility 50",
-  R_75: "Volatility 75",
-  R_100: "Volatility 100",
-  frxEURUSD: "EUR / USD",
-  frxGBPUSD: "GBP / USD",
-  frxUSDJPY: "USD / JPY",
-  frxXAUUSD: "Gold / USD",
-  cryBTCUSD: "Bitcoin / USD",
-};
-
-const FRIENDLY_TFS = { M1: "1m", M5: "5m", M15: "15m", H1: "1h", H4: "4h", D1: "1D" };
-
-function friendlySymbol(sym) {
-  return FRIENDLY_SYMBOLS[sym] || sym;
-}
-
 function plainExitReason(code) {
   const map = {
     TP2: "Main Profit Goal Reached",
@@ -93,15 +126,31 @@ function plainExitReason(code) {
   return map[code] || code || "Closed";
 }
 
-function plainShortcode(sc) {
-  if (!sc) return "Trade";
+function parseShortcodeParts(sc) {
+  if (!sc) return { dir: "buy", dirLabel: "buy", sym: "Trade" };
   const m = String(sc).match(/^(MULTUP|MULTDOWN)_(R_\d+|FRX[A-Z]+|CRY[A-Z]+|[A-Z0-9]+)_/i);
-  if (!m) return sc;
-  const dir = m[1].toUpperCase() === "MULTUP" ? "BUY (Price Up)" : "SELL (Price Down)";
+  if (!m) return { dir: "buy", dirLabel: "deal", sym: sc };
+  const isBuy = m[1].toUpperCase() === "MULTUP";
   let sym = m[2];
   if (sym.toUpperCase().startsWith("FRX")) sym = "frx" + sym.slice(3).toUpperCase();
   else if (sym.toUpperCase().startsWith("CRY")) sym = "cry" + sym.slice(3).toUpperCase();
-  return `${dir} · ${friendlySymbol(sym)}`;
+  return { dir: isBuy ? "buy" : "sell", dirLabel: isBuy ? "buy" : "sell", sym: friendlySymbol(sym) };
+}
+
+function formatMt5SplitPrice(price, dec) {
+  if (price == null || Number.isNaN(Number(price))) return `<span class="muted">—</span>`;
+  const str = Number(price).toFixed(dec);
+  if (str.length < 4) return `<span class="big">${str}</span>`;
+  const hasPip = dec >= 3;
+  if (hasPip) {
+    const pip = str.slice(-1);
+    const big = str.slice(-3, -1);
+    const head = str.slice(0, -3);
+    return `${head}<span class="big">${big}</span><span class="pip">${pip}</span>`;
+  }
+  const big = str.slice(-2);
+  const head = str.slice(0, -2);
+  return `${head}<span class="big">${big}</span>`;
 }
 
 async function api(path, opts = {}) {
@@ -113,18 +162,141 @@ async function api(path, opts = {}) {
   return res.json();
 }
 
+function closeDrawer() {
+  const drawer = document.getElementById("mt5Drawer");
+  const backdrop = document.getElementById("drawerBackdrop");
+  if (drawer) drawer.classList.remove("open");
+  if (backdrop) backdrop.classList.remove("open");
+}
+
+function openDrawer() {
+  const drawer = document.getElementById("mt5Drawer");
+  const backdrop = document.getElementById("drawerBackdrop");
+  if (drawer) drawer.classList.add("open");
+  if (backdrop) backdrop.classList.add("open");
+}
+
+function updateTopbarContext() {
+  const titleEl = document.getElementById("topbarTitle");
+  const pnlEl = document.getElementById("topbarFloatingPnl");
+  if (titleEl) {
+    titleEl.textContent = currentView === "chart"
+      ? `${friendlySymbol(currentSymbol)} · ${currentTf}`
+      : (VIEW_TITLES[currentView] || "TradeAnalyzerAI");
+  }
+  if (pnlEl) {
+    if (currentView === "trade") {
+      const floating = (latestOpenTrades || []).reduce((acc, t) => acc + Number(t.profit || 0), 0);
+      pnlEl.style.display = "inline";
+      pnlEl.textContent = `${floating >= 0 ? "+" : "-"}$${Math.abs(floating).toFixed(2)}`;
+      pnlEl.className = `topbar-pnl mono ${floating >= 0 ? "mt5-pos" : "mt5-neg"}`;
+    } else {
+      pnlEl.style.display = "none";
+    }
+  }
+}
+
 function setView(viewName) {
+  currentView = viewName;
   document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
-  document.getElementById(`view-${viewName}`).classList.add("active");
+  const target = document.getElementById(`view-${viewName}`);
+  if (target) target.classList.add("active");
+
   document.querySelectorAll(".nav-item, .mob-tab").forEach(btn => {
     btn.classList.toggle("active", btn.dataset.view === viewName);
   });
-  if (viewName === "command" && tvChart) {
-    const el = document.getElementById("tvChartContainer");
-    tvChart.applyOptions({ width: el.clientWidth, height: el.clientHeight });
+  closeDrawer();
+  updateTopbarContext();
+
+  if (viewName === "chart") {
+    ensureTvChart();
+    if (tvChart) {
+      requestAnimationFrame(() => {
+        const el = document.getElementById("tvChartContainer");
+        if (el && el.clientWidth > 0) {
+          tvChart.applyOptions({ width: el.clientWidth, height: el.clientHeight });
+        }
+      });
+    }
+    if (!liveWs) connectLiveChart(currentSymbol, currentTf);
   }
-  if (viewName === "backtest" && allReports.length) renderSelectedReport();
-  if (viewName === "learning") loadLearningReport();
+  if (viewName === "bot") {
+    loadLearningReport();
+    if (allReports.length) renderSelectedReport();
+  }
+  if (viewName === "history" && allReports.length) {
+    renderSelectedReport();
+  }
+}
+
+function renderQuotesList() {
+  const container = document.getElementById("quotesList");
+  if (!container) return;
+
+  const isPaused = currentUser && currentUser.role === "friend"
+    ? !currentUser.active
+    : Boolean(latestState && latestState.emergency_stop);
+  const dot = document.getElementById("quotesLiveDot");
+  const statusLine = document.getElementById("quotesBotLine");
+  if (dot) dot.classList.toggle("paused", isPaused);
+  if (statusLine) {
+    const modeLabel = (latestState && latestState.execution_mode === "1-Tap Approval")
+      ? "Ask Me First"
+      : "Auto-Trade ON";
+    statusLine.textContent = isPaused
+      ? "PAUSED — No new trades will be placed"
+      : `${modeLabel} · Scanning ${Object.keys(latestScanners).length || QUOTES_CATALOG.length} markets 24/7`;
+  }
+
+  container.innerHTML = QUOTES_CATALOG.map(item => {
+    const sc = latestScanners[item.symbol];
+    const price = sc && sc.last_price != null ? Number(sc.last_price) : lastPrices[item.symbol];
+    const halfSpread = item.spread / 2;
+    const bid = price != null ? price - halfSpread : null;
+    const ask = price != null ? price + halfSpread : null;
+    const bias = (sc && sc.h1_bias) ? sc.h1_bias : "NEUTRAL";
+    const colorCls = bias === "SHORT" ? "mt5-neg" : "mt5-pos";
+    const biasText = bias === "LONG" ? "Up Trend" : (bias === "SHORT" ? "Down Trend" : "Sideways");
+    const zones = sc && sc.active_m15_pools != null ? `${sc.active_m15_pools} zones` : "Live";
+    const activeCls = item.symbol === currentSymbol ? " selected" : "";
+
+    return `
+      <button type="button" class="quote-row${activeCls}" data-quote-symbol="${item.symbol}">
+        <div class="quote-sym-col">
+          <div class="quote-meta-line mono">
+            <span>${biasText}</span>
+            <span>·</span>
+            <span>${zones}</span>
+          </div>
+          <div class="quote-code">${item.code}</div>
+          <div class="quote-desc">${item.desc}</div>
+        </div>
+        <div class="quote-price-col mono">
+          <div class="mt5-price ${colorCls}">${formatMt5SplitPrice(bid, item.dec)}</div>
+          <div class="quote-hl">Bid</div>
+        </div>
+        <div class="quote-price-col mono">
+          <div class="mt5-price ${colorCls}">${formatMt5SplitPrice(ask, item.dec)}</div>
+          <div class="quote-hl">Ask</div>
+        </div>
+      </button>`;
+  }).join("");
+
+  container.querySelectorAll(".quote-row").forEach(row => {
+    row.addEventListener("click", () => {
+      const sym = row.dataset.quoteSymbol;
+      selectChartSymbol(sym);
+      setView("chart");
+    });
+  });
+}
+
+function selectChartSymbol(sym) {
+  currentSymbol = sym;
+  const sel = document.getElementById("chartSymbolSelect");
+  if (sel) sel.value = sym;
+  renderQuotesList();
+  connectLiveChart(currentSymbol, currentTf);
 }
 
 function ensureTvChart() {
@@ -134,13 +306,13 @@ function ensureTvChart() {
   tvChart = LightweightCharts.createChart(container, {
     autoSize: true,
     layout: {
-      background: { color: isLight ? "#FFFFFF" : "#0B0E14" },
-      textColor: isLight ? "#475569" : "#94A3B8",
+      background: { color: isLight ? "#FFFFFF" : "#0B0E11" },
+      textColor: isLight ? "#6B7280" : "#848E9C",
       fontFamily: "JetBrains Mono, monospace",
     },
     grid: {
-      vertLines: { color: isLight ? "rgba(15,23,42,0.06)" : "rgba(148,163,184,0.08)" },
-      horzLines: { color: isLight ? "rgba(15,23,42,0.06)" : "rgba(148,163,184,0.08)" },
+      vertLines: { color: isLight ? "rgba(15,23,42,0.06)" : "rgba(255,255,255,0.06)", style: 3 },
+      horzLines: { color: isLight ? "rgba(15,23,42,0.06)" : "rgba(255,255,255,0.06)", style: 3 },
     },
     localization: {
       timeFormatter: ts => new Date(ts * 1000).toLocaleString("en-NG", {
@@ -152,9 +324,9 @@ function ensureTvChart() {
     kineticScroll: { touch: true, mouse: true },
     handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
     handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
-    rightPriceScale: { borderColor: "#1F2937" },
+    rightPriceScale: { borderColor: isLight ? "#E1E5EC" : "#232A38" },
     timeScale: {
-      borderColor: "#1F2937",
+      borderColor: isLight ? "#E1E5EC" : "#232A38",
       timeVisible: true,
       secondsVisible: false,
       rightOffset: 6,
@@ -168,12 +340,18 @@ function ensureTvChart() {
     },
   });
   candleSeries = tvChart.addCandlestickSeries({
-    upColor: "#10B981",
-    downColor: "#EF4444",
+    upColor: "#26A69A",
+    downColor: "#F23645",
     borderVisible: false,
-    wickUpColor: "#10B981",
-    wickDownColor: "#EF4444",
+    wickUpColor: "#26A69A",
+    wickDownColor: "#F23645",
   });
+}
+
+function updateOhlcHud(candle, precision) {
+  const hud = document.getElementById("chartOhlcText");
+  if (!hud || !candle) return;
+  hud.textContent = `O ${Number(candle.open).toFixed(precision)}   H ${Number(candle.high).toFixed(precision)}   L ${Number(candle.low).toFixed(precision)}   C ${Number(candle.close).toFixed(precision)}`;
 }
 
 function updateSignalPriceLines() {
@@ -181,13 +359,12 @@ function updateSignalPriceLines() {
   priceLines.forEach(pl => candleSeries.removePriceLine(pl));
   priceLines = [];
 
-  // 1. Optional analysis levels (M15 BSL/SSL pools + M5 BOS triggers) — OFF by default
   if (showAnalysisLevels && latestAnalysis && latestAnalysis.symbol === currentSymbol) {
     (latestAnalysis.liquidity_pools || []).forEach(p => {
       priceLines.push(
         candleSeries.createPriceLine({
           price: p.price,
-          color: "rgba(245, 158, 11, 0.75)",
+          color: "rgba(245, 158, 11, 0.78)",
           lineWidth: 1,
           lineStyle: 2,
           axisLabelVisible: true,
@@ -196,87 +373,40 @@ function updateSignalPriceLines() {
       );
     });
     if (latestAnalysis.m5_bos_high != null) {
-      priceLines.push(
-        candleSeries.createPriceLine({
-          price: latestAnalysis.m5_bos_high,
-          color: "rgba(100, 116, 139, 0.7)",
-          lineWidth: 1,
-          lineStyle: 3,
-          title: "Breakout Ceiling",
-        })
-      );
+      priceLines.push(candleSeries.createPriceLine({ price: latestAnalysis.m5_bos_high, color: "#64748B", lineWidth: 1, lineStyle: 3, title: "BOS High" }));
     }
     if (latestAnalysis.m5_bos_low != null) {
-      priceLines.push(
-        candleSeries.createPriceLine({
-          price: latestAnalysis.m5_bos_low,
-          color: "rgba(100, 116, 139, 0.7)",
-          lineWidth: 1,
-          lineStyle: 3,
-          title: "Breakout Floor",
-        })
-      );
-    }
-    if (latestAnalysis.pending_sweep) {
-      priceLines.push(
-        candleSeries.createPriceLine({
-          price: latestAnalysis.pending_sweep.sweep_extreme,
-          color: "#A855F7",
-          lineWidth: 1,
-          lineStyle: 2,
-          title: `Price Spike (${latestAnalysis.pending_sweep.direction === "LONG" ? "Up" : "Down"})`,
-        })
-      );
+      priceLines.push(candleSeries.createPriceLine({ price: latestAnalysis.m5_bos_low, color: "#64748B", lineWidth: 1, lineStyle: 3, title: "BOS Low" }));
     }
   }
 
-  // 2. Plot currently OPEN live Deriv Demo trades (Entry, SL, TP) on this symbol
   (latestOpenTrades || [])
     .filter(t => t.symbol === currentSymbol)
     .forEach(t => {
       if (t.entry_spot != null) {
-        priceLines.push(
-          candleSeries.createPriceLine({
-            price: t.entry_spot,
-            color: "#06B6D4",
-            lineWidth: 2,
-            lineStyle: 0,
-            title: `Active Trade #${t.contract_id} (${t.profit >= 0 ? "+" : ""}$${t.profit.toFixed(2)})`,
-          })
-        );
+        priceLines.push(candleSeries.createPriceLine({
+          price: t.entry_spot,
+          color: "#2979FF",
+          lineWidth: 1,
+          lineStyle: 2,
+          title: `${t.contract_type === "MULTUP" ? "buy" : "sell"} #${t.contract_id} (${t.profit >= 0 ? "+" : ""}$${t.profit.toFixed(2)})`,
+        }));
       }
       if (t.stop_loss_price != null) {
-        priceLines.push(
-          candleSeries.createPriceLine({
-            price: t.stop_loss_price,
-            color: "#EF4444",
-            lineWidth: 2,
-            lineStyle: 0,
-            title: `Safety Stop (#${t.contract_id})`,
-          })
-        );
+        priceLines.push(candleSeries.createPriceLine({ price: t.stop_loss_price, color: "#F23645", lineWidth: 1, lineStyle: 2, title: "SL" }));
       }
       if (t.take_profit_price != null) {
-        priceLines.push(
-          candleSeries.createPriceLine({
-            price: t.take_profit_price,
-            color: "#10B981",
-            lineWidth: 2,
-            lineStyle: 0,
-            title: `Profit Goal (#${t.contract_id})`,
-          })
-        );
+        priceLines.push(candleSeries.createPriceLine({ price: t.take_profit_price, color: "#26A69A", lineWidth: 1, lineStyle: 2, title: "TP" }));
       }
     });
 
-  // 3. Plot active pending signal (Entry, Safety Stop, 1st Goal, Main Goal)
   if (latestState && latestState.pending_signal && latestState.pending_signal.symbol === currentSymbol) {
     const s = latestState.pending_signal;
     priceLines.push(
-      candleSeries.createPriceLine({ price: s.entry, color: "#06B6D4", lineWidth: 1, lineStyle: 2, title: "Trade Price" }),
-      candleSeries.createPriceLine({ price: s.stop_loss, color: "#EF4444", lineWidth: 1, lineStyle: 0, title: "Safety Stop" }),
-      candleSeries.createPriceLine({ price: s.tp1, color: "#10B981", lineWidth: 1, lineStyle: 2, title: "1st Goal" }),
-      candleSeries.createPriceLine({ price: s.tp2, color: "#10B981", lineWidth: 2, lineStyle: 0, title: "Main Goal" })
+      candleSeries.createPriceLine({ price: s.entry, color: "#2979FF", lineWidth: 1, lineStyle: 2, title: "Entry" }),
+      candleSeries.createPriceLine({ price: s.stop_loss, color: "#F23645", lineWidth: 1, lineStyle: 0, title: "SL" }),
+      candleSeries.createPriceLine({ price: s.tp1, color: "#26A69A", lineWidth: 1, lineStyle: 2, title: "TP1" }),
+      candleSeries.createPriceLine({ price: s.tp2, color: "#26A69A", lineWidth: 2, lineStyle: 0, title: "TP2" })
     );
   }
 }
@@ -292,25 +422,34 @@ function connectLiveChart(symbol, timeframe) {
   const title = document.getElementById("chartTitle");
   const priceEl = document.getElementById("livePrice");
   const wsPill = document.getElementById("wsStatusPill");
-  title.textContent = `${friendlySymbol(symbol)} · ${FRIENDLY_TFS[timeframe] || timeframe}`;
-  badge.className = "live-badge";
-  badge.innerHTML = `<span class="dot"></span>CONNECTING`;
+  if (title) title.textContent = `${friendlySymbol(symbol)} · ${FRIENDLY_TFS[timeframe] || timeframe}`;
+  if (badge) {
+    badge.className = "live-badge";
+    badge.innerHTML = `<span class="dot"></span>CONNECTING`;
+  }
+  updateTopbarContext();
 
-  const precision = symbol.startsWith("frx") ? 5 : (symbol.startsWith("cry") ? 2 : 3);
+  const precision = symbolDecimals(symbol);
   if (candleSeries) {
     candleSeries.applyOptions({
-      priceFormat: { type: "price", precision, minMove: symbol.startsWith("frx") ? 0.00001 : (symbol.startsWith("cry") ? 0.01 : 0.001) },
+      priceFormat: { type: "price", precision, minMove: Math.pow(10, -precision) },
     });
   }
 
-  // Instant pre-render from local cache (< 25ms) while live WS handshake finishes
   if (timeframe === "M5" && candleSeries) {
     api(`/api/candles/${encodeURIComponent(symbol)}?limit=150`)
       .then(d => {
         if (currentSymbol !== symbol || currentTf !== timeframe) return;
-        if (!badge.classList.contains("connected") && d.candles && d.candles.length) {
-          candleSeries.setData(d.candles.map(c => ({ time: c.epoch, open: c.open, high: c.high, low: c.low, close: c.close })));
+        if (badge && !badge.classList.contains("connected") && d.candles && d.candles.length) {
+          const bars = d.candles.map(c => ({ time: c.epoch, open: c.open, high: c.high, low: c.low, close: c.close }));
+          candleSeries.setData(bars);
           tvChart.timeScale().fitContent();
+          const last = bars[bars.length - 1];
+          if (last) {
+            lastPrices[symbol] = last.close;
+            if (priceEl) priceEl.textContent = last.close.toFixed(precision);
+            updateOhlcHud(last, precision);
+          }
         }
       })
       .catch(() => {});
@@ -325,35 +464,63 @@ function connectLiveChart(symbol, timeframe) {
     if (msg.type === "history" && candleSeries) {
       candleSeries.setData(msg.candles);
       const n = msg.candles.length;
-      if (n > 100) {
-        tvChart.timeScale().setVisibleLogicalRange({ from: n - 100, to: n + 6 });
+      if (n > 90) {
+        tvChart.timeScale().setVisibleLogicalRange({ from: n - 90, to: n + 6 });
       } else {
         tvChart.timeScale().fitContent();
       }
       updateSignalPriceLines();
       const last = msg.candles[msg.candles.length - 1];
-      if (last) priceEl.textContent = last.close.toFixed(precision);
-      badge.className = "live-badge connected";
-      badge.innerHTML = `<span class="dot"></span>LIVE`;
-      if (wsPill) wsPill.innerHTML = `<span class="dot"></span><span>Live Feed · ${friendlySymbol(symbol)}</span>`;
+      if (last) {
+        lastPrices[symbol] = last.close;
+        if (priceEl) priceEl.textContent = last.close.toFixed(precision);
+        updateOhlcHud(last, precision);
+      }
+      if (badge) {
+        badge.className = "live-badge connected";
+        badge.innerHTML = `<span class="dot"></span>LIVE`;
+      }
+      if (wsPill) wsPill.innerHTML = `<span class="dot"></span><span>Live · ${friendlySymbol(symbol)}</span>`;
+      renderQuotesList();
     } else if (msg.type === "ohlc" && candleSeries) {
       candleSeries.update(msg.candle);
-      priceEl.textContent = msg.candle.close.toFixed(precision);
-      badge.className = "live-badge connected";
-      badge.innerHTML = `<span class="dot"></span>LIVE`;
+      lastPrices[symbol] = msg.candle.close;
+      if (priceEl) priceEl.textContent = msg.candle.close.toFixed(precision);
+      updateOhlcHud(msg.candle, precision);
+      if (badge) {
+        badge.className = "live-badge connected";
+        badge.innerHTML = `<span class="dot"></span>LIVE`;
+      }
     } else if (msg.type === "error") {
-      badge.className = "live-badge";
-      badge.innerHTML = `<span class="dot"></span>OFFLINE`;
+      if (badge) {
+        badge.className = "live-badge";
+        badge.innerHTML = `<span class="dot"></span>OFFLINE`;
+      }
     }
   };
 
   liveWs.onclose = () => {
-    badge.className = "live-badge";
-    badge.innerHTML = `<span class="dot"></span>RECONNECTING`;
+    if (badge) {
+      badge.className = "live-badge";
+      badge.innerHTML = `<span class="dot"></span>RECONNECTING`;
+    }
     setTimeout(() => {
       if (currentSymbol === symbol && currentTf === timeframe) connectLiveChart(symbol, timeframe);
     }, 3000);
   };
+}
+
+function updateLiveEquityReadout() {
+  const eqEl = document.getElementById("kpiLiveEquity");
+  const floating = (latestOpenTrades || []).reduce((acc, t) => acc + Number(t.profit || 0), 0);
+  if (latestAccount && latestAccount.connected) {
+    const liveEq = Number(latestAccount.balance) + floating;
+    if (eqEl) {
+      eqEl.textContent = `$${liveEq.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      eqEl.className = `mt5-kv-val ${floating >= 0 ? "mt5-pos" : "mt5-neg"}`;
+    }
+  }
+  updateTopbarContext();
 }
 
 function renderState(state) {
@@ -366,10 +533,10 @@ function renderState(state) {
     if (isFriend) {
       const paused = !currentUser.active;
       btn.classList.toggle("armed", paused);
-      btn.textContent = paused ? "MY BOT PAUSED (RESUME)" : "PAUSE MY BOT";
+      btn.textContent = paused ? "RESUME BOT" : "PAUSE BOT";
     } else {
       btn.classList.toggle("armed", state.emergency_stop);
-      btn.textContent = state.emergency_stop ? "TRADING HALTED (RESUME)" : "STOP ALL TRADING";
+      btn.textContent = state.emergency_stop ? "RESUME ALL" : "STOP ALL";
     }
   });
 
@@ -380,53 +547,59 @@ function renderState(state) {
   const s = state.pending_signal;
   const btnApprove = document.getElementById("btnApprove");
   const btnVeto = document.getElementById("btnVeto");
+  const chartSummary = document.getElementById("chartBotSummary");
+
   if (s) {
-    document.getElementById("sigDir").textContent = s.direction === "LONG" ? "BUY (UP)" : "SELL (DOWN)";
+    const dec = symbolDecimals(s.symbol);
+    document.getElementById("sigDir").textContent = s.direction === "LONG" ? "BUY" : "SELL";
     document.getElementById("sigDir").className = `badge ${s.direction === "SHORT" ? "short" : "long"}`;
-    document.getElementById("sigSymbol").textContent = s.symbol;
+    document.getElementById("sigSymbol").textContent = friendlySymbol(s.symbol);
     document.getElementById("sigStatus").textContent = s.status;
     document.getElementById("sigScore").textContent = `${s.score}%`;
-    document.getElementById("sigGrade").textContent = `Confidence`;
     document.getElementById("sigLiq").textContent = s.liquidity;
     document.getElementById("sigStr").textContent = s.structure;
     document.getElementById("sigFlow").textContent = s.flow;
-    document.getElementById("sigEntry").textContent = Number(s.entry).toFixed(s.symbol.startsWith("frx") ? 5 : 3);
-    document.getElementById("sigSL").textContent = Number(s.stop_loss).toFixed(s.symbol.startsWith("frx") ? 5 : 3);
-    document.getElementById("sigTP1").textContent = Number(s.tp1).toFixed(s.symbol.startsWith("frx") ? 5 : 3);
-    document.getElementById("sigTP2").textContent = Number(s.tp2).toFixed(s.symbol.startsWith("frx") ? 5 : 3);
+    document.getElementById("sigEntry").textContent = Number(s.entry).toFixed(dec);
+    document.getElementById("sigSL").textContent = Number(s.stop_loss).toFixed(dec);
+    document.getElementById("sigTP1").textContent = Number(s.tp1).toFixed(dec);
+    document.getElementById("sigTP2").textContent = Number(s.tp2).toFixed(dec);
     document.getElementById("sigVerdict").textContent = s.supervisor_verdict;
+    if (chartSummary) {
+      chartSummary.innerHTML = `<strong>${s.direction === "LONG" ? "BUY" : "SELL"} ${friendlySymbol(s.symbol)}</strong> (${s.score}%) · Entry ${Number(s.entry).toFixed(dec)}`;
+    }
     btnApprove.disabled = s.status !== "PENDING";
     btnVeto.disabled = s.status !== "PENDING";
   } else {
     document.getElementById("sigDir").textContent = "WAITING";
     document.getElementById("sigDir").className = "badge cyan";
-    document.getElementById("sigStatus").textContent = state.emergency_stop ? "PAUSED" : "WATCHING MARKET";
+    document.getElementById("sigStatus").textContent = state.emergency_stop ? "PAUSED" : "SCANNING";
     document.getElementById("sigScore").textContent = "—";
-    document.getElementById("sigGrade").textContent = "Confidence";
     document.getElementById("sigEntry").textContent = "—";
     document.getElementById("sigSL").textContent = "—";
     document.getElementById("sigTP1").textContent = "—";
     document.getElementById("sigTP2").textContent = "—";
-    document.getElementById("sigVerdict").textContent = state.emergency_stop
-      ? "Emergency Stop is ON — the bot will not place any trades until you resume."
+    const verdictTxt = state.emergency_stop
+      ? "Emergency Stop is ON — no new trades will be placed until you resume."
       : (state.execution_mode === "Demo Autonomous"
-          ? "Auto-Trade is ON — watching prices every 5 minutes and will automatically place a safe Demo trade when a strong opportunity appears."
-          : "Ask Me First is ON — the bot will alert you here before placing any trade.");
+          ? "Auto-Trade ON — scanning live candles for high-confidence setups."
+          : "Ask Me First ON — waiting for your approval before executing.");
+    document.getElementById("sigVerdict").textContent = verdictTxt;
+    if (chartSummary) chartSummary.textContent = verdictTxt;
     btnApprove.disabled = true;
     btnVeto.disabled = true;
   }
 
   const rc = state.risk_config;
   const dailyEl = document.getElementById("kpiDailyRisk");
-  if (dailyEl) dailyEl.innerHTML = `0.0% <span class="muted">/ ${rc.daily_loss_lock_pct}%</span>`;
+  if (dailyEl) dailyEl.textContent = `0.0% / ${rc.daily_loss_lock_pct}%`;
 
   document.getElementById("riskConfigList").innerHTML = `
     <div class="risk-row"><span>Max Risk Per Trade</span><strong>${rc.risk_per_trade_pct}% of Balance</strong></div>
-    <div class="risk-row"><span>Daily Loss Pause</span><strong>Stops for the day at -${rc.daily_loss_lock_pct}%</strong></div>
-    <div class="risk-row"><span>Emergency Total Loss Stop</span><strong>Full shutdown at -${rc.max_drawdown_kill_pct}%</strong></div>
-    <div class="risk-row"><span>Minimum Reward vs Risk</span><strong>Aim for at least ${rc.min_rr_ratio}x profit</strong></div>
-    <div class="risk-row"><span>Max Active Trades Per Market</span><strong>${rc.max_open_trades_per_symbol} trade at a time</strong></div>
-    <div class="risk-row"><span>Currency Correlation Shield</span><strong>Max 1 USD currency trade at once</strong></div>
+    <div class="risk-row"><span>Daily Loss Pause</span><strong>Stops at -${rc.daily_loss_lock_pct}%</strong></div>
+    <div class="risk-row"><span>Total Loss Kill-Switch</span><strong>Full stop at -${rc.max_drawdown_kill_pct}%</strong></div>
+    <div class="risk-row"><span>Minimum Reward vs Risk</span><strong>At least ${rc.min_rr_ratio}x profit</strong></div>
+    <div class="risk-row"><span>Max Positions Per Market</span><strong>${rc.max_open_trades_per_symbol} trade at a time</strong></div>
+    <div class="risk-row"><span>USD Correlation Guard</span><strong>Max 1 USD pair open</strong></div>
   `;
 
   document.getElementById("inviteCodesList").innerHTML = state.invite_codes.length
@@ -442,81 +615,25 @@ function renderState(state) {
           </div>`;
         })
         .join("")
-    : `<div class="muted" style="font-size:12px;">No invite codes generated yet. Click "+ Invite Code" to create one for a friend.</div>`;
+    : `<div class="mt5-empty-row">No invite codes yet. Tap "+ Invite Code" to invite a friend.</div>`;
 
-    document.getElementById("membersList").innerHTML = state.members.length
+  document.getElementById("membersList").innerHTML = state.members.length
     ? state.members
         .map(m => `<div class="member-row">
           <div>
             <strong>${m.name}</strong>
-            <span class="muted mono"> (${m.deriv_account_id || m.email} · ${(m.account_mode || "demo").toUpperCase()} · $${Number(m.deriv_balance || 0).toFixed(2)})</span>
+            <div class="muted mono" style="font-size:11.5px;">${m.deriv_account_id || m.email} · ${(m.account_mode || "demo").toUpperCase()} · $${Number(m.deriv_balance || 0).toFixed(2)}</div>
           </div>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <span class="badge cyan">${m.risk_pct}% Risk</span>
-            <span class="badge ${m.broker_connected ? "long" : "status"}">${m.broker_connected ? "Broker Linked" : "No Broker"}</span>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
+            <span class="badge cyan">${m.risk_pct}%</span>
+            <span class="badge ${m.broker_connected ? "long" : "status"}">${m.broker_connected ? "Linked" : "No Broker"}</span>
             <button type="button" class="pill" onclick="toggleMember('${m.id}')">${m.active ? "Pause" : "Resume"}</button>
           </div>
         </div>`)
         .join("")
-    : `<div class="muted" style="font-size:12px;">No invited friends connected yet. Click "+ Invite Code" to invite someone.</div>`;
-}
+    : `<div class="mt5-empty-row">No invited friends connected yet.</div>`;
 
-async function drawCandles(symbol) {
-  const canvas = document.getElementById("candleCanvas");
-  if (!canvas) return;
-  const ctx = canvas.getContext("2d");
-  const rect = canvas.parentElement.getBoundingClientRect();
-  canvas.width = Math.max(300, rect.width * devicePixelRatio);
-  canvas.height = Math.max(240, rect.height * devicePixelRatio);
-  ctx.scale(devicePixelRatio, devicePixelRatio);
-  const W = rect.width, H = rect.height;
-
-  ctx.clearRect(0, 0, W, H);
-  let data;
-  try {
-    data = await api(`/api/candles/${symbol}?limit=90`);
-  } catch {
-    ctx.fillStyle = "#94A3B8";
-    ctx.fillText("No cached candles found for " + symbol, 20, 40);
-    return;
-  }
-  const candles = data.candles || [];
-  if (!candles.length) return;
-
-  const pad = { t: 16, r: 58, b: 22, l: 12 };
-  const minP = Math.min(...candles.map(c => c.low));
-  const maxP = Math.max(...candles.map(c => c.high));
-  const range = Math.max(maxP - minP, 1e-6);
-  const yOf = p => pad.t + (1 - (p - minP) / range) * (H - pad.t - pad.b);
-
-  // Grid lines
-  ctx.strokeStyle = "rgba(148,163,184,0.12)";
-  ctx.fillStyle = "#94A3B8";
-  ctx.font = "11px JetBrains Mono";
-  for (let i = 0; i <= 4; i++) {
-    const p = minP + (range * i) / 4;
-    const y = yOf(p);
-    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(W - pad.r, y); ctx.stroke();
-    ctx.fillText(p.toFixed(symbol === "frxEURUSD" ? 5 : 2), W - pad.r + 5, y + 4);
-  }
-
-  const slot = (W - pad.l - pad.r) / candles.length;
-  const bw = Math.max(2, slot * 0.65);
-  candles.forEach((c, idx) => {
-    const x = pad.l + idx * slot + slot / 2;
-    const bull = c.close >= c.open;
-    const col = bull ? "#10B981" : "#EF4444";
-    ctx.strokeStyle = col;
-    ctx.fillStyle = col;
-    ctx.beginPath();
-    ctx.moveTo(x, yOf(c.high));
-    ctx.lineTo(x, yOf(c.low));
-    ctx.stroke();
-
-    const y1 = yOf(Math.max(c.open, c.close));
-    const y2 = yOf(Math.min(c.open, c.close));
-    ctx.fillRect(x - bw / 2, y1, bw, Math.max(1.5, y2 - y1));
-  });
+  renderQuotesList();
 }
 
 function drawEquityCurve(metrics) {
@@ -524,20 +641,22 @@ function drawEquityCurve(metrics) {
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
   const rect = canvas.parentElement.getBoundingClientRect();
+  if (rect.width < 40) return;
   canvas.width = Math.max(300, rect.width * devicePixelRatio);
-  canvas.height = Math.max(240, rect.height * devicePixelRatio);
+  canvas.height = Math.max(200, rect.height * devicePixelRatio);
   ctx.scale(devicePixelRatio, devicePixelRatio);
   const W = rect.width, H = rect.height;
   ctx.clearRect(0, 0, W, H);
 
   const pts = metrics.equity_curve || [];
   if (pts.length < 2) {
-    ctx.fillStyle = "#94A3B8";
-    ctx.fillText("Run a fresh backtest to generate interactive equity curve data.", 20, 40);
+    ctx.fillStyle = "#848E9C";
+    ctx.font = "12px Inter, sans-serif";
+    ctx.fillText("Run a simulation to view the balance curve.", 14, 34);
     return;
   }
 
-  const pad = { t: 18, r: 62, b: 24, l: 14 };
+  const pad = { t: 16, r: 58, b: 20, l: 10 };
   const vals = pts.map(p => p.equity);
   const minV = Math.min(...vals, metrics.initial_balance) * 0.995;
   const maxV = Math.max(...vals, metrics.initial_balance) * 1.005;
@@ -545,16 +664,14 @@ function drawEquityCurve(metrics) {
   const xOf = i => pad.l + (i / (pts.length - 1)) * (W - pad.l - pad.r);
   const yOf = v => pad.t + (1 - (v - minV) / range) * (H - pad.t - pad.b);
 
-  // Baseline dashed
   ctx.setLineDash([4, 4]);
-  ctx.strokeStyle = "rgba(148,163,184,0.35)";
+  ctx.strokeStyle = "rgba(132,142,156,0.35)";
   const yBase = yOf(metrics.initial_balance);
   ctx.beginPath(); ctx.moveTo(pad.l, yBase); ctx.lineTo(W - pad.r, yBase); ctx.stroke();
   ctx.setLineDash([]);
 
-  // Curve
   const isPos = metrics.final_equity >= metrics.initial_balance;
-  ctx.strokeStyle = isPos ? "#10B981" : "#06B6D4";
+  ctx.strokeStyle = isPos ? "#2979FF" : "#F23645";
   ctx.lineWidth = 2;
   ctx.beginPath();
   pts.forEach((p, i) => {
@@ -563,7 +680,7 @@ function drawEquityCurve(metrics) {
   });
   ctx.stroke();
 
-  ctx.fillStyle = "#94A3B8";
+  ctx.fillStyle = "#848E9C";
   ctx.font = "11px JetBrains Mono";
   ctx.fillText(`$${maxV.toFixed(0)}`, W - pad.r + 6, pad.t + 6);
   ctx.fillText(`$${metrics.final_equity.toFixed(0)}`, W - pad.r + 6, yOf(metrics.final_equity) + 4);
@@ -572,43 +689,44 @@ function drawEquityCurve(metrics) {
 
 async function renderSelectedReport() {
   const sel = document.getElementById("reportSelect");
-  const chosen = allReports.find(r => r.run_id === sel.value) || allReports[0];
+  const chosen = allReports.find(r => r.run_id === (sel && sel.value)) || allReports[0];
   if (!chosen) return;
   const m = chosen.metrics;
 
-  document.getElementById("kpiEquity").textContent = `$${m.final_equity.toFixed(2)}`;
-  const retEl = document.getElementById("kpiReturn");
-  retEl.textContent = `${m.total_return_pct >= 0 ? "+" : ""}${m.total_return_pct.toFixed(2)}% (${chosen.run_id})`;
-  retEl.className = `kpi-sub ${m.total_return_pct >= 0 ? "pos" : "neg"}`;
-
-  document.getElementById("kpiPF").textContent = m.profit_factor === Infinity ? "∞" : m.profit_factor.toFixed(2);
-  document.getElementById("kpiWinRate").textContent = `Win Rate ${m.win_rate_pct.toFixed(1)}% · ${m.total_trades} trades`;
-  document.getElementById("kpiDD").innerHTML = `${m.max_drawdown_pct.toFixed(2)}% <span class="muted">/ 10%</span>`;
+  const pfEl = document.getElementById("kpiPF");
+  if (pfEl) pfEl.textContent = m.profit_factor === Infinity ? "∞" : m.profit_factor.toFixed(2);
+  const wrEl = document.getElementById("kpiWinRate");
+  if (wrEl) wrEl.textContent = `${m.win_rate_pct.toFixed(1)}% wins · ${m.total_trades} deals`;
+  const ddEl = document.getElementById("kpiDD");
+  if (ddEl) ddEl.textContent = `${m.max_drawdown_pct.toFixed(2)}% / 10%`;
   const ddBar = document.getElementById("kpiDDBar");
-  ddBar.style.width = `${Math.min(100, m.max_drawdown_pct * 10)}%`;
-  ddBar.className = `bar-fill ${m.max_drawdown_pct >= 8 ? "coral" : "emerald"}`;
-  document.getElementById("activeRunLabel").textContent = chosen.run_id;
+  if (ddBar) {
+    ddBar.style.width = `${Math.min(100, m.max_drawdown_pct * 10)}%`;
+    ddBar.className = `bar-fill ${m.max_drawdown_pct >= 8 ? "coral" : "emerald"}`;
+  }
+  const runLbl = document.getElementById("activeRunLabel");
+  if (runLbl) runLbl.textContent = chosen.run_id;
 
   drawEquityCurve(m);
 
   const months = Object.entries(m.monthly_pnl || {});
   document.getElementById("monthlyGrid").innerHTML = months.length
-    ? months.map(([ym, pnl]) => `<div class="month-cell mono"><span>${ym}</span><strong class="${pnl >= 0 ? "pos" : "neg"}">${pnl >= 0 ? "+" : ""}$${pnl.toFixed(2)}</strong></div>`).join("")
-    : `<div class="muted">No monthly data</div>`;
+    ? months.map(([ym, pnl]) => `<div class="month-cell mono"><span>${ym}</span><strong class="${pnl >= 0 ? "mt5-pos" : "mt5-neg"}">${pnl >= 0 ? "+" : ""}$${pnl.toFixed(2)}</strong></div>`).join("")
+    : `<div class="mt5-empty-row">No monthly data</div>`;
 
   const tr = await api(`/api/reports/${chosen.run_id}/trades`);
-  const rows = (tr.trades || []).slice(-12).reverse();
+  const rows = (tr.trades || []).slice(-15).reverse();
   document.getElementById("recentTradesBody").innerHTML = rows.length
     ? rows.map(t => `
       <tr class="mono">
         <td>#${t.trade_id}</td>
         <td>${t.exit_utc}</td>
-        <td><span class="badge ${t.direction === "LONG" ? "long" : "short"}">${t.direction === "LONG" ? "BUY (Up)" : "SELL (Down)"}</span></td>
-        <td>${Number(t.entry_price).toFixed(String(t.symbol).startsWith("frx") ? 5 : 2)}</td>
-        <td>${Number(t.exit_price).toFixed(String(t.symbol).startsWith("frx") ? 5 : 2)}</td>
+        <td><span class="badge ${t.direction === "LONG" ? "long" : "short"}">${t.direction === "LONG" ? "BUY" : "SELL"}</span></td>
+        <td>${Number(t.entry_price).toFixed(symbolDecimals(t.symbol))}</td>
+        <td>${Number(t.exit_price).toFixed(symbolDecimals(t.symbol))}</td>
         <td style="font-family:Inter,sans-serif;">${plainExitReason(t.exit_reason)}</td>
-        <td class="${Number(t.r_multiple) >= 0 ? "pos" : "neg"}">${Number(t.r_multiple) >= 0 ? "+" : ""}${Number(t.r_multiple).toFixed(2)}x</td>
-        <td class="${Number(t.pnl) >= 0 ? "pos" : "neg"}">${Number(t.pnl) >= 0 ? "+" : ""}$${Number(t.pnl).toFixed(2)}</td>
+        <td class="${Number(t.r_multiple) >= 0 ? "mt5-pos" : "mt5-neg"}">${Number(t.r_multiple) >= 0 ? "+" : ""}${Number(t.r_multiple).toFixed(2)}R</td>
+        <td class="${Number(t.pnl) >= 0 ? "mt5-pos" : "mt5-neg"}">${Number(t.pnl) >= 0 ? "+" : ""}$${Number(t.pnl).toFixed(2)}</td>
       </tr>`).join("")
     : `<tr><td colspan="8" class="muted center">No trades in this test run</td></tr>`;
 }
@@ -617,8 +735,8 @@ function fmtEpochUtc(ep) {
   if (!ep) return "—";
   return new Date(ep * 1000).toLocaleString("en-NG", {
     timeZone: "Africa/Lagos",
-    month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true,
-  }) + " WAT";
+    month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+  });
 }
 
 async function loadDerivTrades(forceRefresh = false) {
@@ -627,37 +745,77 @@ async function loadDerivTrades(forceRefresh = false) {
     const open = data.open_trades || [];
     const closed = data.closed_trades || [];
     latestOpenTrades = open;
+    latestClosedTrades = closed;
     updateSignalPriceLines();
+    updateLiveEquityReadout();
+
     document.getElementById("openCount").textContent = open.length;
     document.getElementById("closedCount").textContent = closed.length;
+    const navBadge = document.getElementById("navOpenBadge");
+    if (navBadge) navBadge.textContent = open.length;
 
-    document.getElementById("openTradesBody").innerHTML = open.length
-      ? open.map(t => `
-        <tr class="mono">
-          <td>#${t.contract_id}</td>
-          <td style="font-family:Inter,sans-serif;">${friendlySymbol(t.symbol)}</td>
-          <td><span class="badge ${t.contract_type === "MULTUP" ? "long" : "short"}">${t.contract_type === "MULTUP" ? "BUY (Up)" : "SELL (Down)"}</span></td>
-          <td>$${t.buy_price.toFixed(2)}</td>
-          <td>${t.entry_spot != null ? Number(t.entry_spot).toFixed(String(t.symbol).startsWith("frx") ? 5 : 3) : "—"}</td>
-          <td>${t.current_spot != null ? Number(t.current_spot).toFixed(String(t.symbol).startsWith("frx") ? 5 : 3) : "—"}</td>
-          <td class="${t.profit >= 0 ? "pos" : "neg"}">${t.profit >= 0 ? "+" : ""}$${t.profit.toFixed(2)} (${t.profit_percentage.toFixed(1)}%)</td>
-          <td><button class="pill" onclick="closeDemoTrade(${t.contract_id}, this)">Close Now</button></td>
-        </tr>`).join("")
-      : `<tr><td colspan="8" class="muted center">No active trades right now — the bot is watching the market</td></tr>`;
+    const openList = document.getElementById("openTradesList");
+    openList.innerHTML = open.length
+      ? open.map(t => {
+        const isBuy = t.contract_type === "MULTUP";
+        const dec = symbolDecimals(t.symbol);
+        const entryStr = t.entry_spot != null ? Number(t.entry_spot).toFixed(dec) : "—";
+        const curStr = t.current_spot != null ? Number(t.current_spot).toFixed(dec) : "—";
+        const pnlCls = t.profit >= 0 ? "mt5-pos" : "mt5-neg";
+        return `
+          <div class="mt5-row">
+            <div class="mt5-row-left">
+              <div class="mt5-row-top">
+                <span class="mt5-row-sym">${friendlySymbol(t.symbol)},</span>
+                <span class="mt5-row-dir ${isBuy ? "buy" : "sell"}">${isBuy ? "buy" : "sell"} $${t.buy_price.toFixed(2)}</span>
+              </div>
+              <div class="mt5-row-sub mono">${entryStr} &rarr; ${curStr} &nbsp;·&nbsp; ${t.profit_percentage.toFixed(1)}%</div>
+            </div>
+            <div class="mt5-row-right">
+              <div class="mt5-row-pnl mono ${pnlCls}">${t.profit >= 0 ? "+" : "-"}$${Math.abs(t.profit).toFixed(2)}</div>
+              <button type="button" class="pill danger" onclick="closeDemoTrade(${t.contract_id}, this)">Close</button>
+            </div>
+          </div>`;
+      }).join("")
+      : `<div class="mt5-empty-row">No open positions — Bot is scanning markets</div>`;
 
-    document.getElementById("closedTradesBody").innerHTML = closed.length
-      ? closed.map(t => `
-        <tr class="mono">
-          <td>#${t.contract_id}</td>
-          <td style="font-family:Inter,sans-serif;">${plainShortcode(t.shortcode)}</td>
-          <td>$${t.buy_price.toFixed(2)}</td>
-          <td>$${t.sell_price.toFixed(2)}</td>
-          <td class="${t.profit >= 0 ? "pos" : "neg"}">${t.profit >= 0 ? "+" : ""}$${t.profit.toFixed(2)}</td>
-          <td>${fmtEpochUtc(t.sell_time)}</td>
-        </tr>`).join("")
-      : `<tr><td colspan="6" class="muted center">No completed Demo trades yet</td></tr>`;
+    const totalProfit = closed.reduce((acc, c) => acc + Number(c.profit || 0), 0);
+    const wins = closed.filter(c => Number(c.profit || 0) >= 0).length;
+    const wr = closed.length ? (wins / closed.length) * 100 : 0;
+
+    const histProfitEl = document.getElementById("histProfit");
+    if (histProfitEl) {
+      histProfitEl.textContent = `${totalProfit >= 0 ? "+" : "-"}$${Math.abs(totalProfit).toFixed(2)}`;
+      histProfitEl.className = `mt5-kv-val ${totalProfit >= 0 ? "mt5-pos" : "mt5-neg"}`;
+    }
+    const histCountEl = document.getElementById("histCount");
+    if (histCountEl) histCountEl.textContent = String(closed.length);
+    const histWrEl = document.getElementById("histWinRate");
+    if (histWrEl) histWrEl.textContent = `${wr.toFixed(1)}% (${wins}W / ${closed.length - wins}L)`;
+
+    const closedList = document.getElementById("closedTradesList");
+    closedList.innerHTML = closed.length
+      ? closed.map(t => {
+        const p = parseShortcodeParts(t.shortcode);
+        const isWin = t.profit >= 0;
+        return `
+          <div class="mt5-row">
+            <div class="mt5-row-left">
+              <div class="mt5-row-top">
+                <span class="mt5-row-sym">${p.sym},</span>
+                <span class="mt5-row-dir ${p.dir}">${p.dirLabel} $${t.buy_price.toFixed(2)}</span>
+              </div>
+              <div class="mt5-row-sub mono">Return $${t.sell_price.toFixed(2)} · ${isWin ? "Profit Goal" : "Stop Protected"}</div>
+            </div>
+            <div class="mt5-row-right">
+              <div class="mt5-row-time mono">${fmtEpochUtc(t.sell_time)}</div>
+              <div class="mt5-row-pnl mono ${isWin ? "mt5-pos" : "mt5-neg"}">${isWin ? "+" : "-"}$${Math.abs(t.profit).toFixed(2)}</div>
+            </div>
+          </div>`;
+      }).join("")
+      : `<div class="mt5-empty-row">No completed deals yet</div>`;
   } catch (e) {
-    document.getElementById("openTradesBody").innerHTML = `<tr><td colspan="8" class="muted center">Unable to load live trades: ${e.message}</td></tr>`;
+    document.getElementById("openTradesList").innerHTML = `<div class="mt5-empty-row">Unable to load trades: ${e.message}</div>`;
   }
 }
 
@@ -665,79 +823,74 @@ window.closeDemoTrade = async function(contractId, btnEl) {
   if (btnEl) { btnEl.disabled = true; btnEl.textContent = "Closing..."; }
   try {
     await api(`/api/deriv/trades/${contractId}/close`, { method: "POST" });
-    await Promise.all([
-      loadDerivTrades(true),
-      api("/api/me/deriv/account?refresh=true").then(acc => {
-        if (acc && acc.connected) {
-          document.getElementById("kpiEquity").textContent = `$${Number(acc.balance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-        }
-      }).catch(() => {}),
-    ]);
+    await Promise.all([loadDerivTrades(true), refreshAccountHeaderFn(true)]);
   } catch (e) {
     if (btnEl) { btnEl.disabled = false; btnEl.textContent = "Close"; }
     alert("Close failed: " + e.message);
   }
 };
 
+let refreshAccountHeaderFn = async () => {};
+
 async function loadLearningReport() {
   try {
     const data = await api("/api/learning/report");
     const attr = data.attribution || {};
-    const lastRun = data.last_run_utc ? `Last learning cycle: ${data.last_run_utc}` : "Ready to run first learning cycle";
+    const lastRun = data.last_run_utc ? `Last cycle: ${data.last_run_utc}` : "Ready";
     document.getElementById("learnSubtitle").textContent =
-      `Analyzed ${attr.total_analyzed || 0} past trades (${attr.overall_win_rate || 0}% overall win rate) · ${lastRun}.`;
+      `Analyzed ${attr.total_analyzed || 0} trades (${attr.overall_win_rate || 0}% win rate) · ${lastRun}`;
 
     const pb = data.playbook || {};
     const coreRules = pb.core_rules || [];
     document.getElementById("coreRulesList").innerHTML = coreRules.length
-      ? coreRules.map(r => `<div class="risk-row" style="font-size:13px;line-height:1.5;">${r}</div>`).join("")
-      : `<div class="muted" style="font-size:12px;">No rules loaded yet.</div>`;
+      ? coreRules.map(r => `<div class="risk-row" style="line-height:1.45;">${r}</div>`).join("")
+      : `<div class="mt5-empty-row">No rules loaded yet.</div>`;
 
     const lessons = pb.lessons_learned || [];
     document.getElementById("lessonsLearnedList").innerHTML = lessons.length
-      ? lessons.map(l => `<div class="risk-row" style="font-size:13px;line-height:1.5;">${l}</div>`).join("")
-      : `<div class="muted" style="font-size:12px;">No lessons recorded yet.</div>`;
+      ? lessons.map(l => `<div class="risk-row" style="line-height:1.45;">${l}</div>`).join("")
+      : `<div class="mt5-empty-row">No lessons recorded yet.</div>`;
 
     const working = attr.whats_working || [];
     document.getElementById("workingList").innerHTML = working.length
       ? working.map(w => `
-          <div class="risk-row" style="flex-direction:column;align-items:flex-start;gap:4px;">
-            <strong class="pos">${w.pattern}</strong>
-            <span style="font-size:12px;color:var(--muted);">${w.summary}</span>
+          <div class="risk-row" style="flex-direction:column;align-items:flex-start;gap:3px;">
+            <strong class="mt5-pos">${w.pattern}</strong>
+            <span class="muted" style="font-size:12px;">${w.summary}</span>
           </div>`).join("")
-      : `<div class="muted" style="font-size:12px;">Run a learning cycle or complete more trades to surface winning patterns.</div>`;
+      : `<div class="mt5-empty-row">Run a learning cycle or complete more trades to surface winning patterns.</div>`;
 
     const failing = attr.whats_failing || [];
     document.getElementById("failingList").innerHTML = failing.length
       ? failing.map(f => `
-          <div class="risk-row" style="flex-direction:column;align-items:flex-start;gap:4px;">
-            <strong class="neg">${f.pattern}</strong>
-            <span style="font-size:12px;color:var(--muted);">${f.summary}</span>
+          <div class="risk-row" style="flex-direction:column;align-items:flex-start;gap:3px;">
+            <strong class="mt5-neg">${f.pattern}</strong>
+            <span class="muted" style="font-size:12px;">${f.summary}</span>
           </div>`).join("")
-      : `<div class="muted" style="font-size:12px;">No major losing patterns detected yet.</div>`;
+      : `<div class="mt5-empty-row">No major losing patterns detected yet.</div>`;
 
     const marketRules = pb.market_rules || [];
     document.getElementById("learnedProfilesList").innerHTML = marketRules.length
       ? marketRules.map(m => `
-          <div class="risk-row" style="flex-direction:column;align-items:flex-start;gap:6px;font-family:Inter,sans-serif;">
+          <div class="risk-row" style="flex-direction:column;align-items:flex-start;gap:4px;">
             <div>
               <strong>${m.symbol}</strong>
               <span class="badge ${m.status === "ACTIVE" ? "long" : "short"}" style="margin-left:6px;">${m.status}</span>
             </div>
-            <span style="font-size:12px;color:var(--text);line-height:1.5;">${m.plain_rule}</span>
+            <span style="font-size:12px;line-height:1.45;">${m.plain_rule}</span>
           </div>`).join("")
-      : `<div class="muted" style="font-size:12px;">Click "Run Learning Cycle Now" to verify &amp; save live market rules.</div>`;
+      : `<div class="mt5-empty-row">Tap "Run Learning Cycle" to verify live market rules.</div>`;
 
     const hist = data.history || [];
     document.getElementById("learnHistoryList").innerHTML = hist.length
       ? hist.map(h => `
-          <div class="risk-row" style="flex-direction:column;align-items:flex-start;gap:4px;">
+          <div class="risk-row" style="flex-direction:column;align-items:flex-start;gap:3px;">
             <div><span class="badge ${h.action === "PROMOTED" ? "long" : "short"}">${h.action}</span> <span class="muted mono" style="font-size:11px;margin-left:6px;">${h.utc}</span></div>
             <span style="font-size:12px;">${h.message}</span>
           </div>`).join("")
-      : `<div class="muted" style="font-size:12px;">No autonomous adjustments logged yet.</div>`;
+      : `<div class="mt5-empty-row">No autonomous adjustments logged yet.</div>`;
   } catch (e) {
-    document.getElementById("workingList").innerHTML = `<div class="muted">Error loading report: ${e.message}</div>`;
+    document.getElementById("workingList").innerHTML = `<div class="mt5-empty-row">Error loading report: ${e.message}</div>`;
   }
 }
 
@@ -745,65 +898,95 @@ async function loadReports(selectRunId = null) {
   const data = await api("/api/reports");
   allReports = data.reports || [];
   const sel = document.getElementById("reportSelect");
-  sel.innerHTML = allReports
-    .map(r => {
-      const m = r.metrics || {};
-      const pf = Number(m.profit_factor || 0);
-      const pfTxt = Number.isFinite(pf) ? pf.toFixed(2) : "∞";
-      return `<option value="${r.run_id}">${friendlySymbol(m.symbol || r.run_id)} · ${m.total_trades || 0} trades · Profit Score ${pfTxt}</option>`;
-    })
-    .join("");
-  if (selectRunId) sel.value = selectRunId;
+  if (sel) {
+    sel.innerHTML = allReports
+      .map(r => {
+        const m = r.metrics || {};
+        const pf = Number(m.profit_factor || 0);
+        const pfTxt = Number.isFinite(pf) ? pf.toFixed(2) : "∞";
+        return `<option value="${r.run_id}">${friendlySymbol(m.symbol || r.run_id)} · ${m.total_trades || 0} deals · PF ${pfTxt}</option>`;
+      })
+      .join("");
+    if (selectRunId) sel.value = selectRunId;
+  }
   await renderSelectedReport();
 }
 
+window.copyInviteLink = async function(link, btnEl) {
+  try {
+    await navigator.clipboard.writeText(link);
+    if (btnEl) {
+      btnEl.textContent = "Copied!";
+      setTimeout(() => { btnEl.textContent = "Copy Link"; }, 1800);
+    }
+  } catch {
+    prompt("Copy and send this invite link to your friend:", link);
+  }
+};
+
+window.toggleMember = async function(memberId) {
+  try {
+    await api(`/api/vault/members/${encodeURIComponent(memberId)}/toggle`, { method: "POST" });
+    renderState(await api("/api/state"));
+  } catch (err) {
+    alert("Could not update member: " + err.message);
+  }
+};
+
 async function init() {
+  // Primary 5-tab & Drawer Navigation
   document.querySelectorAll(".nav-item, .mob-tab").forEach(btn => {
     btn.addEventListener("click", () => setView(btn.dataset.view));
   });
+  document.getElementById("drawerOpenBtn").addEventListener("click", openDrawer);
+  document.getElementById("drawerBackdrop").addEventListener("click", closeDrawer);
+  document.getElementById("jumpToTradeBtn").addEventListener("click", () => setView("trade"));
 
-  document.querySelectorAll("#symbolPills .pill").forEach(p => {
-    p.addEventListener("click", () => {
-      document.querySelectorAll("#symbolPills .pill").forEach(x => x.classList.remove("active"));
-      p.classList.add("active");
-      currentSymbol = p.dataset.symbol;
-      connectLiveChart(currentSymbol, currentTf);
+  // History sub-tabs
+  document.querySelectorAll("#historyTabs .mt5-subtab").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#historyTabs .mt5-subtab").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      document.querySelectorAll("#view-history .sub-pane").forEach(p => p.classList.remove("active"));
+      document.getElementById(`hpane-${btn.dataset.htab}`).classList.add("active");
     });
   });
 
-  document.querySelectorAll("#tfPills .pill").forEach(p => {
+  // Bot & Lab sub-tabs
+  document.querySelectorAll("#botSubTabs .mt5-subtab").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#botSubTabs .mt5-subtab").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      document.querySelectorAll("#view-bot .sub-pane").forEach(p => p.classList.remove("active"));
+      document.getElementById(`bpane-${btn.dataset.btab}`).classList.add("active");
+      if (btn.dataset.btab === "simulator" && allReports.length) renderSelectedReport();
+    });
+  });
+
+  // Chart Symbol & Timeframe controls
+  document.getElementById("chartSymbolSelect").addEventListener("change", e => {
+    selectChartSymbol(e.target.value);
+  });
+  document.querySelectorAll("#tfPills .tf-btn").forEach(p => {
     p.addEventListener("click", () => {
-      document.querySelectorAll("#tfPills .pill").forEach(x => x.classList.remove("active"));
+      document.querySelectorAll("#tfPills .tf-btn").forEach(x => x.classList.remove("active"));
       p.classList.add("active");
       currentTf = p.dataset.tf;
       connectLiveChart(currentSymbol, currentTf);
     });
   });
 
-  document.querySelectorAll("#blotterTabs .pill").forEach(btn => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll("#blotterTabs .pill").forEach(b => b.classList.remove("active"));
-      btn.classList.add("active");
-      document.querySelectorAll(".blotter-pane").forEach(p => { p.style.display = "none"; });
-      document.getElementById(`pane-${btn.dataset.tab}`).style.display = "block";
-    });
-  });
+  const refreshAll = () => Promise.all([refreshAccountHeaderFn(true), loadDerivTrades(true)]);
+  document.getElementById("refreshTradesBtn").addEventListener("click", refreshAll);
+  document.getElementById("topRefreshBtn").addEventListener("click", refreshAll);
 
-  document.getElementById("refreshTradesBtn").addEventListener("click", () => loadDerivTrades(true));
   document.getElementById("closeAllTradesBtn").addEventListener("click", async e => {
     const btn = e.currentTarget;
     btn.disabled = true;
     btn.textContent = "Closing...";
     try {
       await api("/api/deriv/trades/close-all", { method: "POST" });
-      await Promise.all([
-        loadDerivTrades(true),
-        api("/api/me/deriv/account?refresh=true").then(acc => {
-          if (acc && acc.connected) {
-            document.getElementById("kpiEquity").textContent = `$${Number(acc.balance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-          }
-        }).catch(() => {}),
-      ]);
+      await refreshAll();
     } catch (err) {
       alert("Close All failed: " + err.message);
     } finally {
@@ -841,14 +1024,8 @@ async function init() {
   document.getElementById("btnApprove").addEventListener("click", async () => {
     try {
       await api("/api/signal/action", { method: "POST", body: JSON.stringify({ action: "APPROVE" }) });
-      const [st, acc] = await Promise.all([
-        api("/api/state"),
-        api("/api/deriv/account?refresh=true").catch(() => null),
-      ]);
-      renderState(st);
-      if (acc && acc.connected) {
-        document.getElementById("kpiEquity").textContent = `$${Number(acc.balance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-      }
+      renderState(await api("/api/state"));
+      await refreshAll();
     } catch (e) {
       alert("Execution notice: " + e.message);
     }
@@ -862,7 +1039,7 @@ async function init() {
   document.getElementById("runLearnBtn").addEventListener("click", async e => {
     const btn = e.currentTarget;
     btn.disabled = true;
-    btn.textContent = "Learning & Verifying...";
+    btn.textContent = "Running...";
     try {
       await api("/api/learning/run", { method: "POST" });
       await loadLearningReport();
@@ -870,30 +1047,9 @@ async function init() {
       alert("Learning cycle error: " + err.message);
     } finally {
       btn.disabled = false;
-      btn.textContent = "Run Learning Cycle Now";
+      btn.textContent = "Run Learning Cycle";
     }
   });
-
-window.copyInviteLink = async function(link, btnEl) {
-  try {
-    await navigator.clipboard.writeText(link);
-    if (btnEl) {
-      btnEl.textContent = "Copied!";
-      setTimeout(() => { btnEl.textContent = "Copy Link"; }, 1800);
-    }
-  } catch {
-    prompt("Copy and send this invite link to your friend:", link);
-  }
-};
-
-window.toggleMember = async function(memberId) {
-  try {
-    await api(`/api/vault/members/${encodeURIComponent(memberId)}/toggle`, { method: "POST" });
-    renderState(await api("/api/state"));
-  } catch (err) {
-    alert("Could not update member: " + err.message);
-  }
-};
 
   document.getElementById("genInviteBtn").addEventListener("click", async e => {
     const btn = e.currentTarget;
@@ -925,10 +1081,10 @@ window.toggleMember = async function(memberId) {
         }),
       });
       currentUser = res.user;
-      fb.className = "card-sub pos";
+      fb.className = "card-sub mt5-pos";
       fb.textContent = `Saved! Your max risk is ${currentUser.risk_pct}% per trade.`;
     } catch (err) {
-      fb.className = "card-sub neg";
+      fb.className = "card-sub mt5-neg";
       fb.textContent = "Could not save settings: " + extractApiError(err);
     } finally {
       btn.disabled = false;
@@ -953,19 +1109,20 @@ window.toggleMember = async function(memberId) {
         }),
       });
       currentUser = res.user;
-      fb.className = "card-sub pos";
+      fb.className = "card-sub mt5-pos";
       fb.textContent = `Connected Deriv account ${res.user.deriv_account_id} ($${Number(res.user.deriv_balance || 0).toFixed(2)} ${res.user.deriv_currency})!`;
       document.getElementById("joinVaultForm").reset();
-      loadDerivTrades(true);
+      await refreshAll();
     } catch (err) {
-      fb.className = "card-sub neg";
+      fb.className = "card-sub mt5-neg";
       fb.textContent = "Connection failed: " + extractApiError(err);
     } finally {
       btn.disabled = false;
-      btn.textContent = "Verify & Save My Deriv Broker";
+      btn.textContent = "Verify & Save Deriv Broker";
     }
   });
 
+  // Live Streaming Backtest Simulator
   document.getElementById("backtestForm").addEventListener("submit", async e => {
     e.preventDefault();
     const btn = document.getElementById("btRunBtn");
@@ -983,12 +1140,12 @@ window.toggleMember = async function(memberId) {
     const feedEl = document.getElementById("btLiveFeed");
 
     btn.disabled = true;
-    btn.textContent = "Simulation Running...";
+    btn.textContent = "Running...";
     card.style.display = "block";
-    titleEl.textContent = `Testing ${friendlySymbol(sym)} (Past 6 Months)`;
+    titleEl.textContent = `Testing ${friendlySymbol(sym)} (6 Months)`;
     badgeEl.className = "live-badge connected";
     badgeEl.innerHTML = `<span class="dot"></span>LIVE REPLAY`;
-    msgEl.textContent = `Connecting to simulation engine for ${friendlySymbol(sym)}...`;
+    msgEl.textContent = `Starting replay for ${friendlySymbol(sym)}...`;
     pctEl.textContent = "0%";
     barEl.style.width = "0%";
     barEl.className = "bar-fill cyan";
@@ -996,8 +1153,8 @@ window.toggleMember = async function(memberId) {
     pnlEl.textContent = "$0.00";
     pnlEl.className = "";
     trEl.textContent = "0";
-    wrEl.textContent = "0% (0W / 0L)";
-    feedEl.innerHTML = `<div class="muted">Starting 6-month market replay...</div>`;
+    wrEl.textContent = "0% (0W/0L)";
+    feedEl.innerHTML = `<div class="mt5-empty-row">Starting 6-month market replay...</div>`;
 
     const liveCurve = [{ epoch: 0, equity: 1000.0 }];
     const feedLines = [];
@@ -1017,9 +1174,7 @@ window.toggleMember = async function(memberId) {
           use_session_filter: document.getElementById("btSession").checked,
         }),
       });
-      if (!resp.ok || !resp.body) {
-        throw new Error(await resp.text());
-      }
+      if (!resp.ok || !resp.body) throw new Error(await resp.text());
 
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
@@ -1045,30 +1200,24 @@ window.toggleMember = async function(memberId) {
           } else if (ev.type === "progress") {
             pctEl.textContent = `${Math.round(ev.pct)}%`;
             barEl.style.width = `${Math.min(100, ev.pct)}%`;
-            msgEl.textContent = `Replaying ${ev.current_date} · ${ev.bars_done.toLocaleString()} of ${ev.total_bars.toLocaleString()} price bars checked`;
+            msgEl.textContent = `${ev.current_date} · ${ev.bars_done.toLocaleString()} / ${ev.total_bars.toLocaleString()} bars`;
             eqEl.textContent = `$${Number(ev.equity).toFixed(2)}`;
             pnlEl.textContent = `${ev.net_pnl >= 0 ? "+" : ""}$${Number(ev.net_pnl).toFixed(2)}`;
-            pnlEl.className = ev.net_pnl >= 0 ? "pos" : "neg";
+            pnlEl.className = ev.net_pnl >= 0 ? "mt5-pos" : "mt5-neg";
             trEl.textContent = String(ev.trades);
-            wrEl.textContent = `${Number(ev.win_rate_pct).toFixed(1)}% (${ev.wins}W / ${ev.losses}L)`;
+            wrEl.textContent = `${Number(ev.win_rate_pct).toFixed(1)}% (${ev.wins}W/${ev.losses}L)`;
 
             if (ev.equity_point) {
               liveCurve.push(ev.equity_point);
-              drawEquityCurve({
-                initial_balance: 1000,
-                final_equity: ev.equity,
-                equity_curve: liveCurve,
-              });
+              drawEquityCurve({ initial_balance: 1000, final_equity: ev.equity, equity_curve: liveCurve });
             }
             if (ev.latest_trade) {
               const lt = ev.latest_trade;
-              const dirTxt = lt.direction === "LONG" ? "BUY (Up)" : "SELL (Down)";
-              const cls = lt.pnl >= 0 ? "pos" : "neg";
-              const sign = lt.pnl >= 0 ? "+" : "";
+              const cls = lt.pnl >= 0 ? "mt5-pos" : "mt5-neg";
               feedLines.unshift(
                 `<div class="bt-feed-row">
-                  <span><strong>${lt.date}</strong> · Trade #${lt.trade_id} · ${dirTxt} · ${plainExitReason(lt.exit_reason)}</span>
-                  <strong class="mono ${cls}">${sign}$${Number(lt.pnl).toFixed(2)}</strong>
+                  <span><strong>${lt.date}</strong> · #${lt.trade_id} · ${lt.direction === "LONG" ? "buy" : "sell"} · ${plainExitReason(lt.exit_reason)}</span>
+                  <strong class="mono ${cls}">${lt.pnl >= 0 ? "+" : ""}$${Number(lt.pnl).toFixed(2)}</strong>
                 </div>`
               );
               feedEl.innerHTML = feedLines.slice(0, 12).join("");
@@ -1078,37 +1227,26 @@ window.toggleMember = async function(memberId) {
             const m = ev.metrics || {};
             pctEl.textContent = "100%";
             barEl.style.width = "100%";
-            barEl.className = `bar-fill ${(m.net_pnl || 0) >= 0 ? "emerald" : "coral"}`;
+            barEl.className = `bar-fill ${(m.net_pnl || 0) >= 0 ? "cyan" : "coral"}`;
             badgeEl.innerHTML = `<span class="dot"></span>FINISHED`;
-            const verdict = (m.net_pnl || 0) >= 0
-              ? `Finished! Made +$${Number(m.net_pnl).toFixed(2)} across ${m.total_trades} simulated trades (${Number(m.win_rate_pct).toFixed(1)}% wins).`
-              : `Finished — lost $${Math.abs(Number(m.net_pnl || 0)).toFixed(2)} across ${m.total_trades} simulated trades (${Number(m.win_rate_pct).toFixed(1)}% wins).`;
-            msgEl.textContent = verdict;
+            msgEl.textContent = `Completed · ${(m.net_pnl || 0) >= 0 ? "+" : "-"}$${Math.abs(Number(m.net_pnl || 0)).toFixed(2)} across ${m.total_trades} deals (${Number(m.win_rate_pct).toFixed(1)}% wins)`;
           } else if (ev.type === "error") {
             throw new Error(ev.message || "Simulation failed");
           }
         }
       }
-
-      if (finalRunId) {
-        await loadReports(finalRunId);
-      }
+      if (finalRunId) await loadReports(finalRunId);
     } catch (err) {
-      let msg = err.message || "Simulation failed";
-      try {
-        const parsed = JSON.parse(msg);
-        if (parsed && parsed.detail) msg = parsed.detail;
-      } catch (_) {}
       badgeEl.className = "live-badge";
       badgeEl.innerHTML = `<span class="dot"></span>STOPPED`;
-      msgEl.textContent = "Could not finish simulation: " + msg;
+      msgEl.textContent = "Simulation stopped: " + extractApiError(err);
     } finally {
       btn.disabled = false;
       btn.textContent = "Start Simulation";
     }
   });
 
-  // Wire 3-way Auto / Light / Dark Theme Switcher
+  // Theme switcher
   applyTheme(currentThemePref);
   document.querySelectorAll("[data-theme-switcher] .theme-btn").forEach(btn => {
     btn.addEventListener("click", () => applyTheme(btn.dataset.themeVal));
@@ -1119,7 +1257,7 @@ window.toggleMember = async function(memberId) {
     });
   }
 
-  // Wire Auth Overlay Tabs & Risk Cards
+  // Auth overlay
   const overlay = document.getElementById("authOverlay");
   const ownerForm = document.getElementById("ownerSetupForm");
   const loginForm = document.getElementById("loginForm");
@@ -1151,15 +1289,18 @@ window.toggleMember = async function(memberId) {
     currentUser = user;
     if (!user) return;
     const isOwner = user.role === "owner";
-    const initials = (user.name || "U").split(" ").map(w => w[0]).join("").slice(0, 2).toUpperCase();
-    document.getElementById("userAvatar").textContent = initials;
     document.getElementById("userNameLabel").textContent = user.name;
     document.getElementById("userRoleLabel").textContent = isOwner
-      ? "Owner Admin · Full Control"
-      : `Invited Friend · ${(user.account_mode || "demo").toUpperCase()}`;
-    document.getElementById("logoutBtn").style.display = "inline-block";
+      ? `Owner · ${user.deriv_account_id || user.email}`
+      : `Friend · ${user.deriv_account_id || user.email}`;
+    const tag = document.getElementById("drawerAccTag");
+    if (tag) {
+      const isReal = (user.account_mode || "demo").toLowerCase() === "real";
+      tag.textContent = isReal ? "REAL" : "DEMO";
+      tag.className = `mt5-acc-tag${isReal ? " real" : ""}`;
+    }
+    document.getElementById("logoutBtn").style.display = "block";
 
-    // Isolate Owner-only global controls from Friend dashboards
     const ownerCard = document.getElementById("ownerFriendsCard");
     if (ownerCard) ownerCard.style.display = isOwner ? "block" : "none";
     const modeSwitch = document.getElementById("modeSwitch");
@@ -1169,32 +1310,41 @@ window.toggleMember = async function(memberId) {
     const runLearnBtn = document.getElementById("runLearnBtn");
     if (runLearnBtn) runLearnBtn.style.display = isOwner ? "inline-block" : "none";
 
-    // Populate personal settings inputs
     const riskSel = document.getElementById("myRiskSelect");
     if (riskSel) riskSel.value = String(user.risk_pct || 0.5);
     const tgInput = document.getElementById("myTelegramId");
     if (tgInput && user.telegram_chat_id) tgInput.value = user.telegram_chat_id;
     const brokerBadge = document.getElementById("myBrokerBadge");
     if (brokerBadge) {
-      brokerBadge.textContent = user.broker_connected ? `CONNECTED (${user.deriv_account_id})` : (isOwner ? "OWNER ENV BROKER" : "CONNECT DERIV");
+      brokerBadge.textContent = user.broker_connected ? `CONNECTED (${user.deriv_account_id})` : (isOwner ? "OWNER BROKER" : "CONNECT DERIV");
       brokerBadge.className = `badge ${user.broker_connected || isOwner ? "long" : "status"}`;
     }
   };
 
-  const refreshAccountHeader = async () => {
-    const derivAcc = await api("/api/me/deriv/account").catch(() => ({ connected: false }));
+  refreshAccountHeaderFn = async (force = false) => {
+    const derivAcc = await api(`/api/me/deriv/account${force ? "?refresh=true" : ""}`).catch(() => ({ connected: false }));
+    latestAccount = derivAcc;
     if (derivAcc && derivAcc.connected) {
-      document.getElementById("kpiEquity").textContent = `$${Number(derivAcc.balance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      const balStr = `$${Number(derivAcc.balance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      document.getElementById("kpiEquity").textContent = balStr;
+      document.getElementById("drawerBalance").textContent = balStr;
+      document.getElementById("quotesAccBal").textContent = balStr;
       const retEl = document.getElementById("kpiReturn");
-      retEl.textContent = `Deriv ${(derivAcc.account_type || "Demo").toUpperCase()} · ${derivAcc.account_id} (${derivAcc.currency})`;
-      retEl.className = "kpi-sub pos";
+      retEl.textContent = `Deriv ${(derivAcc.account_type || "Demo").toUpperCase()} · ${derivAcc.account_id}`;
+      retEl.className = "mt5-kv-val mt5-pos";
       const wsPill = document.getElementById("wsStatusPill");
-      if (wsPill) wsPill.innerHTML = `<span class="dot"></span><span>${derivAcc.account_id} · $${Number(derivAcc.balance).toFixed(0)}</span>`;
+      if (wsPill) wsPill.innerHTML = `<span class="dot"></span><span>${derivAcc.account_id} · ${balStr}</span>`;
+      const tag = document.getElementById("drawerAccTag");
+      if (tag) {
+        const isReal = String(derivAcc.account_type || "").toLowerCase() === "live" || String(derivAcc.account_type || "").toLowerCase() === "real";
+        tag.textContent = isReal ? "REAL" : "DEMO";
+        tag.className = `mt5-acc-tag${isReal ? " real" : ""}`;
+      }
+      updateLiveEquityReadout();
     } else if (currentUser && currentUser.role === "friend") {
-      document.getElementById("kpiEquity").textContent = "—";
-      const retEl = document.getElementById("kpiReturn");
-      retEl.textContent = "Connect your Deriv account in Safety & Friends";
-      retEl.className = "kpi-sub";
+      document.getElementById("kpiEquity").textContent = "Not Connected";
+      document.getElementById("drawerBalance").textContent = "—";
+      document.getElementById("kpiReturn").textContent = "Link Deriv in Manage Accounts";
     }
   };
 
@@ -1203,7 +1353,7 @@ window.toggleMember = async function(memberId) {
     applyRoleUI(user);
     const st = await api("/api/state");
     renderState(st);
-    await Promise.all([refreshAccountHeader(), loadDerivTrades(true)]);
+    await Promise.all([refreshAccountHeaderFn(true), loadDerivTrades(true)]);
   };
 
   ownerForm.addEventListener("submit", async e => {
@@ -1270,7 +1420,7 @@ window.toggleMember = async function(memberId) {
       errEl.textContent = extractApiError(err);
     } finally {
       btn.disabled = false;
-      btn.textContent = "Create Account & Enter Dashboard";
+      btn.textContent = "Create Account & Enter Terminal";
     }
   });
 
@@ -1279,7 +1429,7 @@ window.toggleMember = async function(memberId) {
     location.reload();
   });
 
-  // Check session state first
+  // Check session
   const auth = await api("/api/auth/me").catch(() => ({ has_owner: false, authenticated: false }));
   const urlInvite = new URLSearchParams(location.search).get("invite");
   if (!auth.has_owner) {
@@ -1297,15 +1447,16 @@ window.toggleMember = async function(memberId) {
     applyRoleUI(auth.user);
   }
 
-  // Connect live chart FIRST so candles paint immediately without waiting on REST calls
+  renderQuotesList();
   connectLiveChart(currentSymbol, currentTf);
 
   const [state] = await Promise.all([
     api("/api/state"),
-    refreshAccountHeader(),
+    refreshAccountHeaderFn(false),
     loadReports(),
   ]);
   renderState(state);
+
   document.getElementById("toggleOverlays").addEventListener("change", e => {
     showAnalysisLevels = e.target.checked;
     updateSignalPriceLines();
@@ -1319,18 +1470,24 @@ window.toggleMember = async function(memberId) {
         api(`/api/live/analysis?symbol=${sym}`),
       ]);
       latestAnalysis = analysis;
+      if (live && live.scanners) {
+        latestScanners = live.scanners;
+        renderQuotesList();
+      }
       updateSignalPriceLines();
+
       if (live.running && live.warmed_up) {
         document.getElementById("sigSymbol").textContent = friendlySymbol(live.symbol);
         const activeList = (live.active_symbols || [live.symbol]).map(friendlySymbol).join(", ");
         const trendTxt = live.h1_bias === "LONG" ? "Going Up" : (live.h1_bias === "SHORT" ? "Going Down" : "Sideways");
-        const pricePrec = String(live.symbol).startsWith("frx") ? 5 : 2;
-        document.getElementById("sigLiq").textContent = `Watching ${live.active_m15_pools} key price zones on ${friendlySymbol(live.symbol)} (Monitoring: ${activeList})`;
-        document.getElementById("sigStr").textContent = `Overall Market Direction: ${trendTxt}`;
+        const pricePrec = symbolDecimals(live.symbol);
+        document.getElementById("sigLiq").textContent = `Watching ${live.active_m15_pools} price zones on ${friendlySymbol(live.symbol)} (${activeList})`;
+        document.getElementById("sigStr").textContent = `H1 Trend Direction: ${trendTxt}`;
         if (analysis.m5_atr != null && (!latestState || !latestState.pending_signal)) {
-          document.getElementById("sigFlow").textContent = `Normal price swing: ±${analysis.m5_atr.toFixed(pricePrec)} · Auto-Trade Ready`;
+          document.getElementById("sigFlow").textContent = `ATR Volatility: ±${analysis.m5_atr.toFixed(pricePrec)} · Ready`;
         }
       }
+
       const logRows = analysis.analysis_log || [];
       document.getElementById("analysisTraceBody").innerHTML = logRows.length
         ? logRows.map(ev => `
@@ -1342,6 +1499,7 @@ window.toggleMember = async function(memberId) {
         : `<tr><td colspan="3" class="muted center">Waiting for the bot's next market check...</td></tr>`;
     } catch { /* ignore transient poll errors */ }
   };
+
   refreshLiveTelemetry();
   loadDerivTrades(false);
   setInterval(refreshLiveTelemetry, 10000);

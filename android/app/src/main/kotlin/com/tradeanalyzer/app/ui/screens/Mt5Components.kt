@@ -1,0 +1,319 @@
+package com.tradeanalyzer.app.ui.screens
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tradeanalyzer.app.R
+import com.tradeanalyzer.app.data.CandlePoint
+import com.tradeanalyzer.app.ui.theme.LocalBrandColors
+
+data class Mt5SymbolSpec(
+    val symbol: String,
+    val code: String,
+    val description: String,
+    val decimals: Int,
+    val spread: Double,
+)
+
+val MT5_SYMBOLS = listOf(
+    Mt5SymbolSpec("R_10", "Vol 10", "Volatility 10 Index", 3, 0.15),
+    Mt5SymbolSpec("R_25", "Vol 25", "Volatility 25 Index", 3, 0.18),
+    Mt5SymbolSpec("R_100", "Vol 100", "Volatility 100 Index", 2, 0.40),
+    Mt5SymbolSpec("frxEURUSD", "EURUSD", "Euro vs US Dollar", 5, 0.00012),
+    Mt5SymbolSpec("frxGBPUSD", "GBPUSD", "British Pound vs USD", 5, 0.00015),
+    Mt5SymbolSpec("frxUSDJPY", "USDJPY", "US Dollar vs Japanese Yen", 3, 0.015),
+    Mt5SymbolSpec("cryBTCUSD", "BTCUSD", "Bitcoin vs US Dollar", 2, 18.0),
+    Mt5SymbolSpec("frxXAUUSD", "XAUUSD", "Gold vs US Dollar", 2, 0.35),
+)
+
+fun mt5SymbolSpec(symbol: String): Mt5SymbolSpec =
+    MT5_SYMBOLS.find { it.symbol.equals(symbol, ignoreCase = true) }
+        ?: Mt5SymbolSpec(symbol, symbol, symbol, if (symbol.startsWith("frx")) 5 else 2, 0.1)
+
+fun formatMt5Price(symbol: String, price: Double): String {
+    val dec = mt5SymbolSpec(symbol).decimals
+    return "%.${dec}f".format(price)
+}
+
+fun resampleCandles(m5Candles: List<CandlePoint>, timeframe: String): List<CandlePoint> {
+    val groupSize = when (timeframe) {
+        "M15" -> 3
+        "H1" -> 12
+        "H4" -> 48
+        else -> 1
+    }
+    if (groupSize <= 1 || m5Candles.size < groupSize) return m5Candles
+    return m5Candles.chunked(groupSize).map { chunk ->
+        CandlePoint(
+            epoch = chunk.first().epoch,
+            open = chunk.first().open,
+            high = chunk.maxOf { it.high },
+            low = chunk.minOf { it.low },
+            close = chunk.last().close,
+        )
+    }
+}
+
+@Composable
+fun Mt5TopBar(
+    title: String,
+    onOpenDrawer: () -> Unit,
+    subtitle: String? = null,
+    titleTrail: (@Composable RowScope.() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    val c = LocalBrandColors.current
+    Column(modifier = Modifier.fillMaxWidth().background(c.surface)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                IconButton(onClick = onOpenDrawer) {
+                    Icon(
+                        imageVector = Icons.Rounded.Menu,
+                        contentDescription = "Open Menu",
+                        tint = c.textPrimary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = title,
+                            color = c.textPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                        if (titleTrail != null) titleTrail()
+                    }
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            color = c.textMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                content = actions,
+            )
+        }
+        HorizontalDivider(color = c.border, thickness = 1.dp)
+    }
+}
+
+@Composable
+fun Mt5SectionBar(
+    title: String,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val c = LocalBrandColors.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(c.sectionBg)
+                .padding(horizontal = 16.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = title.uppercase(),
+                color = c.textMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp,
+            )
+            if (trailing != null) trailing()
+        }
+        HorizontalDivider(color = c.border, thickness = 1.dp)
+    }
+}
+
+@Composable
+fun Mt5KvRow(
+    label: String,
+    value: String,
+    valueColor: Color = LocalBrandColors.current.textPrimary,
+) {
+    val c = LocalBrandColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        Text(
+            text = "$label:",
+            color = c.textMuted,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Spacer(Modifier.width(6.dp))
+        Canvas(
+            modifier = Modifier
+                .weight(1f)
+                .height(10.dp)
+                .padding(bottom = 3.dp),
+        ) {
+            drawLine(
+                color = c.border,
+                start = Offset(0f, size.height),
+                end = Offset(size.width, size.height),
+                strokeWidth = 1.2f,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 6f), 0f),
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = value,
+            color = valueColor,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
+}
+
+@Composable
+fun Mt5SplitPriceText(
+    price: Double?,
+    decimals: Int,
+    color: Color,
+) {
+    val c = LocalBrandColors.current
+    if (price == null) {
+        Text(
+            text = "—",
+            color = c.textMuted,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+        )
+        return
+    }
+    val str = "%.${decimals}f".format(price)
+    val styled = buildAnnotatedString {
+        if (str.length < 4) {
+            withStyle(SpanStyle(fontSize = 19.sp, fontWeight = FontWeight.Bold)) { append(str) }
+        } else if (decimals >= 3) {
+            val head = str.dropLast(3)
+            val big = str.substring(str.length - 3, str.length - 1)
+            val pip = str.takeLast(1)
+            withStyle(SpanStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)) { append(head) }
+            withStyle(SpanStyle(fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)) { append(big) }
+            withStyle(
+                SpanStyle(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    baselineShift = BaselineShift.Superscript,
+                )
+            ) { append(pip) }
+        } else {
+            val head = str.dropLast(2)
+            val big = str.takeLast(2)
+            withStyle(SpanStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)) { append(head) }
+            withStyle(SpanStyle(fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)) { append(big) }
+        }
+    }
+    Text(
+        text = styled,
+        color = color,
+        fontFamily = FontFamily.Monospace,
+        maxLines = 1,
+    )
+}
+
+@Composable
+fun Mt5LogoBadge(sizeDp: Int = 34) {
+    val c = LocalBrandColors.current
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFF0B0E11))
+            .border(1.dp, c.border, RoundedCornerShape(8.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.ic_launcher_foreground),
+            contentDescription = "TradeAnalyzerAI",
+            modifier = Modifier.size((sizeDp + 8).dp),
+        )
+    }
+}
+
+@Composable
+fun Mt5TagPill(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = color.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(3.dp),
+        modifier = modifier,
+    ) {
+        Text(
+            text = text.uppercase(),
+            color = color,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 0.5.sp,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}

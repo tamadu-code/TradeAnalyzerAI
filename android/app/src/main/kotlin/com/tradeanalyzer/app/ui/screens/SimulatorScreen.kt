@@ -1,6 +1,5 @@
 package com.tradeanalyzer.app.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,7 +8,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,11 +21,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -62,6 +57,7 @@ import com.tradeanalyzer.app.ui.AppUiState
 import com.tradeanalyzer.app.ui.theme.LocalBrandColors
 import com.tradeanalyzer.app.ui.theme.ThemeMode
 import com.tradeanalyzer.app.ui.theme.TradeAnalyzerTheme
+import kotlin.math.abs
 import kotlin.math.max
 
 @Composable
@@ -81,314 +77,259 @@ fun SimulatorScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Header
+        // 1. MT5 Strategy Tester Configuration
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            Mt5SectionBar(title = "Strategy Tester (6-Month Replay)")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Column {
-                    Text(
-                        text = "Strategy Simulator",
-                        color = c.textPrimary,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "Watch a 6-month practice test run live before risking a cent",
-                        color = c.textMuted,
-                        fontSize = 13.sp,
-                    )
-                }
-                Icon(
-                    imageVector = Icons.Rounded.Science,
-                    contentDescription = null,
-                    tint = c.emerald,
-                    modifier = Modifier.size(28.dp),
+                Text(
+                    text = "Symbol",
+                    color = c.textMuted,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
-            }
-        }
-
-        // Configuration Card
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = c.surface),
-                border = BorderStroke(1.dp, c.border),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = "1. Pick a Market to Test",
-                        color = c.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        PlainEnglish.MARKETS.forEach { (code, shortLabel) ->
-                            val selected = symbol == code
-                            Surface(
-                                color = if (selected) c.emerald else c.surfaceElevated,
-                                shape = RoundedCornerShape(999.dp),
-                                border = BorderStroke(1.dp, if (selected) c.emerald else c.border),
-                                modifier = Modifier.clickable { symbol = code },
-                            ) {
-                                Text(
-                                    text = shortLabel,
-                                    color = if (selected) {
-                                        if (c.isDark) Color(0xFF04130C) else Color.White
-                                    } else c.textPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = "2. Entry Timing",
-                        color = c.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SimChoicePill(
-                            label = "Wait for Better Price",
-                            selected = entryMode == "LIMIT_RETEST",
-                            onClick = { entryMode = "LIMIT_RETEST" },
-                            modifier = Modifier.weight(1f),
-                        )
-                        SimChoicePill(
-                            label = "Enter Right Away",
-                            selected = entryMode == "MARKET",
-                            onClick = { entryMode = "MARKET" },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-
-                    Text(
-                        text = "3. Main Profit Goal",
-                        color = c.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SimChoicePill(
-                            label = "2.0x Risk (Higher Wins)",
-                            selected = tp2R == 2.0,
-                            onClick = { tp2R = 2.0 },
-                            modifier = Modifier.weight(1f),
-                        )
-                        SimChoicePill(
-                            label = "3.0x Risk (Bigger Payout)",
-                            selected = tp2R == 3.0,
-                            onClick = { tp2R = 3.0 },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                    PlainEnglish.MARKETS.forEach { (code, shortLabel) ->
+                        val selected = symbol == code
+                        Surface(
+                            color = if (selected) c.mt5Blue else c.surface,
+                            shape = RoundedCornerShape(4.dp),
+                            modifier = Modifier
+                                .border(1.dp, if (selected) c.mt5Blue else c.border, RoundedCornerShape(4.dp))
+                                .clickable { symbol = code },
+                        ) {
                             Text(
-                                text = "Only Trade With Main Trend",
-                                color = c.textPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                text = shortLabel,
+                                color = if (selected) Color.White else c.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             )
-                            Text(
-                                text = "Skips trades that go against the bigger market wave",
-                                color = c.textMuted,
-                                fontSize = 11.sp,
-                            )
-                        }
-                        Switch(
-                            checked = useTrend,
-                            onCheckedChange = { useTrend = it },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = c.emerald),
-                        )
-                    }
-
-                    Button(
-                        onClick = { onRunSimulation(symbol, entryMode, tp2R, useTrend) },
-                        enabled = !sim.running,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = c.emerald,
-                            contentColor = if (c.isDark) Color(0xFF04130C) else Color.White,
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp),
-                    ) {
-                        if (sim.running) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Simulation Running (${sim.pct.toInt()}%)...", fontWeight = FontWeight.Bold)
-                        } else {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Start 6-Month Live Simulation", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         }
                     }
                 }
+
+                Text(
+                    text = "Entry Execution",
+                    color = c.textMuted,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SimChoicePill(
+                        label = "Pullback Limit",
+                        selected = entryMode == "LIMIT_RETEST",
+                        onClick = { entryMode = "LIMIT_RETEST" },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SimChoicePill(
+                        label = "Instant Market",
+                        selected = entryMode == "MARKET",
+                        onClick = { entryMode = "MARKET" },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Text(
+                    text = "Profit Target (R Multiple)",
+                    color = c.textMuted,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SimChoicePill(
+                        label = "2.0x Risk",
+                        selected = tp2R == 2.0,
+                        onClick = { tp2R = 2.0 },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SimChoicePill(
+                        label = "3.0x Risk",
+                        selected = tp2R == 3.0,
+                        onClick = { tp2R = 3.0 },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Only Trade With Main Trend",
+                            color = c.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Filters out counter-trend entries",
+                            color = c.textMuted,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = useTrend,
+                        onCheckedChange = { useTrend = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = c.mt5Blue,
+                        ),
+                    )
+                }
+
+                Button(
+                    onClick = { onRunSimulation(symbol, entryMode, tp2R, useTrend) },
+                    enabled = !sim.running,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = c.mt5Blue,
+                        contentColor = Color.White,
+                    ),
+                    shape = RoundedCornerShape(5.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                ) {
+                    if (sim.running) {
+                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Simulating (${sim.pct.toInt()}%)...", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    } else {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Start 6-Month Simulation", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                    }
+                }
             }
+            HorizontalDivider(color = c.border, thickness = 1.dp)
         }
 
-        // Live Progress & Balance Curve
+        // 2. Live Progress, Dotted Metrics, Equity Curve & Deal Feed
         if (sim.running || sim.finished || !sim.error.isNullOrBlank()) {
             item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = c.surface),
-                    border = BorderStroke(1.dp, c.border),
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
+                Mt5SectionBar(
+                    title = if (sim.finished) "Results" else "Live Replay",
+                    trailing = {
+                        Text(
+                            text = "${sim.pct.toInt()}%",
+                            color = c.mt5Blue,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    },
+                )
+
+                if (!sim.error.isNullOrBlank()) {
+                    Text(
+                        text = "Error: ${sim.error}",
+                        color = c.mt5Red,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (!sim.error.isNullOrBlank()) {
-                            Text(
-                                text = "Error: ${sim.error}",
-                                color = c.coral,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        } else {
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { (sim.pct / 100f).coerceIn(0f, 1f) },
+                        color = if (sim.finished && sim.netPnl < 0) c.mt5Red else c.mt5Blue,
+                        trackColor = c.border,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp),
+                    )
+
+                    Text(
+                        text = sim.message,
+                        color = c.textMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+
+                    Mt5KvRow("Test Balance", "$${"%,.2f".format(sim.equity)}")
+                    Mt5KvRow(
+                        label = "Profit / Loss",
+                        value = "${if (sim.netPnl >= 0) "+" else "-"}$${"%.2f".format(abs(sim.netPnl))}",
+                        valueColor = if (sim.netPnl >= 0) c.mt5Blue else c.mt5Red,
+                    )
+                    Mt5KvRow("Deals", "${sim.trades} (${sim.wins}W / ${sim.losses}L)")
+                    Mt5KvRow(
+                        label = "Win Rate",
+                        value = "${"%.1f".format(sim.winRatePct)}%",
+                        valueColor = if (sim.winRatePct >= 50) c.mt5Blue else c.amber,
+                    )
+
+                    if (sim.equityCurve.size >= 2) {
+                        Spacer(Modifier.height(8.dp))
+                        EquityCurveCanvas(
+                            points = sim.equityCurve,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .height(130.dp),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    }
+
+                    if (sim.recentTrades.isNotEmpty()) {
+                        Mt5SectionBar(title = "Simulated Deals Feed")
+                        sim.recentTrades.forEach { tr ->
+                            val win = tr.pnl >= 0
+                            val isBuy = tr.direction.equals("LONG", ignoreCase = true)
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = if (sim.finished) "Simulation Complete" else "Replaying Market History...",
-                                    color = c.textPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = "${sim.pct.toInt()}%",
-                                    color = c.cyan,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                )
-                            }
-                            LinearProgressIndicator(
-                                progress = { (sim.pct / 100f).coerceIn(0f, 1f) },
-                                color = if (sim.finished) c.emerald else c.cyan,
-                                trackColor = c.border,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(7.dp)
-                                    .clip(RoundedCornerShape(999.dp)),
-                            )
-                            Text(
-                                text = sim.message,
-                                color = c.textMuted,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                            )
-
-                            // Live 2x2 Metrics
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                SimMetricTile(
-                                    label = "Test Balance",
-                                    value = "$${"%,.2f".format(sim.equity)}",
-                                    color = c.textPrimary,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                SimMetricTile(
-                                    label = "Profit / Loss",
-                                    value = "${if (sim.netPnl >= 0) "+" else "-"}$${"%.2f".format(kotlin.math.abs(sim.netPnl))}",
-                                    color = if (sim.netPnl >= 0) c.emerald else c.coral,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                SimMetricTile(
-                                    label = "Trades Taken",
-                                    value = "${sim.trades} (${sim.wins}W / ${sim.losses}L)",
-                                    color = c.cyan,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                SimMetricTile(
-                                    label = "Win Rate",
-                                    value = "${"%.1f".format(sim.winRatePct)}%",
-                                    color = if (sim.winRatePct >= 50) c.emerald else c.amber,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-
-                            // Live Equity Curve Canvas
-                            if (sim.equityCurve.size >= 2) {
-                                EquityCurveCanvas(
-                                    points = sim.equityCurve,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(120.dp),
-                                )
-                            }
-
-                            // Recent Trade Feed
-                            if (sim.recentTrades.isNotEmpty()) {
-                                Text(
-                                    text = "Live Trade Feed",
-                                    color = c.textPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                sim.recentTrades.forEachIndexed { idx, tr ->
-                                    val win = tr.pnl >= 0
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 5.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "#${tr.tradeId} · ${PlainEnglish.directionLabel(tr.direction)} · ${tr.date}",
-                                                color = c.textPrimary,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                            Text(
-                                                text = PlainEnglish.exitReason(tr.exitReason),
-                                                color = c.textMuted,
-                                                fontSize = 11.sp,
-                                            )
-                                        }
+                                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
-                                            text = "${if (win) "+" else "-"}$${"%.2f".format(kotlin.math.abs(tr.pnl))}",
-                                            color = if (win) c.emerald else c.coral,
+                                            text = "#${tr.tradeId}",
+                                            color = c.textPrimary,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
                                             fontFamily = FontFamily.Monospace,
                                         )
+                                        Text(
+                                            text = if (isBuy) "buy" else "sell",
+                                            color = if (isBuy) c.mt5Blue else c.mt5Red,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = tr.date,
+                                            color = c.textMuted,
+                                            fontSize = 11.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                        )
                                     }
-                                    if (idx < sim.recentTrades.lastIndex) {
-                                        HorizontalDivider(color = c.border.copy(alpha = 0.5f))
-                                    }
+                                    Text(
+                                        text = PlainEnglish.exitReason(tr.exitReason),
+                                        color = c.textMuted,
+                                        fontSize = 11.sp,
+                                    )
                                 }
+                                Text(
+                                    text = "${if (win) "+" else "-"}$${"%.2f".format(abs(tr.pnl))}",
+                                    color = if (win) c.mt5Blue else c.mt5Red,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                )
                             }
+                            HorizontalDivider(color = c.border, thickness = 0.8.dp)
                         }
                     }
                 }
@@ -407,48 +348,20 @@ private fun SimChoicePill(
     val c = LocalBrandColors.current
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) c.cyan.copy(alpha = 0.16f) else c.surfaceElevated)
-            .border(1.dp, if (selected) c.cyan else c.border, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (selected) c.mt5Blue.copy(alpha = 0.14f) else c.surface)
+            .border(1.dp, if (selected) c.mt5Blue else c.border, RoundedCornerShape(4.dp))
             .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            color = if (selected) c.cyan else c.textPrimary,
+            color = if (selected) c.mt5Blue else c.textPrimary,
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
         )
-    }
-}
-
-@Composable
-private fun SimMetricTile(
-    label: String,
-    value: String,
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    val c = LocalBrandColors.current
-    Surface(
-        color = c.surfaceElevated,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, c.border),
-        modifier = modifier,
-    ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            Text(text = label, color = c.textMuted, fontSize = 11.sp)
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = value,
-                color = color,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.ExtraBold,
-                fontFamily = FontFamily.Monospace,
-            )
-        }
     }
 }
 
@@ -459,15 +372,13 @@ private fun EquityCurveCanvas(
 ) {
     val c = LocalBrandColors.current
     val isUp = (points.lastOrNull() ?: 1000.0) >= (points.firstOrNull() ?: 1000.0)
-    val lineColor = if (isUp) c.emerald else c.coral
-    val bg = if (c.isDark) Color(0xFF0A0F18) else Color(0xFFF8FAFC)
+    val lineColor = if (isUp) c.mt5Blue else c.mt5Red
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(bg)
-            .border(1.dp, c.border, RoundedCornerShape(12.dp))
-            .padding(10.dp),
+            .background(c.surface, RoundedCornerShape(4.dp))
+            .border(1.dp, c.border, RoundedCornerShape(4.dp))
+            .padding(8.dp),
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val minV = points.minOrNull() ?: 0.0
@@ -485,9 +396,8 @@ private fun EquityCurveCanvas(
             drawPath(
                 path = path,
                 color = lineColor,
-                style = Stroke(width = 3.5f, cap = StrokeCap.Round),
+                style = Stroke(width = 3f, cap = StrokeCap.Round),
             )
-            // Baseline at start
             val startNorm = ((points.first() - minV) / span).toFloat()
             val baseY = size.height - (startNorm * size.height * 0.86f + size.height * 0.07f)
             drawLine(
@@ -500,7 +410,7 @@ private fun EquityCurveCanvas(
     }
 }
 
-@Preview(name = "Simulator Dark", showBackground = true, widthDp = 390, heightDp = 780)
+@Preview(name = "MT5 Simulator Dark", showBackground = true, widthDp = 390, heightDp = 780)
 @Composable
 private fun SimulatorPreviewDark() {
     TradeAnalyzerTheme(ThemeMode.DARK) {

@@ -5,17 +5,38 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.CandlestickChart
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.PauseCircle
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -23,16 +44,20 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -40,18 +65,25 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tradeanalyzer.app.ui.AppViewModel
 import com.tradeanalyzer.app.ui.screens.AuthScreen
-import com.tradeanalyzer.app.ui.screens.HomeScreen
-import com.tradeanalyzer.app.ui.screens.LearningScreen
+import com.tradeanalyzer.app.ui.screens.BotScreen
+import com.tradeanalyzer.app.ui.screens.ChartScreen
+import com.tradeanalyzer.app.ui.screens.HistoryScreen
+import com.tradeanalyzer.app.ui.screens.Mt5LogoBadge
+import com.tradeanalyzer.app.ui.screens.Mt5TagPill
+import com.tradeanalyzer.app.ui.screens.QuotesScreen
 import com.tradeanalyzer.app.ui.screens.SafetyScreen
-import com.tradeanalyzer.app.ui.screens.SimulatorScreen
+import com.tradeanalyzer.app.ui.screens.ThemeModePillGroup
+import com.tradeanalyzer.app.ui.screens.TradeScreen
 import com.tradeanalyzer.app.ui.theme.LocalBrandColors
 import com.tradeanalyzer.app.ui.theme.TradeAnalyzerTheme
+import kotlinx.coroutines.launch
 
-private enum class AppTab(val label: String, val icon: ImageVector) {
-    HOME("Home", Icons.Rounded.Home),
-    LEARNING("Learning", Icons.Rounded.Psychology),
-    SIMULATOR("Simulator", Icons.Rounded.Science),
-    SAFETY("Safety", Icons.Rounded.Shield),
+private enum class Mt5Tab(val label: String, val icon: ImageVector) {
+    QUOTES("Quotes", Icons.Rounded.SwapVert),
+    CHART("Chart", Icons.Rounded.CandlestickChart),
+    TRADE("Trade", Icons.AutoMirrored.Rounded.TrendingUp),
+    HISTORY("History", Icons.Rounded.History),
+    BOT("Bot", Icons.Rounded.SmartToy),
 }
 
 class MainActivity : ComponentActivity() {
@@ -68,8 +100,11 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
     val state by vm.ui.collectAsStateWithLifecycle()
-    var currentTab by rememberSaveable { mutableStateOf(AppTab.HOME) }
+    var currentTab by rememberSaveable { mutableStateOf(Mt5Tab.QUOTES) }
+    var showSafetyScreen by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(state.bannerMessage) {
         val msg = state.bannerMessage
@@ -91,83 +126,308 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                 onRetryConnect = vm::bootstrap,
             )
         } else {
-            Scaffold(
-                containerColor = c.bg,
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                bottomBar = {
-                    NavigationBar(
-                        containerColor = c.surface,
-                        tonalElevation = 0.dp,
+            val user = state.user
+            val isOwner = user?.isOwner == true
+            val isPaused = if (isOwner) state.emergencyStop else (user?.active == false)
+            val isReal = state.account.accountType.equals("live", ignoreCase = true) ||
+                state.account.accountType.equals("real", ignoreCase = true)
+
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                drawerContent = {
+                    ModalDrawerSheet(
+                        drawerContainerColor = c.surface,
+                        drawerContentColor = c.textPrimary,
+                        modifier = Modifier.width(292.dp),
                     ) {
-                        AppTab.entries.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { currentTab = tab },
-                                icon = {
-                                    Icon(
-                                        imageVector = tab.icon,
-                                        contentDescription = tab.label,
+                        Column(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            // Signature MT5 Drawer Account Header
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(c.sectionBg)
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Mt5LogoBadge(sizeDp = 38)
+                                    Column {
+                                        Text(
+                                            text = user?.name ?: "Trader",
+                                            color = c.textPrimary,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = state.account.accountId.ifBlank { user?.email ?: "" },
+                                            color = c.textMuted,
+                                            fontSize = 11.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = c.border, thickness = 0.8.dp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Mt5TagPill(
+                                        text = if (isReal) "REAL" else "DEMO",
+                                        color = if (isReal) c.mt5Blue else c.mt5Green,
                                     )
-                                },
-                                label = {
                                     Text(
-                                        text = tab.label,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        text = if (state.account.connected) {
+                                            "$${"%,.2f".format(state.account.balance)} ${state.account.currency}"
+                                        } else {
+                                            "Not Connected"
+                                        },
+                                        color = c.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
                                     )
+                                }
+                            }
+                            HorizontalDivider(color = c.border, thickness = 1.dp)
+
+                            // Terminal Navigation Items
+                            Mt5Tab.entries.forEach { tab ->
+                                val selected = !showSafetyScreen && currentTab == tab
+                                Mt5DrawerRow(
+                                    icon = tab.icon,
+                                    label = tab.label,
+                                    selected = selected,
+                                    onClick = {
+                                        showSafetyScreen = false
+                                        currentTab = tab
+                                        scope.launch { drawerState.close() }
+                                    },
+                                )
+                            }
+
+                            HorizontalDivider(color = c.border, thickness = 1.dp, modifier = Modifier.padding(vertical = 6.dp))
+
+                            // Manage Accounts, Safety Shield & Friends
+                            Mt5DrawerRow(
+                                icon = Icons.Rounded.Shield,
+                                label = "Manage Accounts & Safety",
+                                selected = showSafetyScreen,
+                                onClick = {
+                                    showSafetyScreen = true
+                                    scope.launch { drawerState.close() }
                                 },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = if (c.isDark) Color(0xFF04130C) else Color.White,
-                                    selectedTextColor = c.emerald,
-                                    indicatorColor = c.emerald,
-                                    unselectedIconColor = c.textMuted,
-                                    unselectedTextColor = c.textMuted,
-                                ),
+                            )
+
+                            Mt5DrawerRow(
+                                icon = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.PauseCircle,
+                                label = when {
+                                    isOwner && isPaused -> "Resume All Trading"
+                                    isOwner -> "Emergency Stop All"
+                                    isPaused -> "Resume My Bot"
+                                    else -> "Pause My Bot"
+                                },
+                                selected = false,
+                                tintOverride = if (isPaused) c.mt5Green else c.mt5Red,
+                                onClick = {
+                                    vm.togglePauseOrStop()
+                                    scope.launch { drawerState.close() }
+                                },
+                            )
+
+                            HorizontalDivider(color = c.border, thickness = 1.dp, modifier = Modifier.padding(vertical = 6.dp))
+
+                            // Inline MT5 Theme Selector
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "THEME",
+                                    color = c.textMuted,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp,
+                                )
+                                ThemeModePillGroup(
+                                    current = state.themeMode,
+                                    onSelect = vm::setThemeMode,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+
+                            Spacer(Modifier.weight(1f))
+                            HorizontalDivider(color = c.border, thickness = 1.dp)
+                            Mt5DrawerRow(
+                                icon = Icons.AutoMirrored.Rounded.Logout,
+                                label = "Sign Out",
+                                selected = false,
+                                tintOverride = c.mt5Red,
+                                onClick = {
+                                    scope.launch { drawerState.close() }
+                                    vm.logout()
+                                },
                             )
                         }
                     }
                 },
-            ) { innerPadding ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(c.bg)
-                        .statusBarsPadding()
-                        .padding(bottom = innerPadding.calculateBottomPadding()),
-                ) {
-                    when (currentTab) {
-                        AppTab.HOME -> HomeScreen(
-                            state = state,
-                            onCycleTheme = vm::cycleThemeMode,
-                            onRefresh = { vm.refreshDashboard(forceRefresh = true) },
-                            onSelectSymbol = vm::selectSymbol,
-                            onToggleOwnerMode = vm::toggleOwnerMode,
-                            onTogglePauseOrStop = vm::togglePauseOrStop,
-                            onCloseTrade = vm::closeTrade,
-                            onOpenSafety = { currentTab = AppTab.SAFETY },
-                        )
-                        AppTab.LEARNING -> LearningScreen(
-                            state = state,
-                            onLoadLearning = vm::loadLearning,
-                            onRunCycle = vm::runLearningCycle,
-                        )
-                        AppTab.SIMULATOR -> SimulatorScreen(
-                            state = state,
-                            onRunSimulation = vm::runLiveSimulation,
-                        )
-                        AppTab.SAFETY -> SafetyScreen(
-                            state = state,
-                            onSetTheme = vm::setThemeMode,
-                            onSaveSettings = vm::saveMySettings,
-                            onConnectBroker = vm::connectBroker,
-                            onGenerateInvite = vm::generateInvite,
-                            onToggleMember = vm::toggleMember,
-                            onLogout = vm::logout,
-                        )
+            ) {
+                Scaffold(
+                    containerColor = c.bg,
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    bottomBar = {
+                        if (!showSafetyScreen) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                HorizontalDivider(color = c.border, thickness = 1.dp)
+                                NavigationBar(
+                                    containerColor = c.surface,
+                                    tonalElevation = 0.dp,
+                                ) {
+                                    Mt5Tab.entries.forEach { tab ->
+                                        val selected = currentTab == tab
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { currentTab = tab },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = tab.icon,
+                                                    contentDescription = tab.label,
+                                                    modifier = Modifier.size(22.dp),
+                                                )
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = tab.label,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                )
+                                            },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = c.mt5Blue,
+                                                selectedTextColor = c.mt5Blue,
+                                                indicatorColor = Color.Transparent,
+                                                unselectedIconColor = c.textMuted,
+                                                unselectedTextColor = c.textMuted,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(c.bg)
+                            .statusBarsPadding()
+                            .padding(bottom = innerPadding.calculateBottomPadding()),
+                    ) {
+                        val openDrawerAction: () -> Unit = { scope.launch { drawerState.open() } }
+                        if (showSafetyScreen) {
+                            SafetyScreen(
+                                state = state,
+                                onSetTheme = vm::setThemeMode,
+                                onSaveSettings = vm::saveMySettings,
+                                onConnectBroker = vm::connectBroker,
+                                onGenerateInvite = vm::generateInvite,
+                                onToggleMember = vm::toggleMember,
+                                onLogout = vm::logout,
+                                onBack = { showSafetyScreen = false },
+                            )
+                        } else {
+                            when (currentTab) {
+                                Mt5Tab.QUOTES -> QuotesScreen(
+                                    state = state,
+                                    onOpenDrawer = openDrawerAction,
+                                    onRefresh = { vm.refreshDashboard(forceRefresh = true) },
+                                    onSelectSymbolForChart = { sym ->
+                                        vm.selectSymbol(sym)
+                                        currentTab = Mt5Tab.CHART
+                                    },
+                                )
+                                Mt5Tab.CHART -> ChartScreen(
+                                    state = state,
+                                    onOpenDrawer = openDrawerAction,
+                                    onSelectSymbol = vm::selectSymbol,
+                                    onSelectTimeframe = vm::selectTimeframe,
+                                    onRefresh = { vm.refreshDashboard(forceRefresh = true) },
+                                    onOpenTradeTab = { currentTab = Mt5Tab.TRADE },
+                                )
+                                Mt5Tab.TRADE -> TradeScreen(
+                                    state = state,
+                                    onOpenDrawer = openDrawerAction,
+                                    onRefresh = { vm.refreshDashboard(forceRefresh = true) },
+                                    onToggleOwnerMode = vm::toggleOwnerMode,
+                                    onTogglePauseOrStop = vm::togglePauseOrStop,
+                                    onCloseTrade = vm::closeTrade,
+                                    onOpenSafety = { showSafetyScreen = true },
+                                )
+                                Mt5Tab.HISTORY -> HistoryScreen(
+                                    state = state,
+                                    onOpenDrawer = openDrawerAction,
+                                    onRefresh = { vm.refreshDashboard(forceRefresh = true) },
+                                )
+                                Mt5Tab.BOT -> BotScreen(
+                                    state = state,
+                                    onOpenDrawer = openDrawerAction,
+                                    onLoadLearning = vm::loadLearning,
+                                    onRunCycle = vm::runLearningCycle,
+                                    onRunSimulation = vm::runLiveSimulation,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun Mt5DrawerRow(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    tintOverride: Color? = null,
+) {
+    val c = LocalBrandColors.current
+    val fg = tintOverride ?: if (selected) c.mt5Blue else c.textPrimary
+    val bg = if (selected) c.mt5Blue.copy(alpha = 0.12f) else Color.Transparent
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tintOverride ?: if (selected) c.mt5Blue else c.textMuted,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 14.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        )
     }
 }

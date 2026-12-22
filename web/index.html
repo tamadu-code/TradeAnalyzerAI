@@ -2,14 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TradeAnalyzerAI — Smart Auto-Trader</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>TradeAnalyzerAI — MT5 Auto-Trader</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png" />
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png" />
   <link rel="manifest" href="/static/manifest.json" />
-  <meta name="theme-color" content="#0B0E14" id="metaThemeColor" />
+  <meta name="theme-color" content="#131722" id="metaThemeColor" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <script>
@@ -21,23 +21,23 @@
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
-  <!-- Auth & 1-Click Friend Onboarding Overlay (shown when signed out or first-time Owner setup) -->
+  <!-- Auth & 1-Click Friend Onboarding Overlay -->
   <div class="auth-overlay" id="authOverlay" style="display:none;">
     <div class="auth-shell">
       <div class="auth-header">
-        <div class="brand">
+        <div class="brand-row">
           <div class="brand-mark"><img src="/static/favicon.svg" alt="TradeAnalyzerAI" /></div>
           <div>
-            <div class="brand-name">TradeAnalyzerAI</div>
-            <div class="brand-sub">Smart Auto-Trading Assistant</div>
+            <div class="drawer-user-name">TradeAnalyzerAI</div>
+            <div class="drawer-account-sub">Autonomous Trading Terminal · MT5 Style</div>
           </div>
         </div>
-        <div class="theme-switch" data-theme-switcher>
+        <div class="theme-switch" data-theme-switcher style="width:auto;">
           <button type="button" class="theme-btn" data-theme-val="auto">Auto</button>
           <button type="button" class="theme-btn" data-theme-val="light">Light</button>
           <button type="button" class="theme-btn" data-theme-val="dark">Dark</button>
@@ -47,8 +47,8 @@
       <div class="auth-grid">
         <div class="auth-card">
           <div class="auth-tabs" id="authTabs">
-            <button type="button" class="pill active" id="tabSignIn">Sign In</button>
-            <button type="button" class="pill" id="tabInvite">Join With Invite Code</button>
+            <button type="button" class="auth-tab-btn active" id="tabSignIn">Sign In</button>
+            <button type="button" class="auth-tab-btn" id="tabInvite">Join With Invite Code</button>
           </div>
 
           <!-- First-Time Owner Setup -->
@@ -73,8 +73,8 @@
           <!-- Standard Sign In -->
           <form class="auth-form" id="loginForm">
             <div>
-              <h2 class="card-title">Welcome Back</h2>
-              <div class="card-sub">Sign in to view your personal dashboard, trades, and safety controls.</div>
+              <h2 class="card-title">Login to Trading Account</h2>
+              <div class="card-sub">Sign in to access live quotes, charts, positions, and safety controls.</div>
             </div>
             <label>Email Address
               <input type="email" id="loginEmail" placeholder="you@example.com" required />
@@ -90,7 +90,7 @@
           <form class="auth-form" id="friendRegisterForm" style="display:none;">
             <div>
               <h2 class="card-title">Join With an Invite Code</h2>
-              <div class="card-sub">Your money stays 100% inside your own Deriv account — you can pause anytime with 1 tap.</div>
+              <div class="card-sub">Your funds remain 100% inside your own Deriv account — pause anytime with 1 tap.</div>
             </div>
             <label>Invite Code
               <input type="text" id="regInviteCode" placeholder="LSF-INV-XXXX-XXXX" required />
@@ -106,23 +106,23 @@
             <label>Create Password (min 6 characters)
               <input type="password" id="regPass" minlength="6" required />
             </label>
-            <label>Choose Your Safety Risk Per Trade
+            <label>Risk Per Trade
               <div class="risk-cards" id="regRiskCards">
                 <button type="button" class="risk-card-opt" data-risk="0.25"><strong>Safe · 0.25%</strong>Smallest swings</button>
                 <button type="button" class="risk-card-opt selected" data-risk="0.5"><strong>Balanced · 0.50%</strong>Recommended</button>
-                <button type="button" class="risk-card-opt" data-risk="1.0"><strong>Standard · 1.0%</strong>Maximum allowed</button>
+                <button type="button" class="risk-card-opt" data-risk="1.0"><strong>Standard · 1.0%</strong>Max allowed</button>
               </div>
               <input type="hidden" id="regRiskVal" value="0.5" />
             </label>
-            <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px;">
-              <strong style="font-size:13px;">Connect Your Deriv Account (Optional — can also do later)</strong>
-              <span class="card-sub" style="margin-top:0;">1) Sign in to Deriv &rarr; Settings &rarr; API Token (enable <em>Read + Trade</em> only, never Admin/Payments). 2) Paste Token &amp; App ID below.</span>
+            <div style="background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:10px;display:flex;flex-direction:column;gap:8px;">
+              <strong style="font-size:12.5px;">Connect Your Deriv Account (Optional)</strong>
+              <span class="card-sub" style="margin-top:0;">Deriv &rarr; Settings &rarr; API Token (Read + Trade only, never Admin/Payments).</span>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
                 <label>Deriv Access Token
-                  <input type="password" id="regPat" placeholder="pat_... (optional now)" />
+                  <input type="password" id="regPat" placeholder="pat_... (optional)" />
                 </label>
                 <label>Deriv App ID
-                  <input type="text" id="regAppId" placeholder="App ID (optional now)" />
+                  <input type="text" id="regAppId" placeholder="App ID (optional)" />
                 </label>
               </div>
               <label>Account Type
@@ -137,279 +137,345 @@
               <span>I understand TradeAnalyzerAI is automated software (not financial advice) and past simulations do not guarantee future profits.</span>
             </label>
             <div class="auth-err" id="regErr"></div>
-            <button type="submit" class="btn-approve" id="regSubmitBtn">Create Account &amp; Enter Dashboard</button>
+            <button type="submit" class="btn-approve" id="regSubmitBtn">Create Account &amp; Enter Terminal</button>
           </form>
         </div>
 
         <div class="auth-card">
           <div>
             <span class="badge long">100% NON-CUSTODIAL</span>
-            <h2 class="card-title" style="margin-top:8px;">Your Permanent Safety Promise</h2>
-            <div class="card-sub">Built for peace of mind — even if you have never traded before.</div>
+            <h2 class="card-title" style="margin-top:8px;">Permanent Safety Shield</h2>
+            <div class="card-sub">Built-in broker-level protection that the AI can never override.</div>
           </div>
           <div class="promise-list">
-            <div class="promise-item"><span class="promise-icon">&#10003;</span><div><strong>Funds never leave your Deriv account</strong><div class="card-sub">Tokens are AES-encrypted on our server and never allow withdrawals.</div></div></div>
-            <div class="promise-item"><span class="promise-icon">&#10003;</span><div><strong>Automatic Daily Loss Pause (-3%)</strong><div class="card-sub">If a bad day ever happens, the bot stops automatically until tomorrow.</div></div></div>
-            <div class="promise-item"><span class="promise-icon">&#10003;</span><div><strong>Emergency Total Loss Shield (-10%)</strong><div class="card-sub">Hard account protection that the AI can never override.</div></div></div>
-            <div class="promise-item"><span class="promise-icon">&#10003;</span><div><strong>1-Tap Pause Anytime</strong><div class="card-sub">Pause or resume your personal bot instantly from desktop or phone.</div></div></div>
+            <div class="promise-item"><span class="promise-icon">&#10003;</span><div><strong>Funds never leave your Deriv account</strong><div class="card-sub">AES-encrypted API tokens without withdrawal permissions.</div></div></div>
+            <div class="promise-item"><span class="promise-icon">&#10003;</span><div><strong>Automatic Daily Loss Pause (-3%)</strong><div class="card-sub">Automatically pauses trading for the rest of the day on drawdown.</div></div></div>
+            <div class="promise-item"><span class="promise-icon">&#10003;</span><div><strong>Emergency Total Loss Shield (-10%)</strong><div class="card-sub">Hard account protection enforced deterministically in Python.</div></div></div>
+            <div class="promise-item"><span class="promise-icon">&#10003;</span><div><strong>1-Tap Pause Anytime</strong><div class="card-sub">Stop or resume your bot instantly from mobile or desktop.</div></div></div>
           </div>
         </div>
       </div>
     </div>
   </div>
 
+  <!-- Slide-out Drawer Backdrop (Mobile) -->
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+
   <div class="app-shell">
-    <!-- Desktop Sidebar -->
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-mark"><img src="/static/favicon.svg" alt="TradeAnalyzerAI" /></div>
-        <div>
-          <div class="brand-name">TradeAnalyzerAI</div>
-          <div class="brand-sub">Smart Auto-Trading Assistant</div>
+    <!-- MT5 Slide-out Drawer (Mobile) / Permanent Terminal Rail (Desktop) -->
+    <aside class="sidebar" id="mt5Drawer">
+      <div class="mt5-account-header">
+        <div class="brand-row">
+          <div class="brand-mark"><img src="/static/favicon.svg" alt="TradeAnalyzerAI" /></div>
+          <div style="min-width:0;">
+            <div class="drawer-user-name" id="userNameLabel">Owner Admin</div>
+            <div class="drawer-account-sub" id="userRoleLabel">Deriv Demo · Connecting...</div>
+          </div>
+        </div>
+        <div class="drawer-account-meta">
+          <span class="mt5-acc-tag" id="drawerAccTag">DEMO</span>
+          <span class="drawer-balance mono" id="drawerBalance">—</span>
         </div>
       </div>
+
       <nav class="nav-list">
-        <button class="nav-item active" data-view="command">Live Dashboard</button>
-        <button class="nav-item" data-view="learning">Bot Learning</button>
-        <button class="nav-item" data-view="backtest">Strategy Simulator</button>
-        <button class="nav-item" data-view="vault">Safety &amp; Friends</button>
+        <div class="nav-section-label">Terminal</div>
+        <button class="nav-item active" data-view="quotes">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 16V4m0 0L3 8m4-4l4 4M17 8v12m0 0l4-4m-4 4l-4-4"/></svg>
+          <span>Quotes</span>
+        </button>
+        <button class="nav-item" data-view="chart">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 5v14M9 9h3v6H9zM16 3v18M16 7h3v8h-3zM3 19h18"/></svg>
+          <span>Chart</span>
+        </button>
+        <button class="nav-item" data-view="trade">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>
+          <span>Trade</span>
+          <span class="nav-badge mono" id="navOpenBadge">0</span>
+        </button>
+        <button class="nav-item" data-view="history">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+          <span>History</span>
+        </button>
+        <button class="nav-item" data-view="bot">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="8" width="16" height="11" rx="2"/><path d="M12 2v6M9 13h.01M15 13h.01"/></svg>
+          <span>Bot &amp; Lab</span>
+        </button>
+
+        <div class="sidebar-divider"></div>
+        <div class="nav-section-label">Account &amp; Safety</div>
+        <button class="nav-item" data-view="safety">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span>Manage Accounts &amp; Safety</span>
+        </button>
       </nav>
+
       <div class="sidebar-footer">
         <div class="ws-pill" id="wsStatusPill">
           <span class="dot"></span>
-          <span>Live Market Feed · Ready</span>
+          <span>Deriv Feed · Ready</span>
         </div>
-        <div class="theme-switch" data-theme-switcher title="Choose App Theme (Follow Device, Light, or Dark)">
+        <div class="theme-switch" data-theme-switcher title="Choose App Theme">
           <button type="button" class="theme-btn" data-theme-val="auto">Auto</button>
           <button type="button" class="theme-btn" data-theme-val="light">Light</button>
           <button type="button" class="theme-btn" data-theme-val="dark">Dark</button>
         </div>
-        <div class="user-badge">
-          <div class="avatar" id="userAvatar">OW</div>
-          <div>
-            <div class="user-name" id="userNameLabel">Owner Admin</div>
-            <div class="user-role" id="userRoleLabel">Private · Owner &amp; Friends</div>
-          </div>
-          <button type="button" class="btn-logout" id="logoutBtn" style="display:none;">Sign Out</button>
-        </div>
+        <button type="button" class="btn-logout" id="logoutBtn" style="display:none;">Sign Out</button>
       </div>
     </aside>
 
-    <!-- Main Area -->
+    <!-- Main MT5 Terminal Area -->
     <div class="main-col">
       <header class="topbar">
         <div class="topbar-left">
-          <span class="mobile-brand">TradeAnalyzerAI</span>
-          <div class="mode-switch" id="modeSwitch">
-            <button class="mode-btn" data-mode="1-Tap Approval">Ask Me First</button>
-            <button class="mode-btn active" data-mode="Demo Autonomous">Auto-Trade (Demo)</button>
+          <button type="button" class="drawer-toggle-btn" id="drawerOpenBtn" aria-label="Open menu">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+          </button>
+          <div class="topbar-title-group">
+            <span class="topbar-title" id="topbarTitle">Quotes</span>
+            <span class="topbar-pnl mono" id="topbarFloatingPnl" style="display:none;">0.00</span>
           </div>
         </div>
         <div class="topbar-right">
-          <div class="theme-switch" data-theme-switcher style="display:inline-flex;">
-            <button type="button" class="theme-btn" data-theme-val="auto">Auto</button>
-            <button type="button" class="theme-btn" data-theme-val="light">Light</button>
-            <button type="button" class="theme-btn" data-theme-val="dark">Dark</button>
+          <div class="mode-switch" id="modeSwitch">
+            <button class="mode-btn" data-mode="1-Tap Approval">Ask Me First</button>
+            <button class="mode-btn active" data-mode="Demo Autonomous">Auto-Trade</button>
           </div>
-          <button class="kill-btn" id="killSwitchBtn">STOP ALL TRADING</button>
+          <button type="button" class="icon-btn" id="topRefreshBtn" title="Refresh account &amp; trades">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          </button>
+          <button class="kill-btn" id="killSwitchBtn">STOP ALL</button>
         </div>
       </header>
 
       <main class="content">
-        <!-- VIEW 1: COMMAND CENTER -->
-        <section class="view active" id="view-command">
-          <div class="kpi-grid" id="commandKpis">
-            <div class="card kpi-card">
-              <div class="kpi-label">Demo Balance</div>
-              <div class="kpi-val mono" id="kpiEquity">—</div>
-              <div class="kpi-sub" id="kpiReturn">Connecting to Deriv...</div>
+        <!-- =======================================================
+             VIEW 1: MT5 QUOTES (MARKET WATCH)
+             ======================================================= -->
+        <section class="view active" id="view-quotes">
+          <div class="mt5-status-strip">
+            <div class="mt5-status-left">
+              <span class="live-dot" id="quotesLiveDot"></span>
+              <span id="quotesBotLine">Auto-Trade ON · Watching 8 markets 24/7</span>
             </div>
-            <div class="card kpi-card">
-              <div class="kpi-label">Profit Score (Test)</div>
-              <div class="kpi-val mono" id="kpiPF">—</div>
-              <div class="kpi-sub" id="kpiWinRate">Above 1.0 = profitable</div>
+            <span class="mono muted" id="quotesAccBal">—</span>
+          </div>
+          <div class="quotes-header-row">
+            <span>Symbol</span>
+            <span>Bid</span>
+            <span>Ask</span>
+          </div>
+          <div class="quotes-list" id="quotesList"></div>
+        </section>
+
+        <!-- =======================================================
+             VIEW 2: MT5 FULL-BLEED CHART
+             ======================================================= -->
+        <section class="view" id="view-chart">
+          <div class="chart-toolbar">
+            <div class="chart-toolbar-group">
+              <select class="mt5-select" id="chartSymbolSelect" aria-label="Select symbol">
+                <option value="R_10">Vol 10 (R_10)</option>
+                <option value="R_25">Vol 25 (R_25)</option>
+                <option value="R_100">Vol 100 (R_100)</option>
+                <option value="frxEURUSD">EURUSD</option>
+                <option value="frxGBPUSD">GBPUSD</option>
+                <option value="frxUSDJPY">USDJPY</option>
+                <option value="cryBTCUSD">BTCUSD</option>
+                <option value="frxXAUUSD">XAUUSD (Gold)</option>
+              </select>
+              <div class="tf-strip" id="tfPills">
+                <button class="tf-btn" data-tf="M1">M1</button>
+                <button class="tf-btn active" data-tf="M5">M5</button>
+                <button class="tf-btn" data-tf="M15">M15</button>
+                <button class="tf-btn" data-tf="H1">H1</button>
+                <button class="tf-btn" data-tf="H4">H4</button>
+                <button class="tf-btn" data-tf="D1">D1</button>
+              </div>
             </div>
-            <div class="card kpi-card">
-              <div class="kpi-label">Daily Safety Limit</div>
-              <div class="kpi-val mono" id="kpiDailyRisk">—</div>
-              <div class="bar"><div class="bar-fill cyan" id="kpiDailyBar" style="width: 0%"></div></div>
-            </div>
-            <div class="card kpi-card">
-              <div class="kpi-label">Emergency Loss Shield</div>
-              <div class="kpi-val mono" id="kpiDD">—</div>
-              <div class="bar"><div class="bar-fill emerald" id="kpiDDBar" style="width: 0%"></div></div>
+            <div class="chart-toolbar-group">
+              <span class="live-badge" id="liveBadge"><span class="dot"></span>CONNECTING</span>
+              <label class="leg-toggle" style="font-size:11.5px;">
+                <input type="checkbox" id="toggleOverlays" /> Zones
+              </label>
             </div>
           </div>
 
-          <div class="split-workspace">
-            <!-- Live Candlestick Panel -->
-            <div class="card chart-card">
-              <div class="card-head chart-head-wrap">
-                <div>
-                  <div class="live-title-row">
-                    <h2 class="card-title" id="chartTitle">Volatility 10 · 5m</h2>
-                    <span class="live-badge" id="liveBadge"><span class="dot"></span>CONNECTING</span>
-                    <span class="live-price mono" id="livePrice">—</span>
-                  </div>
-                  <div class="card-sub">Live Market Prices (updates automatically every second)</div>
-                </div>
-                <div class="chart-controls">
-                  <div class="pill-group" id="symbolPills">
-                    <button class="pill active" data-symbol="R_10">Vol 10</button>
-                    <button class="pill" data-symbol="R_25">Vol 25</button>
-                    <button class="pill" data-symbol="R_100">Vol 100</button>
-                    <button class="pill" data-symbol="frxEURUSD">EUR/USD</button>
-                    <button class="pill" data-symbol="frxGBPUSD">GBP/USD</button>
-                    <button class="pill" data-symbol="frxUSDJPY">USD/JPY</button>
-                    <button class="pill" data-symbol="cryBTCUSD">Bitcoin</button>
-                    <button class="pill" data-symbol="frxXAUUSD">Gold</button>
-                  </div>
-                  <div class="pill-group" id="tfPills">
-                    <button class="pill" data-tf="M1" title="1-minute price bars">1m</button>
-                    <button class="pill active" data-tf="M5" title="5-minute price bars">5m</button>
-                    <button class="pill" data-tf="M15" title="15-minute price bars">15m</button>
-                    <button class="pill" data-tf="H1" title="1-hour price bars">1h</button>
-                    <button class="pill" data-tf="H4" title="4-hour price bars">4h</button>
-                    <button class="pill" data-tf="D1" title="Daily price bars">1D</button>
-                  </div>
-                </div>
+          <div class="mt5-chart-stage">
+            <div class="chart-ohlc-hud">
+              <div>
+                <span class="hud-sym" id="chartTitle">Volatility 10 · M5</span>
+                <span class="hud-price mono" id="livePrice">—</span>
               </div>
-              <div class="chart-wrap" id="tvChartContainer"></div>
-              <div class="overlay-legend mono">
-                <span class="leg"><i class="sw cyan"></i>Trade Price</span>
-                <span class="leg"><i class="sw red"></i>Safety Stop (Max Loss)</span>
-                <span class="leg"><i class="sw green"></i>Profit Target</span>
-                <label class="leg-toggle"><input type="checkbox" id="toggleOverlays" /> Show Key Price Zones</label>
-              </div>
+              <div class="hud-ohlc mono" id="chartOhlcText">O — &nbsp; H — &nbsp; L — &nbsp; C —</div>
             </div>
+            <div class="chart-wrap" id="tvChartContainer"></div>
+          </div>
 
-            <!-- Live Bot Status & Trade Decision Card -->
-            <div class="card signal-card">
-              <div class="card-head">
-                <div>
-                  <div class="badge-row">
-                    <span class="badge long" id="sigDir">WAITING</span>
-                    <span class="badge cyan" id="sigSymbol">R_25</span>
-                    <span class="badge status" id="sigStatus">WATCHING MARKET</span>
-                  </div>
-                  <h2 class="card-title" style="margin-top:6px;">Auto-Trading Assistant</h2>
-                </div>
-                <div class="score-ring">
-                  <div class="score-num mono" id="sigScore">—</div>
-                  <div class="score-grade" id="sigGrade">Confidence</div>
-                </div>
-              </div>
+          <div class="chart-footer-bar">
+            <div class="overlay-legend mono">
+              <span class="leg"><i class="sw cyan"></i>Entry</span>
+              <span class="leg"><i class="sw red"></i>SL</span>
+              <span class="leg"><i class="sw green"></i>TP</span>
+            </div>
+            <div class="chart-bot-text" id="chartBotSummary">
+              Watching prices every 5 minutes for a high-confidence setup...
+            </div>
+            <button type="button" class="pill" id="jumpToTradeBtn">View Positions &rarr;</button>
+          </div>
+        </section>
 
-              <div class="lsf-checks">
-                <div class="lsf-item"><span class="lsf-tag">1</span><span id="sigLiq">Connecting to live market...</span></div>
-                <div class="lsf-item"><span class="lsf-tag">2</span><span id="sigStr">Checking overall market direction...</span></div>
-                <div class="lsf-item"><span class="lsf-tag">3</span><span id="sigFlow">Waiting for a high-confidence trade</span></div>
-              </div>
-
-              <div class="price-grid mono">
-                <div class="price-box"><span>Trade Price</span><strong id="sigEntry">—</strong></div>
-                <div class="price-box danger"><span>Safety Stop</span><strong id="sigSL">—</strong></div>
-                <div class="price-box profit"><span>1st Profit Goal</span><strong id="sigTP1">—</strong></div>
-                <div class="price-box profit"><span>Main Profit Goal</span><strong id="sigTP2">—</strong></div>
-              </div>
-
-              <div class="supervisor-box">
-                <div class="sup-label">What the Bot Is Doing Right Now</div>
-                <div class="sup-text" id="sigVerdict">Watching prices every 5 minutes for a safe setup...</div>
-              </div>
-
-              <div class="action-row">
-                <button class="btn-approve" id="btnApprove" disabled>PLACE TRADE</button>
-                <button class="btn-veto" id="btnVeto" disabled>SKIP TRADE</button>
-              </div>
+        <!-- =======================================================
+             VIEW 3: MT5 TRADE (ACCOUNT SUMMARY + POSITIONS)
+             ======================================================= -->
+        <section class="view" id="view-trade">
+          <div class="mt5-summary-list mono">
+            <div class="mt5-kv-row">
+              <span class="mt5-kv-label">Balance:</span>
+              <span class="mt5-kv-dots"></span>
+              <span class="mt5-kv-val" id="kpiEquity">—</span>
+            </div>
+            <div class="mt5-kv-row">
+              <span class="mt5-kv-label">Equity:</span>
+              <span class="mt5-kv-dots"></span>
+              <span class="mt5-kv-val" id="kpiLiveEquity">—</span>
+            </div>
+            <div class="mt5-kv-row">
+              <span class="mt5-kv-label">Account:</span>
+              <span class="mt5-kv-dots"></span>
+              <span class="mt5-kv-val" id="kpiReturn" style="font-size:12px;">Connecting to Deriv...</span>
+            </div>
+            <div class="mt5-kv-row">
+              <span class="mt5-kv-label">Profit Score (Test):</span>
+              <span class="mt5-kv-dots"></span>
+              <span class="mt5-kv-val" id="kpiPF">—</span>
             </div>
           </div>
 
-          <!-- Live Open Trades, Closed History & Backtest Audit Blotter -->
-          <div class="card table-card">
-            <div class="card-head chart-head-wrap">
-              <div class="pill-group" id="blotterTabs">
-                <button class="pill active" data-tab="open">Active Trades (<span id="openCount">0</span>)</button>
-                <button class="pill" data-tab="closed">Past Trades (<span id="closedCount">0</span>)</button>
-                <button class="pill" data-tab="trace">What the Bot Is Thinking</button>
-                <button class="pill" data-tab="backtest">Past Test Results</button>
+          <div class="mt5-shield-strip">
+            <div class="shield-item">
+              <div class="shield-head">
+                <span class="muted">Daily Shield</span>
+                <strong class="mono" id="kpiDailyRisk">0.0% / 3%</strong>
               </div>
-              <div class="chart-controls">
-                <span class="card-sub mono" id="activeRunLabel">—</span>
-                <button class="pill" id="closeAllTradesBtn" style="border-color:var(--coral);color:var(--coral);">Close All</button>
-                <button class="pill" id="refreshTradesBtn">Refresh</button>
+              <div class="bar"><div class="bar-fill cyan" id="kpiDailyBar" style="width: 3%"></div></div>
+            </div>
+            <div class="shield-item">
+              <div class="shield-head">
+                <span class="muted">Total Loss Shield</span>
+                <strong class="mono" id="kpiDD">0.0% / 10%</strong>
+              </div>
+              <div class="bar"><div class="bar-fill emerald" id="kpiDDBar" style="width: 5%"></div></div>
+            </div>
+          </div>
+
+          <div class="mt5-section-bar">
+            <span>Positions (<span id="openCount">0</span>)</span>
+            <div class="mt5-section-actions">
+              <button type="button" class="pill danger" id="closeAllTradesBtn">Close All</button>
+              <button type="button" class="pill" id="refreshTradesBtn">Refresh</button>
+            </div>
+          </div>
+          <div class="mt5-list" id="openTradesList">
+            <div class="mt5-empty-row">Loading your live positions...</div>
+          </div>
+
+          <div class="mt5-section-bar">
+            <span>Auto-Trading Assistant</span>
+            <span class="score-pill mono" id="sigScore">—</span>
+          </div>
+          <div class="mt5-signal-panel">
+            <div class="signal-top">
+              <div class="badge-row">
+                <span class="badge cyan" id="sigDir">WAITING</span>
+                <span class="badge long" id="sigSymbol">R_25</span>
+                <span class="badge status" id="sigStatus">WATCHING MARKET</span>
+              </div>
+              <span class="muted mono" id="sigGrade" style="font-size:11px;">Confidence</span>
+            </div>
+
+            <div class="price-grid mono">
+              <div class="price-box"><span>Entry</span><strong id="sigEntry">—</strong></div>
+              <div class="price-box danger"><span>SL</span><strong id="sigSL">—</strong></div>
+              <div class="price-box profit"><span>TP 1</span><strong id="sigTP1">—</strong></div>
+              <div class="price-box profit"><span>TP 2</span><strong id="sigTP2">—</strong></div>
+            </div>
+
+            <div class="lsf-checks">
+              <div class="lsf-item"><span class="lsf-tag">L</span><span id="sigLiq">Connecting to live market...</span></div>
+              <div class="lsf-item"><span class="lsf-tag">S</span><span id="sigStr">Checking overall market direction...</span></div>
+              <div class="lsf-item"><span class="lsf-tag">F</span><span id="sigFlow">Waiting for a high-confidence setup</span></div>
+            </div>
+
+            <div class="supervisor-box" id="sigVerdict">
+              Watching prices every 5 minutes for a safe setup...
+            </div>
+
+            <div class="action-row">
+              <button class="btn-approve" id="btnApprove" disabled>PLACE TRADE</button>
+              <button class="btn-veto" id="btnVeto" disabled>SKIP TRADE</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- =======================================================
+             VIEW 4: MT5 HISTORY (DEALS + TEST RUNS)
+             ======================================================= -->
+        <section class="view" id="view-history">
+          <div class="mt5-subtabs" id="historyTabs">
+            <button type="button" class="mt5-subtab active" data-htab="deals">Deals (<span id="closedCount">0</span>)</button>
+            <button type="button" class="mt5-subtab" data-htab="backtest">Past Test Results</button>
+          </div>
+
+          <div class="sub-pane active" id="hpane-deals">
+            <div class="mt5-summary-list mono" style="border-bottom:1px solid var(--border);">
+              <div class="mt5-kv-row">
+                <span class="mt5-kv-label">Profit:</span>
+                <span class="mt5-kv-dots"></span>
+                <span class="mt5-kv-val" id="histProfit">0.00</span>
+              </div>
+              <div class="mt5-kv-row">
+                <span class="mt5-kv-label">Total Deals:</span>
+                <span class="mt5-kv-dots"></span>
+                <span class="mt5-kv-val" id="histCount">0</span>
+              </div>
+              <div class="mt5-kv-row">
+                <span class="mt5-kv-label">Win Rate:</span>
+                <span class="mt5-kv-dots"></span>
+                <span class="mt5-kv-val" id="histWinRate">0.0%</span>
+              </div>
+              <div class="mt5-kv-row">
+                <span class="mt5-kv-label">Test Summary:</span>
+                <span class="mt5-kv-dots"></span>
+                <span class="mt5-kv-val" id="kpiWinRate" style="font-size:12px;">—</span>
               </div>
             </div>
 
-            <!-- Open Trades Tab -->
-            <div class="table-scroll blotter-pane" id="pane-open">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Trade #</th>
-                    <th>Market</th>
-                    <th>Direction</th>
-                    <th>Amount Risked</th>
-                    <th>Start Price</th>
-                    <th>Price Now</th>
-                    <th>Profit / Loss Now</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-                <tbody id="openTradesBody">
-                  <tr><td colspan="8" class="muted center">Loading your live Demo trades...</td></tr>
-                </tbody>
-              </table>
+            <div class="mt5-section-bar">
+              <span>Closed Deals</span>
+              <span class="muted mono" id="activeRunLabel">—</span>
             </div>
-
-            <!-- Closed History Tab -->
-            <div class="table-scroll blotter-pane" id="pane-closed" style="display:none;">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Trade #</th>
-                    <th>Trade Summary</th>
-                    <th>Amount Put In</th>
-                    <th>Amount Returned</th>
-                    <th>Final Profit / Loss</th>
-                    <th>Closed (Nigeria Time)</th>
-                  </tr>
-                </thead>
-                <tbody id="closedTradesBody">
-                  <tr><td colspan="6" class="muted center">Loading your past Demo trades...</td></tr>
-                </tbody>
-              </table>
+            <div class="mt5-list" id="closedTradesList">
+              <div class="mt5-empty-row">Loading your past trades...</div>
             </div>
+          </div>
 
-            <!-- Bot Analysis Trace Tab -->
-            <div class="table-scroll blotter-pane" id="pane-trace" style="display:none;">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Time (Nigeria)</th>
-                    <th>Step</th>
-                    <th>What the Bot Noticed</th>
-                  </tr>
-                </thead>
-                <tbody id="analysisTraceBody">
-                  <tr><td colspan="3" class="muted center">Waiting for the bot's next market check...</td></tr>
-                </tbody>
-              </table>
+          <div class="sub-pane" id="hpane-backtest">
+            <div class="mt5-section-bar">
+              <span>Simulated Backtest Trades</span>
             </div>
-
-            <!-- Backtest Trades Tab -->
-            <div class="table-scroll blotter-pane" id="pane-backtest" style="display:none;">
+            <div class="table-scroll">
               <table class="data-table">
                 <thead>
                   <tr>
                     <th>#</th>
                     <th>Time Closed</th>
                     <th>Direction</th>
-                    <th>Start Price</th>
-                    <th>Exit Price</th>
-                    <th>How It Ended</th>
-                    <th>Reward vs Risk</th>
-                    <th>Profit / Loss</th>
+                    <th>Entry</th>
+                    <th>Exit</th>
+                    <th>Result</th>
+                    <th>R:R</th>
+                    <th>Profit</th>
                   </tr>
                 </thead>
                 <tbody id="recentTradesBody">
@@ -420,276 +486,250 @@
           </div>
         </section>
 
-        <!-- VIEW 2: AUTONOMOUS BOT LEARNING -->
-        <section class="view" id="view-learning">
-          <div class="card">
-            <div class="card-head chart-head-wrap">
-              <div>
-                <h2 class="card-title">Autonomous Self-Learning Engine</h2>
-                <div class="card-sub" id="learnSubtitle">Reviews past wins &amp; losses every 6 hours, tests improvements on unseen data, and auto-applies verified rules (Safety Limits stay locked).</div>
-              </div>
-              <div class="chart-controls">
-                <span class="badge long">AUTO-LEARNING ON</span>
-                <button class="btn-primary sm" id="runLearnBtn">Run Learning Cycle Now</button>
-              </div>
-            </div>
+        <!-- =======================================================
+             VIEW 5: BOT & LAB (LEARNING | SIMULATOR | JOURNAL)
+             ======================================================= -->
+        <section class="view" id="view-bot">
+          <div class="mt5-subtabs" id="botSubTabs">
+            <button type="button" class="mt5-subtab active" data-btab="learning">Learning</button>
+            <button type="button" class="mt5-subtab" data-btab="simulator">Simulator</button>
+            <button type="button" class="mt5-subtab" data-btab="journal">Journal</button>
           </div>
 
-          <div class="card">
-            <div class="card-head">
+          <!-- BOT SUB-PANE 1: SELF-LEARNING -->
+          <div class="sub-pane active" id="bpane-learning">
+            <div class="mt5-status-strip">
               <div>
-                <h2 class="card-title">Full Trading Rules (Plain English Playbook)</h2>
-                <div class="card-sub">Exactly how the bot decides when to buy, sell, or stay out</div>
+                <strong style="font-size:13px;">Autonomous Self-Learning Engine</strong>
+                <div class="card-sub" id="learnSubtitle">Reviews past wins &amp; losses every 6 hours and promotes verified rules.</div>
               </div>
-              <span class="badge cyan">5-STEP SYSTEM</span>
+              <button class="btn-primary sm" id="runLearnBtn">Run Learning Cycle</button>
+            </div>
+
+            <div class="mt5-section-bar">
+              <span>5-Step Trading Rules (Plain English)</span>
+              <span class="badge cyan">ACTIVE</span>
             </div>
             <div class="risk-list" id="coreRulesList">
-              <div class="muted" style="font-size:13px;">Loading rules...</div>
+              <div class="mt5-empty-row">Loading rules...</div>
             </div>
-          </div>
 
-          <div class="card">
-            <div class="card-head">
-              <div>
-                <h2 class="card-title">What the Bot Has Learned So Far</h2>
-                <div class="card-sub">Plain-English summary of wins to maintain and mistakes to avoid</div>
-              </div>
-            </div>
+            <div class="mt5-section-bar"><span>Lessons Learned</span></div>
             <div class="risk-list" id="lessonsLearnedList">
-              <div class="muted" style="font-size:13px;">Loading lessons...</div>
+              <div class="mt5-empty-row">Loading lessons...</div>
             </div>
+
+            <div class="mt5-section-bar"><span>What Is Working (Keep Doing)</span></div>
+            <div class="risk-list" id="workingList">
+              <div class="mt5-empty-row">Loading insights...</div>
+            </div>
+
+            <div class="mt5-section-bar"><span>Where It Failed (Fix / Avoid)</span></div>
+            <div class="risk-list" id="failingList">
+              <div class="mt5-empty-row">Loading insights...</div>
+            </div>
+
+            <div class="mt5-section-bar"><span>Active Market Rules</span></div>
+            <div class="risk-list" id="learnedProfilesList"></div>
+
+            <div class="mt5-section-bar"><span>Self-Correction History</span></div>
+            <div class="risk-list" id="learnHistoryList"></div>
           </div>
 
-          <div class="split-workspace equal">
-            <div class="card">
-              <div class="card-head">
+          <!-- BOT SUB-PANE 2: STRATEGY SIMULATOR -->
+          <div class="sub-pane" id="bpane-simulator">
+            <div class="mt5-section-bar">
+              <span>Strategy Tester (Past 6 Months Replay)</span>
+            </div>
+            <div class="mt5-form-box">
+              <form class="bt-form" id="backtestForm">
+                <label>Symbol
+                  <select id="btSymbol">
+                    <option value="R_10">Volatility 10</option>
+                    <option value="R_25">Volatility 25</option>
+                    <option value="R_75">Volatility 75</option>
+                    <option value="R_100">Volatility 100</option>
+                    <option value="frxEURUSD">EURUSD</option>
+                    <option value="frxGBPUSD">GBPUSD</option>
+                    <option value="frxUSDJPY">USDJPY</option>
+                    <option value="cryBTCUSD">BTCUSD</option>
+                    <option value="frxXAUUSD">XAUUSD (Gold)</option>
+                  </select>
+                </label>
+                <label>Entry Mode
+                  <select id="btEntryMode">
+                    <option value="LIMIT_RETRACE">Pullback Limit</option>
+                    <option value="MARKET">Instant Market</option>
+                  </select>
+                </label>
+                <label>Min Score (%)
+                  <input type="number" id="btMinScore" value="75" min="55" max="95" step="5" />
+                </label>
+                <label>TP2 Target (R)
+                  <input type="number" id="btTp2" value="2.0" min="1.5" max="5.0" step="0.5" />
+                </label>
+                <label class="chk-label">
+                  <input type="checkbox" id="btEma" checked /> Trend Filter
+                </label>
+                <label class="chk-label">
+                  <input type="checkbox" id="btSession" checked /> Session Filter
+                </label>
+                <button type="submit" class="btn-primary" id="btRunBtn">Start Simulation</button>
+              </form>
+            </div>
+
+            <!-- Live Streaming Progress -->
+            <div id="btLiveCard" style="display:none;border-bottom:1px solid var(--border);">
+              <div class="mt5-status-strip">
                 <div>
-                  <h2 class="card-title">What Is Working (Keep Doing)</h2>
-                  <div class="card-sub">Patterns with strong win rates &amp; positive profit</div>
+                  <strong id="btLiveTitle">Simulation Running...</strong>
+                  <div class="card-sub" id="btLiveMsg">Starting 6-month price replay...</div>
                 </div>
-                <span class="badge long">SUCCESS</span>
-              </div>
-              <div class="risk-list" id="workingList">
-                <div class="muted" style="font-size:13px;">Loading learning insights...</div>
-              </div>
-            </div>
-
-            <div class="card">
-              <div class="card-head">
-                <div>
-                  <h2 class="card-title">Where It Failed (Fix / Avoid)</h2>
-                  <div class="card-sub">Weak patterns the bot automatically tightens or skips</div>
-                </div>
-                <span class="badge short">FIXES</span>
-              </div>
-              <div class="risk-list" id="failingList">
-                <div class="muted" style="font-size:13px;">Loading learning insights...</div>
-              </div>
-            </div>
-          </div>
-
-          <div class="split-workspace equal">
-            <div class="card">
-              <div class="card-head">
-                <h2 class="card-title">Active Learned Rules Per Market</h2>
-              </div>
-              <div class="risk-list mono" id="learnedProfilesList"></div>
-            </div>
-
-            <div class="card">
-              <div class="card-head">
-                <h2 class="card-title">Autonomous Self-Correction History</h2>
-              </div>
-              <div class="risk-list" id="learnHistoryList"></div>
-            </div>
-          </div>
-        </section>
-
-        <!-- VIEW 3: STRATEGY SIMULATOR -->
-        <section class="view" id="view-backtest">
-          <div class="card control-card">
-            <div class="card-head">
-              <div>
-                <h2 class="card-title">Strategy Simulator (Test on Past 6 Months)</h2>
-                <div class="card-sub">Watch the bot replay 6 months of real past market prices trade-by-trade before risking any money</div>
-              </div>
-            </div>
-            <form class="bt-form" id="backtestForm">
-              <label>Market to Test
-                <select id="btSymbol">
-                  <option value="R_10">Volatility 10 (24/7 Index)</option>
-                  <option value="R_25">Volatility 25 (24/7 Index)</option>
-                  <option value="R_75">Volatility 75 (24/7 Index)</option>
-                  <option value="R_100">Volatility 100 (24/7 Index)</option>
-                  <option value="frxEURUSD">EUR / USD (Euro vs Dollar)</option>
-                  <option value="frxGBPUSD">GBP / USD (Pound vs Dollar)</option>
-                  <option value="frxUSDJPY">USD / JPY (Dollar vs Yen)</option>
-                  <option value="cryBTCUSD">Bitcoin / USD (24/7 Crypto)</option>
-                  <option value="frxXAUUSD">Gold / USD</option>
-                </select>
-              </label>
-              <label>How to Enter Trades
-                <select id="btEntryMode">
-                  <option value="LIMIT_RETRACE">Wait for Better Price (Pullback)</option>
-                  <option value="MARKET">Enter Right Away (Instant)</option>
-                </select>
-              </label>
-              <label>Minimum Confidence (%)
-                <input type="number" id="btMinScore" value="75" min="55" max="95" step="5" />
-              </label>
-              <label>Profit Goal (× Amount Risked)
-                <input type="number" id="btTp2" value="2.0" min="1.5" max="5.0" step="0.5" />
-              </label>
-              <label class="chk-label">
-                <input type="checkbox" id="btEma" checked /> Only Trade With Main Trend
-              </label>
-              <label class="chk-label">
-                <input type="checkbox" id="btSession" checked /> Only Trade During Busy Hours
-              </label>
-              <button type="submit" class="btn-primary" id="btRunBtn">Start Simulation</button>
-            </form>
-          </div>
-
-          <!-- Live Simulation Progress Panel -->
-          <div class="card bt-live-card" id="btLiveCard" style="display:none;">
-            <div class="card-head chart-head-wrap">
-              <div>
-                <div class="live-title-row">
-                  <h2 class="card-title" id="btLiveTitle">Simulation Running...</h2>
+                <div style="display:flex;align-items:center;gap:8px;">
                   <span class="live-badge connected" id="btLiveBadge"><span class="dot"></span>LIVE REPLAY</span>
+                  <strong class="mono pos" id="btLivePct">0%</strong>
                 </div>
-                <div class="card-sub" id="btLiveMsg">Starting 6-month price replay...</div>
               </div>
-              <div class="mono bt-pct-label" id="btLivePct">0%</div>
+              <div class="bar" style="border-radius:0;height:5px;">
+                <div class="bar-fill cyan" id="btLiveBar" style="width: 0%"></div>
+              </div>
+              <div class="bt-live-stats mono">
+                <div class="bt-stat-box"><span>Equity</span><strong id="btLiveEquity">$1,000.00</strong></div>
+                <div class="bt-stat-box"><span>Profit</span><strong id="btLivePnl">$0.00</strong></div>
+                <div class="bt-stat-box"><span>Deals</span><strong id="btLiveTrades">0</strong></div>
+                <div class="bt-stat-box"><span>Win Rate</span><strong id="btLiveWr">0% (0W/0L)</strong></div>
+              </div>
+              <div class="bt-live-feed" id="btLiveFeed">
+                <div class="mt5-empty-row">Waiting for the first simulated trade...</div>
+              </div>
             </div>
-            <div class="bar bt-progress-bar">
-              <div class="bar-fill cyan" id="btLiveBar" style="width: 0%"></div>
-            </div>
-            <div class="bt-live-stats mono">
-              <div class="bt-stat-box"><span>Test Balance Now</span><strong id="btLiveEquity">$1,000.00</strong></div>
-              <div class="bt-stat-box"><span>Profit / Loss</span><strong id="btLivePnl">$0.00</strong></div>
-              <div class="bt-stat-box"><span>Simulated Trades</span><strong id="btLiveTrades">0</strong></div>
-              <div class="bt-stat-box"><span>Win Rate</span><strong id="btLiveWr">0% (0W / 0L)</strong></div>
-            </div>
-            <div class="bt-live-feed" id="btLiveFeed">
-              <div class="muted" style="font-size:12px;">Waiting for the first simulated trade...</div>
+
+            <div class="sim-grid">
+              <div class="sim-pane">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <strong style="font-size:13px;">Balance Curve</strong>
+                  <select id="reportSelect" class="report-select"></select>
+                </div>
+                <div class="sim-canvas-wrap">
+                  <canvas id="equityCanvas"></canvas>
+                </div>
+              </div>
+              <div class="sim-pane">
+                <strong style="font-size:13px;">Monthly Profit / Loss</strong>
+                <div class="monthly-grid" id="monthlyGrid"></div>
+              </div>
             </div>
           </div>
 
-          <div class="split-workspace">
-            <div class="card chart-card">
-              <div class="card-head">
-                <h2 class="card-title">Account Balance Over Time</h2>
-                <select id="reportSelect" class="report-select"></select>
-              </div>
-              <div class="chart-wrap">
-                <canvas id="equityCanvas"></canvas>
-              </div>
+          <!-- BOT SUB-PANE 3: MT5 JOURNAL (BOT ANALYSIS TRACE) -->
+          <div class="sub-pane" id="bpane-journal">
+            <div class="mt5-section-bar">
+              <span>Live Bot Journal (What the Bot Is Thinking)</span>
             </div>
-            <div class="card">
-              <div class="card-head">
-                <h2 class="card-title">Profit &amp; Loss Each Month</h2>
-              </div>
-              <div class="monthly-grid" id="monthlyGrid"></div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Time (WAT)</th>
+                    <th>Stage</th>
+                    <th>Message</th>
+                  </tr>
+                </thead>
+                <tbody id="analysisTraceBody">
+                  <tr><td colspan="3" class="muted center">Waiting for the bot's next market check...</td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
         </section>
 
-        <!-- VIEW 4: SAFETY SHIELD & FRIENDS -->
-        <section class="view" id="view-vault">
-          <div class="split-workspace equal">
-            <div class="card">
-              <div class="card-head">
-                <div>
-                  <h2 class="card-title">Permanent Safety Shield (Locked)</h2>
-                  <div class="card-sub">The bot can never break or change these safety rules</div>
-                </div>
-                <span class="badge long">ALWAYS ON</span>
-              </div>
-              <div class="risk-list mono" id="riskConfigList"></div>
-              <button class="kill-btn full" id="killSwitchBtn2" style="margin-top:16px;">
-                EMERGENCY STOP ALL TRADING
-              </button>
-            </div>
-
-            <div class="card" id="ownerFriendsCard">
-              <div class="card-head">
-                <div>
-                  <h2 class="card-title">Private Friends Invite List</h2>
-                  <div class="card-sub">Create a single-use link to invite a friend — each friend gets their own private login and encrypted Deriv vault</div>
-                </div>
-                <button type="button" class="btn-primary sm" id="genInviteBtn">+ Invite Code</button>
-              </div>
-              <div class="invite-list" id="inviteCodesList"></div>
-              <h3 class="sub-heading">Connected Friends</h3>
-              <div class="member-list" id="membersList"></div>
-            </div>
+        <!-- =======================================================
+             VIEW 6: MANAGE ACCOUNTS, SAFETY SHIELD & FRIENDS (DRAWER)
+             ======================================================= -->
+        <section class="view" id="view-safety">
+          <div class="mt5-section-bar">
+            <span>Permanent Safety Shield (Locked)</span>
+            <span class="badge long">ALWAYS ON</span>
+          </div>
+          <div class="risk-list mono" id="riskConfigList"></div>
+          <div style="padding:12px 16px;border-bottom:1px solid var(--border);">
+            <button class="kill-btn full" id="killSwitchBtn2">EMERGENCY STOP ALL TRADING</button>
           </div>
 
-          <!-- Personal Friend Controls & Broker Connection Card -->
-          <div class="card" id="mySettingsCard">
-            <div class="card-head">
-              <div>
-                <h2 class="card-title">My Personal Risk, Phone Alerts &amp; Deriv Broker</h2>
-                <div class="card-sub">Adjust your own risk per trade, link Telegram alerts, or connect/update your personal Deriv account (encrypted with AES on the server).</div>
-              </div>
-              <span class="badge cyan" id="myBrokerBadge">ACCOUNT SETTINGS</span>
-            </div>
-            <form class="bt-form" id="mySettingsForm" style="margin-bottom:16px;">
+          <div class="mt5-section-bar">
+            <span>My Personal Risk, Alerts &amp; Deriv Broker</span>
+            <span class="badge cyan" id="myBrokerBadge">ACCOUNT</span>
+          </div>
+          <div class="mt5-form-box">
+            <form class="bt-form" id="mySettingsForm" style="margin-bottom:14px;">
               <label>My Risk Per Trade (%)
                 <select id="myRiskSelect">
-                  <option value="0.25">Safe · 0.25% per trade</option>
-                  <option value="0.5" selected>Balanced · 0.50% per trade</option>
-                  <option value="0.75">Moderate · 0.75% per trade</option>
+                  <option value="0.25">Safe · 0.25%</option>
+                  <option value="0.5" selected>Balanced · 0.50%</option>
+                  <option value="0.75">Moderate · 0.75%</option>
                   <option value="1.0">Standard · 1.00% max</option>
                 </select>
               </label>
-              <label>Telegram Chat ID (for personal phone alerts)
-                <input type="text" id="myTelegramId" placeholder="Optional e.g. 123456789" style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font-size:13px;" />
+              <label>Telegram Chat ID
+                <input type="text" id="myTelegramId" placeholder="Optional e.g. 123456789" />
               </label>
               <button type="submit" class="btn-primary" id="mySettingsBtn">Save My Settings</button>
             </form>
-            <div id="mySettingsFeedback" class="card-sub" style="margin-bottom:12px;"></div>
+            <div id="mySettingsFeedback" class="card-sub" style="margin-bottom:14px;"></div>
 
             <form class="bt-form" id="joinVaultForm">
               <label>Deriv Access Token (pat_...)
-                <input type="password" id="joinPat" placeholder="pat_..." required style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font-size:13px;" />
+                <input type="password" id="joinPat" placeholder="pat_..." required />
               </label>
               <label>Deriv Native App ID
-                <input type="text" id="joinAppId" placeholder="Your Native App ID" required style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font-size:13px;" />
+                <input type="text" id="joinAppId" placeholder="Native App ID" required />
               </label>
               <label>Account Type
                 <select id="joinMode">
-                  <option value="demo">Demo Account (Recommended)</option>
+                  <option value="demo">Demo Account</option>
                   <option value="real">Real Live Account</option>
                 </select>
               </label>
-              <button type="submit" class="btn-approve" id="joinSubmitBtn">Verify &amp; Save My Deriv Broker</button>
+              <button type="submit" class="btn-approve" id="joinSubmitBtn">Verify &amp; Save Deriv Broker</button>
             </form>
-            <div id="joinFeedback" class="card-sub" style="margin-top:10px;"></div>
+            <div id="joinFeedback" class="card-sub" style="margin-top:8px;"></div>
+          </div>
+
+          <div id="ownerFriendsCard">
+            <div class="mt5-section-bar">
+              <span>Private Friends &amp; Invite Codes</span>
+              <button type="button" class="btn-primary sm" id="genInviteBtn">+ Invite Code</button>
+            </div>
+            <div class="invite-list" id="inviteCodesList"></div>
+            <div class="mt5-section-bar"><span>Connected Friends</span></div>
+            <div class="member-list" id="membersList"></div>
           </div>
         </section>
       </main>
     </div>
   </div>
 
-  <!-- Mobile Bottom Tab Bar -->
-  <nav class="mobile-tabs" aria-label="Mobile navigation">
-    <button class="mob-tab active" data-view="command">
+  <!-- Exact MT5 5-Tab Bottom Navigation Bar (Mobile) -->
+  <nav class="mobile-tabs" aria-label="MT5 navigation">
+    <button class="mob-tab active" data-view="quotes">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 16V4m0 0L3 8m4-4l4 4M17 8v12m0 0l4-4m-4 4l-4-4"/></svg>
+      <span>Quotes</span>
+    </button>
+    <button class="mob-tab" data-view="chart">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 5v14M9 9h3v6H9zM16 3v18M16 7h3v8h-3zM3 19h18"/></svg>
+      <span>Chart</span>
+    </button>
+    <button class="mob-tab" data-view="trade">
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>
-      <span>Live</span>
+      <span>Trade</span>
     </button>
-    <button class="mob-tab" data-view="learning">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>
-      <span>Learning</span>
+    <button class="mob-tab" data-view="history">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+      <span>History</span>
     </button>
-    <button class="mob-tab" data-view="backtest">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 15v-4M12 15V9M17 15v-2"/></svg>
-      <span>Simulator</span>
-    </button>
-    <button class="mob-tab" data-view="vault">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-      <span>Safety</span>
+    <button class="mob-tab" data-view="bot">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="8" width="16" height="11" rx="2"/><path d="M12 2v6M9 13h.01M15 13h.01"/></svg>
+      <span>Bot</span>
     </button>
   </nav>
 

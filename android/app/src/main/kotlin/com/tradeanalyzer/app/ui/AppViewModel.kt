@@ -39,6 +39,7 @@ data class AppUiState(
     val executionMode: String = "Demo Autonomous",
     val account: AccountSummary = AccountSummary(connected = false),
     val selectedSymbol: String = "cryBTCUSD",
+    val selectedTimeframe: String = "M5",
     val candles: List<CandlePoint> = emptyList(),
     val scanners: Map<String, ScannerInfo> = emptyMap(),
     val openTrades: List<OpenTrade> = emptyList(),
@@ -212,10 +213,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun selectSymbol(symbol: String) {
         _ui.update { it.copy(selectedSymbol = symbol) }
         viewModelScope.launch {
-            runCatching { api.getCandles(symbol, 75) }.onSuccess { bars ->
+            runCatching { api.getCandles(symbol, 200) }.onSuccess { bars ->
                 _ui.update { it.copy(candles = bars) }
             }
         }
+    }
+
+    fun selectTimeframe(tf: String) {
+        _ui.update { it.copy(selectedTimeframe = tf) }
     }
 
     fun refreshDashboard(forceRefresh: Boolean = false) {
@@ -240,7 +245,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { api.getLiveScanners(sym) }.onSuccess { sc ->
                 _ui.update { it.copy(scanners = sc) }
             }
-            runCatching { api.getCandles(sym, 75) }.onSuccess { bars ->
+            runCatching { api.getCandles(sym, 200) }.onSuccess { bars ->
                 _ui.update { it.copy(candles = bars) }
             }
         }

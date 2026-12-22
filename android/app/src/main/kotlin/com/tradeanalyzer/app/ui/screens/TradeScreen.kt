@@ -1,0 +1,455 @@
+package com.tradeanalyzer.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PauseCircle
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tradeanalyzer.app.data.AccountSummary
+import com.tradeanalyzer.app.data.OpenTrade
+import com.tradeanalyzer.app.data.PlainEnglish
+import com.tradeanalyzer.app.data.UserProfile
+import com.tradeanalyzer.app.ui.AppUiState
+import com.tradeanalyzer.app.ui.theme.LocalBrandColors
+import com.tradeanalyzer.app.ui.theme.ThemeMode
+import com.tradeanalyzer.app.ui.theme.TradeAnalyzerTheme
+import kotlin.math.abs
+
+@Composable
+fun TradeScreen(
+    state: AppUiState,
+    onOpenDrawer: () -> Unit,
+    onRefresh: () -> Unit,
+    onToggleOwnerMode: () -> Unit,
+    onTogglePauseOrStop: () -> Unit,
+    onCloseTrade: (Long) -> Unit,
+    onOpenSafety: () -> Unit,
+) {
+    val c = LocalBrandColors.current
+    val user = state.user
+    val isOwner = user?.isOwner == true
+    val isPaused = if (isOwner) state.emergencyStop else (user?.active == false)
+    val acc = state.account
+    val openPnl = state.openTrades.sumOf { it.profit }
+    val liveEquity = acc.balance + openPnl
+    val pnlColor = if (openPnl >= 0) c.mt5Blue else c.mt5Red
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.bg),
+    ) {
+        // 1. Signature MT5 Trade Top Bar with Floating P/L
+        Mt5TopBar(
+            title = "Trade",
+            onOpenDrawer = onOpenDrawer,
+            titleTrail = {
+                Text(
+                    text = "${if (openPnl >= 0) "+" else "-"}${"%.2f".format(abs(openPnl))} ${acc.currency}",
+                    color = pnlColor,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFamily = FontFamily.Monospace,
+                )
+            },
+            actions = {
+                IconButton(onClick = onRefresh) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh Trade",
+                        tint = c.textPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            },
+        )
+
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            // 2. Signature MT5 Dotted Account Summary Block
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(c.bg)
+                        .padding(vertical = 8.dp),
+                ) {
+                    Mt5KvRow(
+                        label = "Balance",
+                        value = if (acc.connected) "$${"%,.2f".format(acc.balance)}" else "Not Connected",
+                    )
+                    Mt5KvRow(
+                        label = "Equity",
+                        value = if (acc.connected) "$${"%,.2f".format(liveEquity)}" else "—",
+                        valueColor = if (acc.connected) pnlColor else c.textMuted,
+                    )
+                    Mt5KvRow(
+                        label = "Account",
+                        value = if (acc.connected) {
+                            "${acc.accountType.uppercase()} · ${acc.accountId}"
+                        } else {
+                            "Tap Safety to connect"
+                        },
+                        valueColor = if (acc.connected) c.mt5Green else c.mt5Blue,
+                    )
+                    Mt5KvRow(
+                        label = "Risk / Trade",
+                        value = "${user?.riskPct ?: 0.5}%",
+                    )
+                }
+                HorizontalDivider(color = c.border, thickness = 1.dp)
+            }
+
+            // 3. Flat Safety Shield Progress Strip
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(c.surface)
+                        .clickable { onOpenSafety() }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Mt5ShieldBar(
+                        label = "Daily Shield",
+                        value = "0.0% / 3%",
+                        progress = 0.04f,
+                        color = c.mt5Blue,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Mt5ShieldBar(
+                        label = "Total Shield",
+                        value = "Safe / 10%",
+                        progress = 0.10f,
+                        color = c.mt5Green,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                HorizontalDivider(color = c.border, thickness = 1.dp)
+            }
+
+            // 4. Flat 2-Button MT5 Bot Control Bar
+            item {
+                val autoOn = state.executionMode == "Demo Autonomous"
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(c.bg)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = { if (isOwner) onToggleOwnerMode() else onOpenSafety() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = c.mt5Blue,
+                            contentColor = Color.White,
+                        ),
+                        shape = RoundedCornerShape(5.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 11.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(Color.White),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (isOwner) {
+                                if (autoOn) "Auto-Trade: ON" else "Ask Me First"
+                            } else {
+                                "Risk: ${user?.riskPct ?: 0.5}%"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                        )
+                    }
+
+                    Button(
+                        onClick = onTogglePauseOrStop,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isPaused) c.mt5Green else c.mt5Red,
+                            contentColor = Color.White,
+                        ),
+                        shape = RoundedCornerShape(5.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 11.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.PauseCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = when {
+                                isOwner && isPaused -> "RESUME ALL"
+                                isOwner -> "STOP ALL"
+                                isPaused -> "RESUME BOT"
+                                else -> "PAUSE BOT"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                HorizontalDivider(color = c.border, thickness = 1.dp)
+            }
+
+            // 5. Positions Section Header
+            item {
+                Mt5SectionBar(
+                    title = "Positions (${state.openTrades.size})",
+                    trailing = {
+                        Mt5TagPill(
+                            text = if (isPaused) "PAUSED" else "SCANNING",
+                            color = if (isPaused) c.mt5Red else c.mt5Blue,
+                        )
+                    },
+                )
+            }
+
+            // 6. Edge-to-Edge MT5 Open Position Rows
+            if (state.openTrades.isEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 26.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "No open positions",
+                            color = c.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (isPaused) {
+                                "Bot is paused — no new trades will be placed until resumed."
+                            } else {
+                                "Scanning ${state.scanners.size.coerceAtLeast(7)} markets for 75%+ confidence setups."
+                            },
+                            color = c.textMuted,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    HorizontalDivider(color = c.border, thickness = 1.dp)
+                }
+            } else {
+                items(state.openTrades, key = { it.contractId }) { trade ->
+                    Mt5OpenPositionRow(
+                        trade = trade,
+                        onClose = { onCloseTrade(trade.contractId) },
+                    )
+                    HorizontalDivider(color = c.border, thickness = 0.8.dp)
+                }
+            }
+
+            // 7. Live Scanner Telemetry Section
+            item {
+                val scanner = state.scanners[state.selectedSymbol]
+                Mt5SectionBar(title = "Bot Status · ${mt5SymbolSpec(state.selectedSymbol).code}")
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "H1 Trend: ${PlainEnglish.trendLabel(scanner?.bias ?: "NEUTRAL")} · ${scanner?.activeZones ?: 0} price zones",
+                        color = c.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Every position is automatically protected by a broker-side Stop Loss, Take Profit, -3% Daily Shield, and -10% Kill-Switch.",
+                        color = c.textMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Mt5ShieldBar(
+    label: String,
+    value: String,
+    progress: Float,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalBrandColors.current
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(text = label, color = c.textMuted, fontSize = 11.sp)
+            Text(
+                text = value,
+                color = c.textPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+        LinearProgressIndicator(
+            progress = { progress.coerceIn(0f, 1f) },
+            color = color,
+            trackColor = c.border,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp)),
+        )
+    }
+}
+
+@Composable
+private fun Mt5OpenPositionRow(
+    trade: OpenTrade,
+    onClose: () -> Unit,
+) {
+    val c = LocalBrandColors.current
+    val isBuy = trade.contractType.uppercase().contains("UP")
+    val dirColor = if (isBuy) c.mt5Blue else c.mt5Red
+    val pnlColor = if (trade.profit >= 0) c.mt5Blue else c.mt5Red
+    val spec = mt5SymbolSpec(trade.symbol)
+    val entryStr = trade.entrySpot?.let { formatMt5Price(trade.symbol, it) } ?: "—"
+    val curStr = trade.currentSpot?.let { formatMt5Price(trade.symbol, it) } ?: "—"
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(c.bg)
+            .padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "${spec.code},",
+                    color = c.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "${if (isBuy) "buy" else "sell"} $${"%.2f".format(trade.buyPrice)}",
+                    color = dirColor,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+            Text(
+                text = "$entryStr → $curStr  (${"%.1f".format(trade.profitPct)}%)",
+                color = c.textMuted,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "${if (trade.profit >= 0) "+" else "-"}${"%.2f".format(abs(trade.profit))}",
+                color = pnlColor,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = FontFamily.Monospace,
+            )
+            Surface(
+                color = c.mt5Red.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(3.dp),
+                modifier = Modifier
+                    .border(1.dp, c.mt5Red.copy(alpha = 0.45f), RoundedCornerShape(3.dp))
+                    .clickable { onClose() },
+            ) {
+                Text(
+                    text = "Close",
+                    color = c.mt5Red,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
+    }
+}
+
+@Preview(name = "MT5 Trade Dark", showBackground = true, widthDp = 390, heightDp = 780)
+@Composable
+private fun TradeDarkPreview() {
+    TradeAnalyzerTheme(ThemeMode.DARK) {
+        TradeScreen(
+            state = AppUiState(
+                user = UserProfile("1", "owner@ai.com", "Alex Owner", "owner", true, 0.5, "Demo Autonomous", "demo", "VRTC93666948", "USD", 1248.50, true, null),
+                account = AccountSummary(true, "VRTC93666948", "demo", "USD", 1248.50),
+                openTrades = listOf(
+                    OpenTrade(9001, "cryBTCUSD", "MULTUP", 20.0, 45210.0, 45586.92, 18.40, 92.0),
+                    OpenTrade(9002, "frxEURUSD", "MULTDOWN", 15.0, 1.08490, 1.08530, -3.15, -21.0),
+                ),
+            ),
+            onOpenDrawer = {},
+            onRefresh = {},
+            onToggleOwnerMode = {},
+            onTogglePauseOrStop = {},
+            onCloseTrade = {},
+            onOpenSafety = {},
+        )
+    }
+}
