@@ -978,6 +978,14 @@ if WEB_DIR.exists():
     app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def serve_favicon() -> FileResponse:
+    icon = WEB_DIR / "favicon.svg"
+    if not icon.exists():
+        raise HTTPException(status_code=404, detail="Favicon not found")
+    return FileResponse(icon, media_type="image/svg+xml")
+
+
 @app.get("/")
 def serve_index() -> FileResponse:
     index = WEB_DIR / "index.html"
