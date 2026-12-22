@@ -299,10 +299,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var learnPollJob: Job? = null
+
     fun loadLearning() {
         viewModelScope.launch {
             runCatching { api.getLearningReport() }.onSuccess { rep ->
-                _ui.update { it.copy(learning = rep) }
+                _ui.update { it.copy(learning = rep, learningBusy = rep.running) }
+                if (rep.running) startLearningPolling()
+            }
+        }
+    }
+
+    private fun startLearningPolling() {
+        if (learnPollJob?.isActive == true) return
+        learnPollJob = viewModelScope.launch {
+            while (isActive) {
+                delay(5_000)
+                val rep = runCatching { api.getLearningReport() }.getOrNull() ?: continue
+                _ui.update { it.copy(learning = rep, learningBusy = rep.running) }
+                if (!rep.running) {
+                    _ui.update { it.copy(bannerMessage = "Autonomous learning cycle complete!") }
+                    break
+                }
             }
         }
     }
@@ -313,7 +331,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 api.runLearningNow()
                 val rep = api.getLearningReport()
-                _ui.update { it.copy(learning = rep, learningBusy = false, bannerMessage = "Auto-learning cycle complete!") }
+                _ui.update {
+                    it.copy(
+                        learning = rep,
+                        learningBusy = rep.running,
+                        bannerMessage = "Learning started in cloud — safe to close the app!",
+                    )
+                }
+                if (rep.running) startLearningPolling()
             } catch (e: Exception) {
                 _ui.update { it.copy(learningBusy = false, bannerMessage = "Learning error: ${e.message}") }
             }

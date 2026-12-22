@@ -140,6 +140,10 @@ class AutonomousLearner:
             "live_stats": {},
         }
         self.last_run_utc: str | None = None
+        self.running: bool = False
+        self.progress_pct: float = 0.0
+        self.progress_message: str = ""
+        self.current_symbol: str | None = None
         self._load()
 
     def _load(self) -> None:
@@ -186,13 +190,16 @@ class AutonomousLearner:
         now = time.time()
         max_age_sec = max_age_hours * 3600.0
 
-        for sym in symbols:
-            if sym not in base_config.symbols:
-                continue
+        valid_syms = [s for s in symbols if s in base_config.symbols]
+        total = max(1, len(valid_syms))
+        for idx, sym in enumerate(valid_syms, start=1):
+            self.current_symbol = sym
             c_file = cache_path(sym, "M5", self.cache_dir)
             if c_file.exists() and (now - c_file.stat().st_mtime) < max_age_sec:
                 results[sym] = "fresh"
                 continue
+            self.progress_pct = round(3.0 + (idx / total) * 12.0, 1)
+            self.progress_message = f"Downloading 6-month Deriv prices for {sym} ({idx}/{total})..."
             try:
                 df = await fetcher.fetch_candles(symbol=sym, timeframe="M5", months=months)
                 if not df.empty:
@@ -249,19 +256,26 @@ class AutonomousLearner:
         base_config: AppConfig,
         symbols: list[str],
         initial_balance: float = 1000.0,
+        on_symbol_done: Any = None,
     ) -> dict[str, Any]:
-        """Run a full multi-strategy autonomous review + guardrail update + walk-forward cycle."""
+        """Run a full multi-strategy autonomous review + guardrail update + incremental walk-forward cycle."""
         now_utc = datetime.now(tz=WAT).strftime("%Y-%m-%d %I:%M %p WAT")
         trades = collect_trade_history(memory_path=self.memory_path)
         attribution = analyze_trades(trades)
         staged_guardrails = compute_live_guardrails(trades)
+        self.live_guardrails = staged_guardrails
         staged_profiles = dict(self.profiles)
         staged_history = list(self.history)
         adaptations: list[dict[str, Any]] = []
 
-        for sym in symbols:
-            if sym not in base_config.symbols:
-                continue
+        valid_syms = [s for s in symbols if s in base_config.symbols]
+        total_syms = max(1, len(valid_syms))
+
+        for idx, sym in enumerate(valid_syms, start=1):
+            self.current_symbol = sym
+            self.progress_pct = round(15.0 + ((idx - 1) / total_syms) * 82.0, 1)
+            self.progress_message = f"Optimizing {idx}/{total_syms}: {sym} across 6 MT5 strategies..."
+
             c_file = cache_path(sym, "M5", self.cache_dir)
             if not c_file.exists():
                 continue
@@ -280,14 +294,26 @@ class AutonomousLearner:
             )
             if new_prof is not None:
                 staged_profiles[sym] = new_prof
+                self.profiles[sym] = new_prof
             if event is not None:
                 adaptations.append(event)
                 staged_history.insert(0, event)
+                self.history = staged_history[:30]
+            # Persist incrementally after each market finishes so progress is never lost
+            self.last_run_utc = now_utc
+            self._save()
+            if on_symbol_done is not None and new_prof is not None:
+                try:
+                    on_symbol_done(sym, new_prof)
+                except Exception:
+                    pass
 
-        self.live_guardrails = staged_guardrails
         self.profiles = staged_profiles
         self.history = staged_history[:30]
         self.last_run_utc = now_utc
+        self.progress_pct = 100.0
+        self.current_symbol = None
+        self.progress_message = f"Completed {len(valid_syms)} markets at {now_utc}"
         self._save()
 
         return {

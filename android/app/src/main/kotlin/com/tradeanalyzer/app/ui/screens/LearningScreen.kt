@@ -23,6 +23,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -103,19 +104,38 @@ fun LearningScreen(
                             .fillMaxWidth()
                             .height(42.dp),
                     ) {
-                        if (state.learningBusy) {
+                        if (state.learningBusy || report?.running == true) {
+                            val pct = (report?.progressPct ?: 0f).toInt().coerceIn(0, 100)
                             CircularProgressIndicator(
                                 color = Color.White,
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("Running Learning Cycle...", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("Learning in Cloud ($pct%)...", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         } else {
                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Run Learning Cycle Now", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
+                    }
+                    if (state.learningBusy || report?.running == true) {
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { ((report?.progressPct ?: 2f) / 100f).coerceIn(0.02f, 1f) },
+                            color = c.mt5Blue,
+                            trackColor = c.border,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = report?.progressMessage?.ifBlank { "Optimizing 13 markets in background (safe to close app)..." }
+                                ?: "Optimizing 13 markets in background (safe to close app)...",
+                            color = c.textMuted,
+                            fontSize = 11.5.sp,
+                        )
                     }
                 }
             }

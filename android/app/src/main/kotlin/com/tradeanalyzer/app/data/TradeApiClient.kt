@@ -369,6 +369,9 @@ class TradeApiClient(
             lessons = strList(pb.optJSONArray("lessons_learned")),
             working = parsePatterns(attr.optJSONArray("whats_working")),
             failing = parsePatterns(attr.optJSONArray("whats_failing")),
+            running = j.optBoolean("running", false),
+            progressPct = j.optDouble("progress_pct", 0.0).toFloat(),
+            progressMessage = j.optString("progress_message"),
         )
     }
 

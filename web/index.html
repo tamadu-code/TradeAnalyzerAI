@@ -520,6 +520,13 @@
               </div>
               <button class="btn-primary sm" id="runLearnBtn">Run Learning Cycle</button>
             </div>
+            <div id="learnProgressWrap" style="display:none;padding:8px 14px 10px;border-bottom:1px solid var(--border);background:var(--surface);">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:5px;">
+                <span id="learnProgressMsg" class="muted">Starting learning cycle...</span>
+                <strong id="learnProgressPct" class="mono mt5-pos">0%</strong>
+              </div>
+              <div class="bar" style="height:5px;"><div class="bar-fill cyan" id="learnProgressBar" style="width:0%"></div></div>
+            </div>
 
             <div class="mt5-section-bar">
               <span>5-Step Trading Rules (Plain English)</span>

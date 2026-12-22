@@ -882,6 +882,17 @@ window.closeDemoTrade = async function(contractId, btnEl) {
 };
 
 let refreshAccountHeaderFn = async () => {};
+let learnPollTimer = null;
+
+function scheduleLearningPoll(isRunning) {
+  if (learnPollTimer) {
+    clearTimeout(learnPollTimer);
+    learnPollTimer = null;
+  }
+  if (isRunning) {
+    learnPollTimer = setTimeout(() => loadLearningReport(), 5000);
+  }
+}
 
 async function loadLearningReport() {
   try {
@@ -890,6 +901,23 @@ async function loadLearningReport() {
     const lastRun = data.last_run_utc ? `Last cycle: ${data.last_run_utc}` : "Ready";
     document.getElementById("learnSubtitle").textContent =
       `Analyzed ${attr.total_analyzed || 0} trades (${attr.overall_win_rate || 0}% win rate) · ${lastRun}`;
+
+    const isRunning = Boolean(data.running);
+    const pct = Math.max(0, Math.min(100, Math.round(Number(data.progress_pct || 0))));
+    const wrap = document.getElementById("learnProgressWrap");
+    const msgEl = document.getElementById("learnProgressMsg");
+    const pctEl = document.getElementById("learnProgressPct");
+    const barEl = document.getElementById("learnProgressBar");
+    const runBtn = document.getElementById("runLearnBtn");
+    if (wrap) wrap.style.display = isRunning ? "block" : "none";
+    if (msgEl) msgEl.textContent = data.progress_message || "Optimizing strategies in background (safe to close app)...";
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    if (barEl) barEl.style.width = `${pct}%`;
+    if (runBtn) {
+      runBtn.disabled = isRunning;
+      runBtn.textContent = isRunning ? `Running (${pct}%)...` : "Run Learning Cycle";
+    }
+    scheduleLearningPoll(isRunning);
 
     const pb = data.playbook || {};
     const coreRules = pb.core_rules || [];
@@ -1090,13 +1118,12 @@ async function init() {
   document.getElementById("runLearnBtn").addEventListener("click", async e => {
     const btn = e.currentTarget;
     btn.disabled = true;
-    btn.textContent = "Running...";
+    btn.textContent = "Starting...";
     try {
       await api("/api/learning/run", { method: "POST" });
       await loadLearningReport();
     } catch (err) {
       alert("Learning cycle error: " + err.message);
-    } finally {
       btn.disabled = false;
       btn.textContent = "Run Learning Cycle";
     }

@@ -100,6 +100,9 @@ data class LearningReport(
     val lessons: List<String>,
     val working: List<PatternInsight>,
     val failing: List<PatternInsight>,
+    val running: Boolean = false,
+    val progressPct: Float = 0f,
+    val progressMessage: String = "",
 )
 
 data class InviteItem(

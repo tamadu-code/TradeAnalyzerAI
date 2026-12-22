@@ -78,6 +78,7 @@ NOTIFIER = AlertNotifier()
 LEARNER = AutonomousLearner()
 AUTH_STORE = AuthStore()
 _LEARN_TASK: asyncio.Task[None] | None = None
+_MANUAL_LEARN_TASK: asyncio.Task[None] | None = None
 _LEARNING_LOCK = asyncio.Lock()
 _LIVE_GUARDIANS: dict[str, RiskGuardian] = {}
 SESSION_COOKIE_NAME = "tta_session"
@@ -521,24 +522,71 @@ async def _run_full_learning_cycle(refresh_candles: bool = True) -> dict[str, An
     """Sync closed Demo trades, refresh stale Deriv M5 caches, run walk-forward learning, and hot-apply.
 
     Serialized by `_LEARNING_LOCK` so scheduled runs and manual clicks never overlap or mutate concurrently.
+    Saves and hot-applies each market incrementally as it finishes.
     """
     async with _LEARNING_LOCK:
-        cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
-        symbols = list(LIVE_SYMBOL_PROFILES.keys())
+        LEARNER.running = True
+        LEARNER.progress_pct = 2.0
+        LEARNER.progress_message = "Syncing closed Demo trades..."
         try:
-            live_book = await EXECUTOR.get_demo_trades(limit=50)
-            sync_closed_demo_trades(live_book.get("closed_trades", []))
-        except Exception as exc:
-            logger.warning("Closed demo trade sync skipped during learning cycle: %s", exc)
+            cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
+            symbols = list(LIVE_SYMBOL_PROFILES.keys())
+            try:
+                live_book = await EXECUTOR.get_demo_trades(limit=50)
+                sync_closed_demo_trades(live_book.get("closed_trades", []))
+            except Exception as exc:
+                logger.warning("Closed demo trade sync skipped during learning cycle: %s", exc)
 
-        cache_status: dict[str, str] = {}
-        if refresh_candles:
-            cache_status = await LEARNER.refresh_stale_caches(cfg, symbols, months=6, max_age_hours=24.0)
+            cache_status: dict[str, str] = {}
+            if refresh_candles:
+                cache_status = await LEARNER.refresh_stale_caches(cfg, symbols, months=6, max_age_hours=24.0)
 
-        res = await asyncio.to_thread(LEARNER.run_learning_cycle, cfg, symbols)
-        _hot_apply_learned_profiles(cfg)
-        res["cache_refresh"] = cache_status
-        return res
+            loop = asyncio.get_running_loop()
+
+            def _on_sym_done(_sym: str, _prof: dict[str, Any]) -> None:
+                loop.call_soon_threadsafe(_hot_apply_learned_profiles, cfg)
+
+            res = await asyncio.to_thread(
+                LEARNER.run_learning_cycle,
+                cfg,
+                symbols,
+                1000.0,
+                _on_sym_done,
+            )
+            _hot_apply_learned_profiles(cfg)
+            res["cache_refresh"] = cache_status
+            return res
+        finally:
+            LEARNER.running = False
+            LEARNER.current_symbol = None
+
+
+def _launch_background_learning(refresh_candles: bool = True) -> dict[str, Any]:
+    """Start a detached background learning task that survives client disconnects / browser closes."""
+    global _MANUAL_LEARN_TASK
+    already_running = LEARNER.running or (_MANUAL_LEARN_TASK is not None and not _MANUAL_LEARN_TASK.done())
+    if not already_running:
+        LEARNER.running = True
+        LEARNER.progress_pct = 1.0
+        LEARNER.progress_message = "Starting 13-market multi-strategy learning cycle..."
+
+        async def _runner() -> None:
+            try:
+                await _run_full_learning_cycle(refresh_candles=refresh_candles)
+            except Exception:
+                logger.exception("Manual background learning cycle failed.")
+                LEARNER.progress_message = "Learning cycle encountered an error — will retry automatically."
+                LEARNER.running = False
+
+        _MANUAL_LEARN_TASK = asyncio.create_task(_runner(), name="manual-learning-cycle")
+
+    return {
+        "started": not already_running,
+        "already_running": already_running,
+        "running": True,
+        "progress_pct": LEARNER.progress_pct,
+        "progress_message": LEARNER.progress_message,
+    }
 
 
 async def _periodic_autonomous_learning() -> None:
@@ -1647,6 +1695,10 @@ def get_learning_report() -> dict[str, Any]:
     attribution = analyze_trades(trades)
     return {
         "enabled": LEARNER.enabled,
+        "running": LEARNER.running,
+        "progress_pct": LEARNER.progress_pct,
+        "progress_message": LEARNER.progress_message,
+        "current_symbol": LEARNER.current_symbol,
         "last_run_utc": LEARNER.last_run_utc,
         "attribution": attribution,
         "live_guardrails": LEARNER.live_guardrails,
@@ -1659,7 +1711,7 @@ def get_learning_report() -> dict[str, Any]:
 @app.post("/api/learning/run")
 async def run_learning_now(request: Request, refresh_candles: bool = True) -> dict[str, Any]:
     _require_owner(request)
-    return await _run_full_learning_cycle(refresh_candles=refresh_candles)
+    return _launch_background_learning(refresh_candles=refresh_candles)
 
 
 @app.get("/api/reports")
