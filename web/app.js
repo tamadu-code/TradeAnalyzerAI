@@ -1516,6 +1516,19 @@ async function init() {
     });
   });
 
+  // Manage Accounts & Safety 3-tab sub-navigation (Risk & Safety | Connections | App & Friends)
+  const setSafetySubTab = tabName => {
+    document.querySelectorAll("#safetySubTabs .mt5-subtab").forEach(b => {
+      b.classList.toggle("active", b.dataset.stab === tabName);
+    });
+    document.querySelectorAll("#view-safety .sub-pane").forEach(p => {
+      p.classList.toggle("active", p.id === `spane-${tabName}`);
+    });
+  };
+  document.querySelectorAll("#safetySubTabs .mt5-subtab").forEach(btn => {
+    btn.addEventListener("click", () => setSafetySubTab(btn.dataset.stab));
+  });
+
   // Chart Symbol & Timeframe controls
   document.getElementById("chartSymbolSelect").addEventListener("change", e => {
     selectChartSymbol(e.target.value);
@@ -1764,9 +1777,36 @@ async function init() {
       fb.textContent = "Could not save settings: " + extractApiError(err);
     } finally {
       btn.disabled = false;
-      btn.textContent = "Save My Settings";
+      btn.textContent = "Save Risk & Goal";
     }
   });
+
+  const saveManualTgBtn = document.getElementById("saveManualTgBtn");
+  if (saveManualTgBtn) {
+    saveManualTgBtn.addEventListener("click", async () => {
+      const fb = document.getElementById("tgFeedback");
+      saveManualTgBtn.disabled = true;
+      try {
+        const res = await api("/api/me/settings", {
+          method: "POST",
+          body: JSON.stringify({ telegram_chat_id: document.getElementById("myTelegramId")?.value || "" }),
+        });
+        if (res && res.user) currentUser = res.user;
+        syncTelegramUi(currentUser);
+        if (fb) {
+          fb.className = "card-sub mt5-pos";
+          fb.textContent = currentUser && currentUser.telegram_connected ? "Manual Telegram Chat ID saved!" : "Telegram Chat ID cleared.";
+        }
+      } catch (err) {
+        if (fb) {
+          fb.className = "card-sub mt5-neg";
+          fb.textContent = "Could not save Chat ID: " + extractApiError(err);
+        }
+      } finally {
+        saveManualTgBtn.disabled = false;
+      }
+    });
+  }
 
   // 1-Tap Telegram Alerts Connect / Test / Disconnect
   const syncTelegramUi = user => {
@@ -2276,10 +2316,13 @@ async function init() {
     }
   });
 
-  document.getElementById("logoutBtn").addEventListener("click", async () => {
+  const doLogout = async () => {
     await api("/api/auth/logout", { method: "POST" });
     location.reload();
-  });
+  };
+  document.getElementById("logoutBtn").addEventListener("click", doLogout);
+  const safetyLogoutBtn = document.getElementById("safetyLogoutBtn");
+  if (safetyLogoutBtn) safetyLogoutBtn.addEventListener("click", doLogout);
 
   // Check session
   const auth = await api("/api/auth/me").catch(() => ({ has_owner: false, authenticated: false }));
@@ -2326,6 +2369,7 @@ async function init() {
           fb.textContent = `Connected Deriv ${res.user.deriv_account_id} ($${Number(res.user.deriv_balance || 0).toFixed(2)} ${res.user.deriv_currency}) via 1-Click OAuth!`;
         }
         setView("safety");
+        setSafetySubTab("connections");
       } catch (err) {
         const fb = document.getElementById("oauthFeedback");
         if (fb) {
@@ -2333,6 +2377,7 @@ async function init() {
           fb.textContent = "Deriv OAuth failed: " + extractApiError(err);
         }
         setView("safety");
+        setSafetySubTab("connections");
       }
     } else if (oauthStatus) {
       history.replaceState({}, document.title, location.pathname);
@@ -2350,6 +2395,7 @@ async function init() {
         }
       }
       setView("safety");
+      setSafetySubTab("connections");
     }
   }
 

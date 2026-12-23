@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +60,12 @@ import com.tradeanalyzer.app.ui.theme.LocalBrandColors
 import com.tradeanalyzer.app.ui.theme.ThemeMode
 import com.tradeanalyzer.app.ui.theme.TradeAnalyzerTheme
 
+private enum class SafetySubTab(val label: String) {
+    RISK("RISK & SAFETY"),
+    CONNECTIONS("CONNECTIONS"),
+    ACCOUNT("APP & FRIENDS"),
+}
+
 @Composable
 fun SafetyScreen(
     state: AppUiState,
@@ -68,6 +76,7 @@ fun SafetyScreen(
     onStartTelegramLink: (onLaunchUrl: (String) -> Unit) -> Unit = {},
     onSendTelegramTest: () -> Unit = {},
     onDisconnectTelegram: () -> Unit = {},
+    onTogglePauseOrStop: () -> Unit = {},
     onConnectBroker: (pat: String, appId: String, mode: String) -> Unit,
     onGenerateInvite: ((String) -> Unit) -> Unit,
     onToggleMember: (String) -> Unit,
@@ -78,7 +87,9 @@ fun SafetyScreen(
     val context = LocalContext.current
     val user = state.user
     val isOwner = user?.isOwner == true
+    val isPaused = if (isOwner) state.emergencyStop else (user?.active == false)
 
+    var subTab by rememberSaveable { mutableStateOf(SafetySubTab.RISK) }
     var riskMode by remember(user?.riskMode) { mutableStateOf(if (user?.riskMode == "fixed_usd") "fixed_usd" else "pct") }
     var riskPct by remember(user?.riskPct) { mutableDoubleStateOf(user?.riskPct ?: 1.0) }
     var riskUsdText by remember(user?.riskUsd) {
@@ -93,10 +104,28 @@ fun SafetyScreen(
     var telegramId by remember(user?.telegramChatId) { mutableStateOf(user?.telegramChatId ?: "") }
     var brokerMode by remember(user?.accountMode) { mutableStateOf(if (user?.accountMode == "real") "real" else "demo") }
     var showManualToken by remember { mutableStateOf(false) }
+    var showManualTgId by remember { mutableStateOf(false) }
     var showConfirmRealDialog by remember { mutableStateOf(false) }
     var pat by remember { mutableStateOf("") }
     var appId by remember { mutableStateOf("") }
     var lastInviteLink by remember { mutableStateOf<String?>(null) }
+
+    val liveBal = if (state.account.connected && state.account.balance > 0.0) {
+        state.account.balance
+    } else {
+        (user?.derivBalance ?: 100.0).coerceAtLeast(100.0)
+    }
+    val parsedUsd = riskUsdText.toDoubleOrNull() ?: 2.0
+    val parsedRr = (targetRrText.toDoubleOrNull() ?: 2.0).coerceIn(1.5, 4.0)
+    val shield = PlainEnglish.computeLocalRiskShield(
+        balance = liveBal,
+        riskPct = riskPct,
+        riskMode = riskMode,
+        riskUsd = parsedUsd,
+        isOwner = isOwner,
+        targetRr = parsedRr,
+    )
+    val rrLabel = "1:${"%.2f".format(shield.targetRr).trimEnd('0').trimEnd('.')}"
 
     if (showConfirmRealDialog) {
         AlertDialog(
@@ -105,7 +134,7 @@ fun SafetyScreen(
             title = { Text("Enable Real Money Trading?", color = c.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "Your bot will trade on your Real Deriv account with Layer 3 Safety Shields (max 2% risk/trade, -6% daily pause, -20% emergency stop, and automatic TP1 Profit-Lock). Make sure you verified Practice Demo first!",
+                    "Your bot will trade on your Real Deriv account with Auto-Calculated Safety Shields, Trailing Stop, and Momentum Guard active. Make sure you tested on Practice Demo first!",
                     color = c.textMuted,
                     fontSize = 13.sp,
                 )
@@ -142,7 +171,7 @@ fun SafetyScreen(
             .fillMaxSize()
             .background(c.bg),
     ) {
-        // MT5 Manage Accounts & Safety Top Bar
+        // 1. MT5 Top Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -179,662 +208,730 @@ fun SafetyScreen(
         }
         HorizontalDivider(color = c.border, thickness = 1.dp)
 
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
-            // 1. Appearance / Theme
-            item {
-                Mt5SectionBar(title = "Appearance")
+        // 2. Clean 3-Tab MT5 Flat Underline Sub-Navigation
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(c.surface),
+        ) {
+            SafetySubTab.entries.forEach { tab ->
+                val selected = subTab == tab
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .weight(1f)
+                        .clickable { subTab = tab },
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = "Choose Auto to follow your phone's Light or Dark theme.",
-                        color = c.textMuted,
-                        fontSize = 12.sp,
+                        text = tab.label,
+                        color = if (selected) c.mt5Blue else c.textMuted,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier.padding(vertical = 11.dp),
                     )
-                    ThemeModePillGroup(
-                        current = state.themeMode,
-                        onSelect = onSetTheme,
-                    )
-                }
-                HorizontalDivider(color = c.border, thickness = 1.dp)
-            }
-
-            // 2. Auto-Calculated Safety Shield (Personalized to Balance & Risk)
-            item {
-                val liveBal = if (state.account.connected && state.account.balance > 0.0) {
-                    state.account.balance
-                } else {
-                    (user?.derivBalance ?: 100.0).coerceAtLeast(100.0)
-                }
-                val parsedUsd = riskUsdText.toDoubleOrNull() ?: 2.0
-                val parsedRr = (targetRrText.toDoubleOrNull() ?: 2.0).coerceIn(1.5, 4.0)
-                val shield = PlainEnglish.computeLocalRiskShield(
-                    balance = liveBal,
-                    riskPct = riskPct,
-                    riskMode = riskMode,
-                    riskUsd = parsedUsd,
-                    isOwner = isOwner,
-                    targetRr = parsedRr,
-                )
-                val rrLabel = "1:${"%.2f".format(shield.targetRr).trimEnd('0').trimEnd('.')}"
-                Mt5SectionBar(
-                    title = "Auto-Calculated Safety Shield",
-                    trailing = { Mt5TagPill(text = "LOCKED ON", color = c.mt5Green) },
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 6.dp),
-                ) {
-                    Mt5KvRow(
-                        "Risk / Trade",
-                        "$${"%.2f".format(shield.riskPerTradeUsd)} (${"%.1f".format(shield.effectiveRiskPct)}%)",
-                        c.mt5Blue,
-                    )
-                    Mt5KvRow(
-                        "$rrLabel Profit Goal",
-                        "+$${"%.2f".format(shield.defaultTargetUsd)} (Guard @ +$${"%.2f".format(shield.momentumWatchUsd)})",
-                        c.mt5Green,
-                    )
-                    Mt5KvRow(
-                        "Auto Daily Cap",
-                        "-$${"%.2f".format(shield.dailyLossLockUsd)} (-${"%.1f".format(shield.dailyLossLockPct)}%)",
-                        c.mt5Red,
-                    )
-                    Mt5KvRow(
-                        "Account Kill-Switch",
-                        "-$${"%.2f".format(shield.maxDrawdownKillUsd)} (-${"%.1f".format(shield.maxDrawdownKillPct)}%)",
-                        c.mt5Red,
-                    )
-                    Mt5KvRow("Max Open Trades", "${shield.maxOpenTrades} simultaneous", c.textPrimary)
-                }
-                HorizontalDivider(color = c.border, thickness = 1.dp)
-            }
-
-            // 2b. Owner Practice (Demo) vs Real Money Account Switch
-            if (isOwner) {
-                item {
-                    val isRealLive = state.tradingAccountMode == "real"
-                    Mt5SectionBar(
-                        title = "Trading Mode (Practice vs Real)",
-                        trailing = {
-                            Mt5TagPill(
-                                text = if (isRealLive) "REAL LIVE" else "PRACTICE",
-                                color = if (isRealLive) c.mt5Red else c.mt5Green,
-                            )
-                        },
-                    )
-                    Column(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = if (isRealLive) {
-                                "Bot is actively trading your REAL Deriv account with automatic TP1 Profit-Lock."
-                            } else {
-                                "Bot is trading safely on Practice (Demo). Switch to Real when ready."
-                            },
-                            color = c.textMuted,
-                            fontSize = 12.sp,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { onSwitchTradingAccountMode("demo", false) },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (!isRealLive) c.mt5Green else c.surfaceElevated,
-                                    contentColor = if (!isRealLive) Color.White else c.textPrimary,
-                                ),
-                                shape = RoundedCornerShape(4.dp),
-                                modifier = Modifier.weight(1f),
-                            ) { Text("Practice (Demo)", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                            Button(
-                                onClick = { showConfirmRealDialog = true },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isRealLive) c.mt5Red else c.surfaceElevated,
-                                    contentColor = if (isRealLive) Color.White else c.textPrimary,
-                                ),
-                                shape = RoundedCornerShape(4.dp),
-                                modifier = Modifier.weight(1f),
-                            ) { Text("Real Money", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                        }
-                    }
-                    HorizontalDivider(color = c.border, thickness = 1.dp)
+                            .height(2.5.dp)
+                            .background(if (selected) c.mt5Blue else Color.Transparent),
+                    )
                 }
             }
+        }
+        HorizontalDivider(color = c.border, thickness = 1.dp)
 
-            // 3. Personal Risk & Telegram Alerts
-            item {
-                val liveBal = if (state.account.connected && state.account.balance > 0.0) {
-                    state.account.balance
-                } else {
-                    (user?.derivBalance ?: 100.0).coerceAtLeast(100.0)
-                }
-                val parsedUsd = riskUsdText.toDoubleOrNull() ?: 2.0
-                val parsedRr = (targetRrText.toDoubleOrNull() ?: 2.0).coerceIn(1.5, 4.0)
-                val previewShield = PlainEnglish.computeLocalRiskShield(
-                    balance = liveBal,
-                    riskPct = riskPct,
-                    riskMode = riskMode,
-                    riskUsd = parsedUsd,
-                    isOwner = isOwner,
-                    targetRr = parsedRr,
-                )
-                Mt5SectionBar(title = "Personal Risk & Alerts")
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { riskMode = "pct" },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (riskMode == "pct") c.mt5Blue else c.surfaceElevated,
-                                contentColor = if (riskMode == "pct") Color.White else c.textPrimary,
-                            ),
-                            shape = RoundedCornerShape(4.dp),
-                            modifier = Modifier.weight(1f),
-                        ) { Text("% of Balance", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                        Button(
-                            onClick = { riskMode = "fixed_usd" },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (riskMode == "fixed_usd") c.mt5Blue else c.surfaceElevated,
-                                contentColor = if (riskMode == "fixed_usd") Color.White else c.textPrimary,
-                            ),
-                            shape = RoundedCornerShape(4.dp),
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Fixed $ / Trade", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+        // 3. Sub-Tab Content
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            when (subTab) {
+                SafetySubTab.RISK -> {
+                    // Auto-Calculated Safety Shield
+                    item {
+                        Mt5SectionBar(
+                            title = "Auto-Calculated Safety Shield",
+                            trailing = { Mt5TagPill(text = "LOCKED ON", color = c.mt5Green) },
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp),
+                        ) {
+                            Mt5KvRow(
+                                "Risk / Trade",
+                                "$${"%.2f".format(shield.riskPerTradeUsd)} (${"%.1f".format(shield.effectiveRiskPct)}%)",
+                                c.mt5Blue,
+                            )
+                            Mt5KvRow(
+                                "$rrLabel Profit Goal",
+                                "+$${"%.2f".format(shield.defaultTargetUsd)} (Guard @ +$${"%.2f".format(shield.momentumWatchUsd)})",
+                                c.mt5Green,
+                            )
+                            Mt5KvRow(
+                                "Auto Daily Cap",
+                                "-$${"%.2f".format(shield.dailyLossLockUsd)} (-${"%.1f".format(shield.dailyLossLockPct)}%)",
+                                c.mt5Red,
+                            )
+                            Mt5KvRow(
+                                "Account Kill-Switch",
+                                "-$${"%.2f".format(shield.maxDrawdownKillUsd)} (-${"%.1f".format(shield.maxDrawdownKillPct)}%)",
+                                c.mt5Red,
+                            )
+                            Mt5KvRow("Max Open Trades", "${shield.maxOpenTrades} simultaneous", c.textPrimary)
+                        }
+                        HorizontalDivider(color = c.border, thickness = 1.dp)
                     }
 
-                    if (riskMode == "pct") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    // Personal Risk & Profit Goal Controls
+                    item {
+                        Mt5SectionBar(title = "Personal Risk & Profit Goal")
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            RiskOptionCard(
-                                title = "Balanced",
-                                pctText = "0.50%",
-                                subtitle = "Gentle",
-                                selected = riskPct == 0.5,
-                                onClick = { riskPct = 0.5 },
-                                modifier = Modifier.weight(1f),
-                            )
-                            RiskOptionCard(
-                                title = "Standard",
-                                pctText = "1.00%",
-                                subtitle = "$1 / $100",
-                                selected = riskPct == 1.0,
-                                onClick = { riskPct = 1.0 },
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (isOwner) {
-                                RiskOptionCard(
-                                    title = "Active",
-                                    pctText = "2.00%",
-                                    subtitle = "$2 / $100",
-                                    selected = riskPct == 2.0,
-                                    onClick = { riskPct = 2.0 },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            } else {
-                                RiskOptionCard(
-                                    title = "Safe",
-                                    pctText = "0.25%",
-                                    subtitle = "Ultra Safe",
-                                    selected = riskPct == 0.25,
-                                    onClick = { riskPct = 0.25 },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            listOf("1", "2", "3", "5").forEach { preset ->
-                                val active = riskUsdText.trim() == preset
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = { riskUsdText = preset },
+                                    onClick = { riskMode = "pct" },
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (active) c.mt5Green else c.surfaceElevated,
-                                        contentColor = if (active) Color.White else c.textPrimary,
+                                        containerColor = if (riskMode == "pct") c.mt5Blue else c.surfaceElevated,
+                                        contentColor = if (riskMode == "pct") Color.White else c.textPrimary,
                                     ),
                                     shape = RoundedCornerShape(4.dp),
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                                     modifier = Modifier.weight(1f),
-                                ) { Text("$$preset", fontSize = 12.5.sp, fontWeight = FontWeight.Bold) }
+                                ) { Text("% of Balance", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                Button(
+                                    onClick = { riskMode = "fixed_usd" },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (riskMode == "fixed_usd") c.mt5Blue else c.surfaceElevated,
+                                        contentColor = if (riskMode == "fixed_usd") Color.White else c.textPrimary,
+                                    ),
+                                    shape = RoundedCornerShape(4.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Fixed $ / Trade", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            }
+
+                            if (riskMode == "pct") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    RiskOptionCard(
+                                        title = "Balanced",
+                                        pctText = "0.50%",
+                                        subtitle = "Gentle",
+                                        selected = riskPct == 0.5,
+                                        onClick = { riskPct = 0.5 },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    RiskOptionCard(
+                                        title = "Standard",
+                                        pctText = "1.00%",
+                                        subtitle = "$1 / $100",
+                                        selected = riskPct == 1.0,
+                                        onClick = { riskPct = 1.0 },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (isOwner) {
+                                        RiskOptionCard(
+                                            title = "Active",
+                                            pctText = "2.00%",
+                                            subtitle = "$2 / $100",
+                                            selected = riskPct == 2.0,
+                                            onClick = { riskPct = 2.0 },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    } else {
+                                        RiskOptionCard(
+                                            title = "Safe",
+                                            pctText = "0.25%",
+                                            subtitle = "Ultra Safe",
+                                            selected = riskPct == 0.25,
+                                            onClick = { riskPct = 0.25 },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    listOf("1", "2", "3", "5").forEach { preset ->
+                                        val active = riskUsdText.trim() == preset
+                                        Button(
+                                            onClick = { riskUsdText = preset },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (active) c.mt5Green else c.surfaceElevated,
+                                                contentColor = if (active) Color.White else c.textPrimary,
+                                            ),
+                                            shape = RoundedCornerShape(4.dp),
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text("$$preset", fontSize = 12.5.sp, fontWeight = FontWeight.Bold) }
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = riskUsdText,
+                                    onValueChange = { riskUsdText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                                    label = { Text("Fixed Risk Per Trade ($) — max 6% ($${"%.2f".format(shield.maxFixedUsd)})") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    colors = fieldColors,
+                                    shape = RoundedCornerShape(5.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+
+                            if (!shield.highRiskWarning.isNullOrBlank()) {
+                                Surface(
+                                    color = c.amber.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(5.dp),
+                                    border = BorderStroke(1.dp, c.amber.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = shield.highRiskWarning,
+                                        color = c.amber,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(10.dp),
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "Profit Goal (Risk : Reward)",
+                                color = c.textMuted,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                listOf("1.5" to "1:1.5", "2" to "1:2", "2.5" to "1:2.5", "3" to "1:3").forEach { (valStr, lbl) ->
+                                    val active = (targetRrText.toDoubleOrNull() ?: 2.0) == valStr.toDouble()
+                                    Button(
+                                        onClick = { targetRrText = valStr },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (active) c.mt5Blue else c.surfaceElevated,
+                                            contentColor = if (active) Color.White else c.textPrimary,
+                                        ),
+                                        shape = RoundedCornerShape(4.dp),
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text(lbl, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = targetRrText,
+                                onValueChange = { targetRrText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                                label = { Text("Custom Reward Ratio (1.5 – 4.0) · Target +$${"%.2f".format(shield.defaultTargetUsd)}") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                colors = fieldColors,
+                                shape = RoundedCornerShape(5.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            Button(
+                                onClick = {
+                                    val usdVal = (riskUsdText.toDoubleOrNull() ?: 2.0).coerceAtLeast(1.0)
+                                    val rrVal = (targetRrText.toDoubleOrNull() ?: 2.0).coerceIn(1.5, 4.0)
+                                    onSaveSettings(riskPct, riskMode, usdVal, rrVal, telegramId)
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = c.mt5Blue,
+                                    contentColor = Color.White,
+                                ),
+                                shape = RoundedCornerShape(5.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp),
+                            ) {
+                                Text("Save Risk & Goal", fontWeight = FontWeight.Bold)
                             }
                         }
-                        OutlinedTextField(
-                            value = riskUsdText,
-                            onValueChange = { riskUsdText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                            label = { Text("Fixed Risk Per Trade ($) — max 6% ($${"%.2f".format(previewShield.maxFixedUsd)})") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            colors = fieldColors,
-                            shape = RoundedCornerShape(5.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        HorizontalDivider(color = c.border, thickness = 1.dp)
                     }
 
-                    if (!previewShield.highRiskWarning.isNullOrBlank()) {
-                        Surface(
-                            color = c.amber.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(5.dp),
-                            border = BorderStroke(1.dp, c.amber.copy(alpha = 0.45f)),
-                            modifier = Modifier.fillMaxWidth(),
+                    // Emergency Control
+                    item {
+                        Mt5SectionBar(title = "Emergency Control")
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                         ) {
-                            Text(
-                                text = previewShield.highRiskWarning,
-                                color = c.amber,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(10.dp),
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = "Profit Goal (Risk : Reward)",
-                        color = c.textMuted,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        listOf("1.5" to "1:1.5", "2" to "1:2", "2.5" to "1:2.5", "3" to "1:3").forEach { (valStr, lbl) ->
-                            val active = (targetRrText.toDoubleOrNull() ?: 2.0) == valStr.toDouble()
                             Button(
-                                onClick = { targetRrText = valStr },
+                                onClick = onTogglePauseOrStop,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (active) c.mt5Blue else c.surfaceElevated,
-                                    contentColor = if (active) Color.White else c.textPrimary,
+                                    containerColor = if (isPaused) c.mt5Green else c.mt5Red,
+                                    contentColor = Color.White,
                                 ),
-                                shape = RoundedCornerShape(4.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                                modifier = Modifier.weight(1f),
-                            ) { Text(lbl, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                shape = RoundedCornerShape(5.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp),
+                            ) {
+                                Text(
+                                    text = when {
+                                        isOwner && isPaused -> "RESUME ALL TRADING"
+                                        isOwner -> "EMERGENCY STOP ALL TRADING"
+                                        isPaused -> "RESUME MY BOT"
+                                        else -> "PAUSE MY BOT"
+                                    },
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.sp,
+                                )
+                            }
                         }
-                    }
-                    OutlinedTextField(
-                        value = targetRrText,
-                        onValueChange = { targetRrText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                        label = { Text("Custom Reward Ratio (1.5 – 4.0) · Target +$${"%.2f".format(previewShield.defaultTargetUsd)}") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        colors = fieldColors,
-                        shape = RoundedCornerShape(5.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    OutlinedTextField(
-                        value = telegramId,
-                        onValueChange = { telegramId = it },
-                        label = { Text("Telegram Chat ID (optional)") },
-                        singleLine = true,
-                        colors = fieldColors,
-                        shape = RoundedCornerShape(5.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    Button(
-                        onClick = {
-                            val usdVal = (riskUsdText.toDoubleOrNull() ?: 2.0).coerceAtLeast(1.0)
-                            val rrVal = (targetRrText.toDoubleOrNull() ?: 2.0).coerceIn(1.5, 4.0)
-                            onSaveSettings(riskPct, riskMode, usdVal, rrVal, telegramId)
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = c.mt5Blue,
-                            contentColor = Color.White,
-                        ),
-                        shape = RoundedCornerShape(5.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp),
-                    ) {
-                        Text("Save Personal Settings", fontWeight = FontWeight.Bold)
                     }
                 }
-                HorizontalDivider(color = c.border, thickness = 1.dp)
-            }
 
-            // 3b. 1-Tap Telegram Alerts (@TamorukBot)
-            item {
-                val tgLinked = !user?.telegramChatId.isNullOrBlank()
-                Mt5SectionBar(
-                    title = "Telegram Trade Alerts",
-                    trailing = {
-                        Mt5TagPill(
-                            text = if (tgLinked) "CONNECTED" else "NOT LINKED",
-                            color = if (tgLinked) c.mt5Green else c.amber,
-                        )
-                    },
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = if (tgLinked) {
-                            "Linked to @TamorukBot. You receive live alerts for trades opened/closed, Momentum Guard locks, Safety Shields & 1-Tap Approve/Skip buttons."
-                        } else {
-                            "Tap below to open @TamorukBot in Telegram and tap Start — no Chat ID typing needed."
-                        },
-                        color = c.textMuted,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                    )
-                    Button(
-                        onClick = {
-                            onStartTelegramLink { launchUrl ->
-                                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(launchUrl))
-                                context.startActivity(browserIntent)
+                SafetySubTab.CONNECTIONS -> {
+                    // Owner Practice vs Real switch
+                    if (isOwner) {
+                        item {
+                            val isRealLive = state.tradingAccountMode == "real"
+                            Mt5SectionBar(
+                                title = "Trading Mode (Practice vs Real)",
+                                trailing = {
+                                    Mt5TagPill(
+                                        text = if (isRealLive) "REAL LIVE" else "PRACTICE",
+                                        color = if (isRealLive) c.mt5Red else c.mt5Green,
+                                    )
+                                },
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = if (isRealLive) {
+                                        "Bot is actively trading your REAL Deriv account with Trailing Stop & Momentum Guard."
+                                    } else {
+                                        "Bot is trading safely on Practice (Demo). Switch to Real when ready."
+                                    },
+                                    color = c.textMuted,
+                                    fontSize = 12.sp,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { onSwitchTradingAccountMode("demo", false) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (!isRealLive) c.mt5Green else c.surfaceElevated,
+                                            contentColor = if (!isRealLive) Color.White else c.textPrimary,
+                                        ),
+                                        shape = RoundedCornerShape(4.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("Practice (Demo)", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                    Button(
+                                        onClick = { showConfirmRealDialog = true },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (isRealLive) c.mt5Red else c.surfaceElevated,
+                                            contentColor = if (isRealLive) Color.White else c.textPrimary,
+                                        ),
+                                        shape = RoundedCornerShape(4.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("Real Money", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                }
                             }
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = c.mt5Blue,
-                            contentColor = Color.White,
-                        ),
-                        shape = RoundedCornerShape(5.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp),
-                    ) {
-                        Text(
-                            text = if (tgLinked) "Reconnect Telegram (@TamorukBot)" else "Connect Telegram (1-Tap)",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp,
-                        )
+                            HorizontalDivider(color = c.border, thickness = 1.dp)
+                        }
                     }
-                    if (tgLinked) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+                    // Deriv Broker Connection
+                    item {
+                        Mt5SectionBar(
+                            title = "Deriv Broker Connection",
+                            trailing = {
+                                Mt5TagPill(
+                                    text = if (user?.brokerConnected == true) "LINKED" else "CONNECT",
+                                    color = if (user?.brokerConnected == true) c.mt5Green else c.amber,
+                                )
+                            },
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = if (user?.brokerConnected == true) {
+                                    "Connected to ${user.derivAccountId ?: "Deriv"} (${user.accountMode.uppercase()}). Tap below to switch accounts in 1 click."
+                                } else {
+                                    "Sign in with your Deriv email & password — zero API tokens or App IDs required."
+                                },
+                                color = c.textMuted,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { brokerMode = "demo" },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (brokerMode == "demo") c.mt5Blue else c.surfaceElevated,
+                                        contentColor = if (brokerMode == "demo") Color.White else c.textPrimary,
+                                    ),
+                                    shape = RoundedCornerShape(4.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Demo", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                Button(
+                                    onClick = { brokerMode = "real" },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (brokerMode == "real") c.amber else c.surfaceElevated,
+                                        contentColor = if (brokerMode == "real") Color.White else c.textPrimary,
+                                    ),
+                                    shape = RoundedCornerShape(4.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Real Account", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            }
                             Button(
-                                onClick = onSendTelegramTest,
+                                onClick = {
+                                    onStartDerivOAuth(brokerMode) { launchUrl ->
+                                        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(launchUrl))
+                                        context.startActivity(browserIntent)
+                                    }
+                                },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = c.mt5Green,
                                     contentColor = Color.White,
                                 ),
                                 shape = RoundedCornerShape(5.dp),
-                                modifier = Modifier.weight(1f),
-                            ) { Text("Send Test Alert", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                            OutlinedButton(
-                                onClick = onDisconnectTelegram,
-                                border = BorderStroke(1.dp, c.mt5Red.copy(alpha = 0.65f)),
-                                shape = RoundedCornerShape(5.dp),
-                            ) { Text("Disconnect", color = c.mt5Red, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                        }
-                    }
-                }
-                HorizontalDivider(color = c.border, thickness = 1.dp)
-            }
-
-            // 4. Connect Deriv Account
-            item {
-                Mt5SectionBar(
-                    title = "Deriv Broker Connection",
-                    trailing = {
-                        Mt5TagPill(
-                            text = if (user?.brokerConnected == true) "LINKED" else "CONNECT",
-                            color = if (user?.brokerConnected == true) c.mt5Green else c.amber,
-                        )
-                    },
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = if (user?.brokerConnected == true) {
-                            "Connected to ${user.derivAccountId ?: "Deriv"} (${user.accountMode.uppercase()}). Tap below to switch accounts in 1 click."
-                        } else {
-                            "Sign in with your Deriv email & password — zero API tokens or App IDs required."
-                        },
-                        color = c.textMuted,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { brokerMode = "demo" },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (brokerMode == "demo") c.mt5Blue else c.surfaceElevated,
-                                contentColor = if (brokerMode == "demo") Color.White else c.textPrimary,
-                            ),
-                            shape = RoundedCornerShape(4.dp),
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Demo", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                        Button(
-                            onClick = { brokerMode = "real" },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (brokerMode == "real") c.amber else c.surfaceElevated,
-                                contentColor = if (brokerMode == "real") Color.White else c.textPrimary,
-                            ),
-                            shape = RoundedCornerShape(4.dp),
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Real Account", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                    }
-                    Button(
-                        onClick = {
-                            onStartDerivOAuth(brokerMode) { launchUrl ->
-                                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(launchUrl))
-                                context.startActivity(browserIntent)
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = c.mt5Green,
-                            contentColor = Color.White,
-                        ),
-                        shape = RoundedCornerShape(5.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp),
-                    ) {
-                        Text("Connect With Deriv (1-Click)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    }
-                    Text(
-                        text = if (showManualToken) "Hide manual API token form ▲" else "Advanced: Connect manually with API Token ▼",
-                        color = c.mt5Blue,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clickable { showManualToken = !showManualToken }
-                            .padding(vertical = 4.dp),
-                    )
-                    if (showManualToken) {
-                        OutlinedTextField(
-                            value = pat,
-                            onValueChange = { pat = it },
-                            label = { Text("Deriv API Token (Read + Trade only)") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            colors = fieldColors,
-                            shape = RoundedCornerShape(5.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = appId,
-                            onValueChange = { appId = it },
-                            label = { Text("Deriv App ID (optional, default 1089)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            colors = fieldColors,
-                            shape = RoundedCornerShape(5.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Button(
-                            onClick = {
-                                onConnectBroker(pat, appId, brokerMode)
-                                pat = ""
-                            },
-                            enabled = pat.isNotBlank(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = c.mt5Blue,
-                                contentColor = Color.White,
-                            ),
-                            shape = RoundedCornerShape(5.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(44.dp),
-                        ) {
-                            Text("Verify & Connect Token", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-                HorizontalDivider(color = c.border, thickness = 1.dp)
-            }
-
-            // 5. Owner-Only Friends & Invites Manager
-            if (isOwner) {
-                item {
-                    Mt5SectionBar(
-                        title = "Friends & Invites (${state.members.size})",
-                        trailing = {
-                            Surface(
-                                color = c.mt5Blue,
-                                shape = RoundedCornerShape(4.dp),
-                                onClick = {
-                                    onGenerateInvite { link ->
-                                        lastInviteLink = link
-                                        val share = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(
-                                                Intent.EXTRA_TEXT,
-                                                "You're invited to try TradeAnalyzerAI! Start safely with virtual practice money here: $link",
-                                            )
-                                        }
-                                        context.startActivity(Intent.createChooser(share, "Share Invite Link"))
-                                    }
-                                },
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Share,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Text(
-                                        text = "+ Invite",
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            }
-                        },
-                    )
-
-                    if (!lastInviteLink.isNullOrBlank()) {
-                        Surface(
-                            color = c.mt5Blue.copy(alpha = 0.12f),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = "Invite Link: $lastInviteLink",
-                                color = c.mt5Blue,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                            )
-                        }
-                        HorizontalDivider(color = c.border, thickness = 0.8.dp)
-                    }
-
-                    if (state.members.isEmpty()) {
-                        Text(
-                            text = "No friends connected yet. Tap '+ Invite' to share a one-time invite link.",
-                            color = c.textMuted,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        )
-                    } else {
-                        state.members.forEach { m ->
-                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                                    .height(46.dp),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "${m.name} (${m.role.replaceFirstChar { it.uppercase() }})",
-                                        color = c.textPrimary,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    Text(
-                                        text = "Risk ${m.riskPct}% · ${if (m.brokerConnected) "Deriv Linked" else "No Broker"}",
-                                        color = c.textMuted,
-                                        fontSize = 11.5.sp,
-                                    )
-                                }
-                                if (!m.isOwner) {
-                                    OutlinedButton(
-                                        onClick = { onToggleMember(m.id) },
-                                        border = BorderStroke(1.dp, if (m.active) c.mt5Red else c.mt5Blue),
-                                        shape = RoundedCornerShape(4.dp),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    ) {
-                                        Text(
-                                            text = if (m.active) "Pause" else "Resume",
-                                            color = if (m.active) c.mt5Red else c.mt5Blue,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
+                                Text("Connect With Deriv (1-Click)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            }
+                            Text(
+                                text = if (showManualToken) "Hide manual API token form ▲" else "Advanced: Connect manually with API Token ▼",
+                                color = c.mt5Blue,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clickable { showManualToken = !showManualToken }
+                                    .padding(vertical = 4.dp),
+                            )
+                            if (showManualToken) {
+                                OutlinedTextField(
+                                    value = pat,
+                                    onValueChange = { pat = it },
+                                    label = { Text("Deriv API Token (Read + Trade only)") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    colors = fieldColors,
+                                    shape = RoundedCornerShape(5.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = appId,
+                                    onValueChange = { appId = it },
+                                    label = { Text("Deriv App ID (optional, default 1089)") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    colors = fieldColors,
+                                    shape = RoundedCornerShape(5.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Button(
+                                    onClick = {
+                                        onConnectBroker(pat, appId, brokerMode)
+                                        pat = ""
+                                    },
+                                    enabled = pat.isNotBlank(),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = c.mt5Blue,
+                                        contentColor = Color.White,
+                                    ),
+                                    shape = RoundedCornerShape(5.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp),
+                                ) {
+                                    Text("Verify & Connect Token", fontWeight = FontWeight.Bold)
                                 }
                             }
-                            HorizontalDivider(color = c.border, thickness = 0.8.dp)
                         }
+                        HorizontalDivider(color = c.border, thickness = 1.dp)
+                    }
+
+                    // Telegram Alerts (@TamorukBot)
+                    item {
+                        val tgLinked = !user?.telegramChatId.isNullOrBlank()
+                        Mt5SectionBar(
+                            title = "Telegram Trade Alerts",
+                            trailing = {
+                                Mt5TagPill(
+                                    text = if (tgLinked) "CONNECTED" else "NOT LINKED",
+                                    color = if (tgLinked) c.mt5Green else c.amber,
+                                )
+                            },
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = if (tgLinked) {
+                                    "Linked to @TamorukBot. Sends live chart snapshots, trade opened/closed alerts, Momentum Guard locks, Safety Shields & 1-Tap Approve/Skip buttons."
+                                } else {
+                                    "Tap below to open @TamorukBot in Telegram and tap Start — no Chat ID typing needed."
+                                },
+                                color = c.textMuted,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            )
+                            Button(
+                                onClick = {
+                                    onStartTelegramLink { launchUrl ->
+                                        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(launchUrl))
+                                        context.startActivity(browserIntent)
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = c.mt5Blue,
+                                    contentColor = Color.White,
+                                ),
+                                shape = RoundedCornerShape(5.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp),
+                            ) {
+                                Text(
+                                    text = if (tgLinked) "Reconnect Telegram (@TamorukBot)" else "Connect Telegram (1-Tap)",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                )
+                            }
+                            if (tgLinked) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = onSendTelegramTest,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = c.mt5Green,
+                                            contentColor = Color.White,
+                                        ),
+                                        shape = RoundedCornerShape(5.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("Send Test Alert", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                    OutlinedButton(
+                                        onClick = onDisconnectTelegram,
+                                        border = BorderStroke(1.dp, c.mt5Red.copy(alpha = 0.65f)),
+                                        shape = RoundedCornerShape(5.dp),
+                                    ) { Text("Disconnect", color = c.mt5Red, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                }
+                            }
+                            Text(
+                                text = if (showManualTgId) "Hide manual Chat ID ▲" else "Advanced: Enter Telegram Chat ID manually ▼",
+                                color = c.mt5Blue,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clickable { showManualTgId = !showManualTgId }
+                                    .padding(vertical = 4.dp),
+                            )
+                            if (showManualTgId) {
+                                OutlinedTextField(
+                                    value = telegramId,
+                                    onValueChange = { telegramId = it },
+                                    label = { Text("Telegram Chat ID (optional)") },
+                                    singleLine = true,
+                                    colors = fieldColors,
+                                    shape = RoundedCornerShape(5.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Button(
+                                    onClick = {
+                                        val usdVal = (riskUsdText.toDoubleOrNull() ?: 2.0).coerceAtLeast(1.0)
+                                        val rrVal = (targetRrText.toDoubleOrNull() ?: 2.0).coerceIn(1.5, 4.0)
+                                        onSaveSettings(riskPct, riskMode, usdVal, rrVal, telegramId)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = c.mt5Blue,
+                                        contentColor = Color.White,
+                                    ),
+                                    shape = RoundedCornerShape(5.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("Save Manual Chat ID", fontWeight = FontWeight.Bold) }
+                            }
+                        }
+                        HorizontalDivider(color = c.border, thickness = 1.dp)
                     }
                 }
-            }
 
-            // 6. Sign Out
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 16.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onLogout,
-                        border = BorderStroke(1.dp, c.mt5Red.copy(alpha = 0.65f)),
-                        shape = RoundedCornerShape(5.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Logout,
-                            contentDescription = null,
-                            tint = c.mt5Red,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Sign Out",
-                            color = c.mt5Red,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp,
-                        )
+                SafetySubTab.ACCOUNT -> {
+                    // Owner-Only Friends & Invites
+                    if (isOwner) {
+                        item {
+                            Mt5SectionBar(
+                                title = "Friends & Invites (${state.members.size})",
+                                trailing = {
+                                    Surface(
+                                        color = c.mt5Blue,
+                                        shape = RoundedCornerShape(4.dp),
+                                        onClick = {
+                                            onGenerateInvite { link ->
+                                                lastInviteLink = link
+                                                val share = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(
+                                                        Intent.EXTRA_TEXT,
+                                                        "You're invited to try TradeAnalyzerAI! Start safely with virtual practice money here: $link",
+                                                    )
+                                                }
+                                                context.startActivity(Intent.createChooser(share, "Share Invite Link"))
+                                            }
+                                        },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Share,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Text(
+                                                text = "+ Invite",
+                                                color = Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+
+                            if (!lastInviteLink.isNullOrBlank()) {
+                                Surface(
+                                    color = c.mt5Blue.copy(alpha = 0.12f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "Invite Link: $lastInviteLink",
+                                        color = c.mt5Blue,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                    )
+                                }
+                                HorizontalDivider(color = c.border, thickness = 0.8.dp)
+                            }
+
+                            if (state.members.isEmpty()) {
+                                Text(
+                                    text = "No friends connected yet. Tap '+ Invite' to share a one-time invite link.",
+                                    color = c.textMuted,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                )
+                            } else {
+                                state.members.forEach { m ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${m.name} (${m.role.replaceFirstChar { it.uppercase() }})",
+                                                color = c.textPrimary,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            Text(
+                                                text = "Risk ${m.riskPct}% · ${if (m.brokerConnected) "Deriv Linked" else "No Broker"}",
+                                                color = c.textMuted,
+                                                fontSize = 11.5.sp,
+                                            )
+                                        }
+                                        if (!m.isOwner) {
+                                            OutlinedButton(
+                                                onClick = { onToggleMember(m.id) },
+                                                border = BorderStroke(1.dp, if (m.active) c.mt5Red else c.mt5Blue),
+                                                shape = RoundedCornerShape(4.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            ) {
+                                                Text(
+                                                    text = if (m.active) "Pause" else "Resume",
+                                                    color = if (m.active) c.mt5Red else c.mt5Blue,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    HorizontalDivider(color = c.border, thickness = 0.8.dp)
+                                }
+                            }
+                            HorizontalDivider(color = c.border, thickness = 1.dp)
+                        }
+                    }
+
+                    // Appearance / Theme
+                    item {
+                        Mt5SectionBar(title = "Appearance")
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Choose Auto to follow your phone's Light or Dark theme.",
+                                color = c.textMuted,
+                                fontSize = 12.sp,
+                            )
+                            ThemeModePillGroup(
+                                current = state.themeMode,
+                                onSelect = onSetTheme,
+                            )
+                        }
+                        HorizontalDivider(color = c.border, thickness = 1.dp)
+                    }
+
+                    // Sign Out
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 16.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onLogout,
+                                border = BorderStroke(1.dp, c.mt5Red.copy(alpha = 0.65f)),
+                                shape = RoundedCornerShape(5.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                    contentDescription = null,
+                                    tint = c.mt5Red,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Sign Out",
+                                    color = c.mt5Red,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                )
+                            }
+                        }
                     }
                 }
             }

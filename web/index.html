@@ -713,145 +713,190 @@
         </section>
 
         <!-- =======================================================
-             VIEW 6: MANAGE ACCOUNTS, SAFETY SHIELD & FRIENDS (DRAWER)
+             VIEW 6: MANAGE ACCOUNTS, SAFETY SHIELD & CONNECTIONS
              ======================================================= -->
         <section class="view" id="view-safety">
-          <div class="mt5-section-bar">
-            <span>Permanent Safety Shield (Locked)</span>
-            <span class="badge long">ALWAYS ON</span>
-          </div>
-          <div class="risk-list mono" id="riskConfigList"></div>
-          <div style="padding:12px 16px;border-bottom:1px solid var(--border);">
-            <button class="kill-btn full" id="killSwitchBtn2">EMERGENCY STOP ALL TRADING</button>
+          <div class="mt5-subtabs" id="safetySubTabs">
+            <button type="button" class="mt5-subtab active" data-stab="risk">Risk &amp; Safety</button>
+            <button type="button" class="mt5-subtab" data-stab="connections">Connections</button>
+            <button type="button" class="mt5-subtab" data-stab="account">App &amp; Friends</button>
           </div>
 
-          <div id="ownerTradingModeCard">
+          <!-- SAFETY SUB-PANE 1: RISK & SAFETY -->
+          <div class="sub-pane active" id="spane-risk">
             <div class="mt5-section-bar">
-              <span>Live Trading Account (Practice vs Real Money)</span>
-              <span class="badge long" id="tradingModeBadge">PRACTICE DEMO</span>
+              <span>Auto-Calculated Safety Shield</span>
+              <span class="badge long">ALWAYS ON</span>
             </div>
-            <div style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
-              <div class="card-sub" id="tradingModeDesc">Currently trading safely on your Deriv Practice (Demo) account with automatic TP1 Profit-Lock active.</div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button type="button" class="btn-primary sm" id="btnModeDemo">Practice (Demo)</button>
-                <button type="button" class="pill danger" id="btnModeReal">Switch to Real Money ($100+)</button>
-              </div>
-              <div class="card-sub" id="tradingModeFeedback"></div>
+            <div class="risk-list mono" id="riskConfigList"></div>
+
+            <div class="mt5-section-bar">
+              <span>Personal Risk &amp; Profit Goal</span>
+              <span class="badge cyan">CUSTOM</span>
             </div>
-          </div>
-
-          <div class="mt5-section-bar">
-            <span>My Personal Risk, Alerts &amp; Deriv Broker</span>
-            <span class="badge cyan" id="myBrokerBadge">ACCOUNT</span>
-          </div>
-          <div class="mt5-form-box">
-            <form class="bt-form" id="mySettingsForm" style="margin-bottom:10px;">
-              <label>Risk Sizing Style
-                <select id="myRiskMode">
-                  <option value="pct">% of Balance (Auto-Scales)</option>
-                  <option value="fixed_usd">Fixed $ Per Trade (Auto-Capped at 6%)</option>
-                </select>
-              </label>
-              <label id="myRiskPctLabel">My Risk Per Trade (%)
-                <select id="myRiskSelect">
-                  <option value="0.25">Safe · 0.25%</option>
-                  <option value="0.5" selected>Balanced · 0.50%</option>
-                  <option value="0.75">Moderate · 0.75%</option>
-                  <option value="1.0">Standard · 1.00% ($1 on $100)</option>
-                  <option value="1.5">Growth · 1.50%</option>
-                  <option value="2.0">Active · 2.00% ($2 on $100)</option>
-                </select>
-              </label>
-              <label id="myRiskUsdLabel" style="display:none;">Fixed Risk Per Trade ($)
-                <input type="number" id="myRiskUsdInput" min="1" max="500" step="0.5" value="2" placeholder="e.g. 2 or 3" />
-              </label>
-              <label>Profit Goal (Risk : Reward)
-                <select id="myTargetRrSelect">
-                  <option value="1.5">1:1.5 · Faster Wins</option>
-                  <option value="2.0" selected>1:2.0 · Bot Default (Recommended)</option>
-                  <option value="2.5">1:2.5 · Balanced Growth</option>
-                  <option value="3.0">1:3.0 · Bigger Runners</option>
-                  <option value="3.5">1:3.5 · Extended Target</option>
-                  <option value="4.0">1:4.0 · Max Target</option>
-                  <option value="custom">Custom (1.5 – 4.0)...</option>
-                </select>
-              </label>
-              <label id="myTargetRrCustomLabel" style="display:none;">Custom Reward Multiplier (1.5 – 4.0)
-                <input type="number" id="myTargetRrCustom" min="1.5" max="4.0" step="0.1" value="2.0" placeholder="e.g. 2.2" />
-              </label>
-              <label>Telegram Chat ID
-                <input type="text" id="myTelegramId" placeholder="Optional e.g. 123456789" />
-              </label>
-              <button type="submit" class="btn-primary" id="mySettingsBtn">Save My Settings</button>
-            </form>
-            <div id="autoShieldPreview" style="background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:10px 12px;margin-bottom:10px;font-size:12px;"></div>
-            <div id="mySettingsFeedback" class="card-sub" style="margin-bottom:14px;"></div>
-
-            <!-- 1-Tap Telegram Alerts Connect -->
-            <div style="background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:12px;margin-bottom:14px;display:flex;flex-direction:column;gap:10px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <div>
-                  <strong style="font-size:13.5px;">1-Tap Telegram Trade Alerts (@TamorukBot)</strong>
-                  <div class="card-sub" style="margin-top:2px;">Get instant alerts for Trades Opened, Win/Loss Closed, Momentum Guard Locks, Safety Shields &amp; Approve/Skip buttons — no Chat ID typing needed.</div>
-                </div>
-                <span class="badge status" id="tgStatusBadge">NOT LINKED</span>
-              </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                <button type="button" class="btn-primary" id="tgConnectBtn" style="flex:1;min-width:170px;">Connect Telegram (1-Tap)</button>
-                <button type="button" class="btn-approve" id="tgTestBtn" style="display:none;">Send Test Alert</button>
-                <button type="button" class="pill danger" id="tgDisconnectBtn" style="display:none;">Disconnect</button>
-              </div>
-              <div id="tgFeedback" class="card-sub" style="margin-top:0;"></div>
-            </div>
-
-            <!-- Official 1-Click Deriv OAuth Connect -->
-            <div style="background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:12px;margin-bottom:14px;display:flex;flex-direction:column;gap:10px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <div>
-                  <strong style="font-size:13.5px;">1-Click Connect With Deriv (Recommended)</strong>
-                  <div class="card-sub" style="margin-top:2px;">Sign in directly with your Deriv email &amp; password — no API token or App ID needed.</div>
-                </div>
-                <span class="badge long">NO TOKEN NEEDED</span>
-              </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                <select id="oauthAccountMode" style="width:auto;min-width:170px;">
-                  <option value="demo">Link Demo Account (Recommended)</option>
-                  <option value="real">Link Real Account</option>
-                </select>
-                <button type="button" class="btn-approve" id="derivOAuthBtn" style="flex:1;min-width:200px;">Connect With Deriv (1-Click)</button>
-              </div>
-              <div id="oauthFeedback" class="card-sub" style="margin-top:0;"></div>
-            </div>
-
-            <details style="border:1px solid var(--border);border-radius:4px;padding:10px;">
-              <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--muted);">Advanced: Connect Manually With API Token &amp; App ID</summary>
-              <form class="bt-form" id="joinVaultForm" style="margin-top:10px;">
-                <label>Deriv Access Token (pat_...)
-                  <input type="password" id="joinPat" placeholder="pat_..." required />
-                </label>
-                <label>Deriv Native App ID
-                  <input type="text" id="joinAppId" placeholder="Native App ID" required />
-                </label>
-                <label>Account Type
-                  <select id="joinMode">
-                    <option value="demo">Demo Account</option>
-                    <option value="real">Real Live Account</option>
+            <div class="mt5-form-box">
+              <form class="bt-form" id="mySettingsForm" style="margin-bottom:10px;">
+                <label>Risk Sizing Style
+                  <select id="myRiskMode">
+                    <option value="pct">% of Balance (Auto-Scales)</option>
+                    <option value="fixed_usd">Fixed $ Per Trade (Auto-Capped at 6%)</option>
                   </select>
                 </label>
-                <button type="submit" class="btn-approve" id="joinSubmitBtn">Verify &amp; Save Deriv Broker</button>
+                <label id="myRiskPctLabel">My Risk Per Trade (%)
+                  <select id="myRiskSelect">
+                    <option value="0.25">Safe · 0.25%</option>
+                    <option value="0.5" selected>Balanced · 0.50%</option>
+                    <option value="0.75">Moderate · 0.75%</option>
+                    <option value="1.0">Standard · 1.00% ($1 on $100)</option>
+                    <option value="1.5">Growth · 1.50%</option>
+                    <option value="2.0">Active · 2.00% ($2 on $100)</option>
+                  </select>
+                </label>
+                <label id="myRiskUsdLabel" style="display:none;">Fixed Risk Per Trade ($)
+                  <input type="number" id="myRiskUsdInput" min="1" max="500" step="0.5" value="2" placeholder="e.g. 2 or 3" />
+                </label>
+                <label>Profit Goal (Risk : Reward)
+                  <select id="myTargetRrSelect">
+                    <option value="1.5">1:1.5 · Faster Wins</option>
+                    <option value="2.0" selected>1:2.0 · Bot Default (Recommended)</option>
+                    <option value="2.5">1:2.5 · Balanced Growth</option>
+                    <option value="3.0">1:3.0 · Bigger Runners</option>
+                    <option value="3.5">1:3.5 · Extended Target</option>
+                    <option value="4.0">1:4.0 · Max Target</option>
+                    <option value="custom">Custom (1.5 – 4.0)...</option>
+                  </select>
+                </label>
+                <label id="myTargetRrCustomLabel" style="display:none;">Custom Reward Multiplier (1.5 – 4.0)
+                  <input type="number" id="myTargetRrCustom" min="1.5" max="4.0" step="0.1" value="2.0" placeholder="e.g. 2.2" />
+                </label>
+                <button type="submit" class="btn-primary" id="mySettingsBtn">Save Risk &amp; Goal</button>
               </form>
-              <div id="joinFeedback" class="card-sub" style="margin-top:8px;"></div>
-            </details>
+              <div id="autoShieldPreview" style="background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:10px 12px;margin-bottom:8px;font-size:12px;"></div>
+              <div id="mySettingsFeedback" class="card-sub"></div>
+            </div>
+
+            <div class="mt5-section-bar">
+              <span>Emergency Control</span>
+            </div>
+            <div style="padding:12px 16px;border-bottom:1px solid var(--border);">
+              <button class="kill-btn full" id="killSwitchBtn2">EMERGENCY STOP ALL TRADING</button>
+            </div>
           </div>
 
-          <div id="ownerFriendsCard">
+          <!-- SAFETY SUB-PANE 2: CONNECTIONS (DERIV + TELEGRAM) -->
+          <div class="sub-pane" id="spane-connections">
             <div class="mt5-section-bar">
-              <span>Private Friends &amp; Invite Codes</span>
-              <button type="button" class="btn-primary sm" id="genInviteBtn">+ Invite Code</button>
+              <span>Deriv Broker Account</span>
+              <span class="badge cyan" id="myBrokerBadge">ACCOUNT</span>
             </div>
-            <div class="invite-list" id="inviteCodesList"></div>
-            <div class="mt5-section-bar"><span>Connected Friends</span></div>
-            <div class="member-list" id="membersList"></div>
+            <div id="ownerTradingModeCard" style="border-bottom:1px solid var(--border);">
+              <div style="padding:12px 16px;display:flex;flex-direction:column;gap:8px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <strong style="font-size:13px;">Active Trading Mode (Practice vs Real)</strong>
+                  <span class="badge long" id="tradingModeBadge">PRACTICE DEMO</span>
+                </div>
+                <div class="card-sub" id="tradingModeDesc">Currently trading safely on your Deriv Practice (Demo) account with automatic Trailing Stop &amp; Momentum Guard active.</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn-primary sm" id="btnModeDemo">Practice (Demo)</button>
+                  <button type="button" class="pill danger" id="btnModeReal">Switch to Real Money ($100+)</button>
+                </div>
+                <div class="card-sub" id="tradingModeFeedback"></div>
+              </div>
+            </div>
+
+            <div class="mt5-form-box">
+              <!-- Official 1-Click Deriv OAuth Connect -->
+              <div style="background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:12px;margin-bottom:12px;display:flex;flex-direction:column;gap:10px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <div>
+                    <strong style="font-size:13.5px;">1-Click Connect With Deriv (Recommended)</strong>
+                    <div class="card-sub" style="margin-top:2px;">Sign in directly with your Deriv email &amp; password — no API token or App ID needed.</div>
+                  </div>
+                  <span class="badge long">NO TOKEN NEEDED</span>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <select id="oauthAccountMode" style="width:auto;min-width:170px;">
+                    <option value="demo">Link Demo Account (Recommended)</option>
+                    <option value="real">Link Real Account</option>
+                  </select>
+                  <button type="button" class="btn-approve" id="derivOAuthBtn" style="flex:1;min-width:200px;">Connect With Deriv (1-Click)</button>
+                </div>
+                <div id="oauthFeedback" class="card-sub" style="margin-top:0;"></div>
+              </div>
+
+              <details style="border:1px solid var(--border);border-radius:4px;padding:10px;">
+                <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--muted);">Advanced: Connect Manually With API Token &amp; App ID</summary>
+                <form class="bt-form" id="joinVaultForm" style="margin-top:10px;">
+                  <label>Deriv Access Token (pat_...)
+                    <input type="password" id="joinPat" placeholder="pat_..." required />
+                  </label>
+                  <label>Deriv Native App ID
+                    <input type="text" id="joinAppId" placeholder="Native App ID" required />
+                  </label>
+                  <label>Account Type
+                    <select id="joinMode">
+                      <option value="demo">Demo Account</option>
+                      <option value="real">Real Live Account</option>
+                    </select>
+                  </label>
+                  <button type="submit" class="btn-approve" id="joinSubmitBtn">Verify &amp; Save Deriv Broker</button>
+                </form>
+                <div id="joinFeedback" class="card-sub" style="margin-top:8px;"></div>
+              </details>
+            </div>
+
+            <div class="mt5-section-bar">
+              <span>Telegram Trade Alerts (@TamorukBot)</span>
+              <span class="badge status" id="tgStatusBadge">NOT LINKED</span>
+            </div>
+            <div class="mt5-form-box">
+              <div style="background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:12px;margin-bottom:12px;display:flex;flex-direction:column;gap:10px;">
+                <div class="card-sub" style="margin-top:0;">Get instant chart snapshots &amp; alerts for Trades Opened, Win/Loss Closed, Momentum Guard Locks, Safety Shields &amp; 1-Tap Approve/Skip buttons.</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <button type="button" class="btn-primary" id="tgConnectBtn" style="flex:1;min-width:170px;">Connect Telegram (1-Tap)</button>
+                  <button type="button" class="btn-approve" id="tgTestBtn" style="display:none;">Send Test Alert</button>
+                  <button type="button" class="pill danger" id="tgDisconnectBtn" style="display:none;">Disconnect</button>
+                </div>
+                <div id="tgFeedback" class="card-sub" style="margin-top:0;"></div>
+              </div>
+
+              <details style="border:1px solid var(--border);border-radius:4px;padding:10px;">
+                <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--muted);">Advanced: Enter Telegram Chat ID Manually</summary>
+                <div style="display:flex;gap:8px;margin-top:10px;align-items:flex-end;flex-wrap:wrap;">
+                  <label style="flex:1;min-width:160px;font-size:12px;display:flex;flex-direction:column;gap:4px;">Telegram Chat ID
+                    <input type="text" id="myTelegramId" placeholder="Optional e.g. 123456789" />
+                  </label>
+                  <button type="button" class="btn-primary sm" id="saveManualTgBtn">Save Chat ID</button>
+                </div>
+              </details>
+            </div>
+          </div>
+
+          <!-- SAFETY SUB-PANE 3: APP & FRIENDS -->
+          <div class="sub-pane" id="spane-account">
+            <div id="ownerFriendsCard">
+              <div class="mt5-section-bar">
+                <span>Private Friends &amp; Invite Codes</span>
+                <button type="button" class="btn-primary sm" id="genInviteBtn">+ Invite Code</button>
+              </div>
+              <div class="invite-list" id="inviteCodesList"></div>
+              <div class="mt5-section-bar"><span>Connected Friends</span></div>
+              <div class="member-list" id="membersList"></div>
+            </div>
+
+            <div class="mt5-section-bar"><span>Appearance / Theme</span></div>
+            <div style="padding:12px 16px;border-bottom:1px solid var(--border);">
+              <div class="card-sub" style="margin-bottom:8px;">Switch between Auto (device theme), Light, or Dark mode.</div>
+              <div class="theme-switcher" data-theme-switcher style="max-width:280px;">
+                <button type="button" class="theme-btn" data-theme-val="auto">Auto</button>
+                <button type="button" class="theme-btn" data-theme-val="light">Light</button>
+                <button type="button" class="theme-btn" data-theme-val="dark">Dark</button>
+              </div>
+            </div>
+
+            <div style="padding:14px 16px;">
+              <button type="button" class="pill danger" id="safetyLogoutBtn" style="width:100%;padding:10px;">Sign Out</button>
+            </div>
           </div>
         </section>
       </main>

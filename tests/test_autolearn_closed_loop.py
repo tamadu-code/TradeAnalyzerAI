@@ -865,3 +865,69 @@ def test_telegram_deep_link_webhook_and_inline_skip(tmp_path: Path, monkeypatch)
     )
     assert srv._USER_PENDING_SIGNALS[user["id"]][0]["status"] == "SKIPPED"
     assert any("Skipped" in e for e in edited_msgs)
+
+
+def test_chart_snapshot_png_rendering_and_telegram_chart_command(monkeypatch) -> None:
+    import asyncio
+    from src.api import server as srv
+    from src.live.chart_snapshot import render_chart_snapshot
+
+    ep0 = 1_750_000_000
+    candles = []
+    px = 45000.0
+    for i in range(80):
+        px += 18.0 if (i % 5) else -32.0
+        candles.append({
+            "epoch": ep0 + i * 300,
+            "open": px - 8.0,
+            "high": px + 22.0,
+            "low": px - 20.0,
+            "close": px + 6.0,
+        })
+
+    for strat in ("mt5_squeeze_macd", "mt5_mean_reversion", "mt5_trendline", "h4_breakout_retest"):
+        png = render_chart_snapshot(
+            symbol="cryBTCUSD",
+            candles=candles,
+            analysis={
+                "strategy": strat,
+                "h4_bias": "LONG",
+                "h1_bias": "LONG",
+                "indicators": {"verdict": "STRONG BUY", "bull_votes": 4, "bear_votes": 1, "total_votes": 5},
+                "liquidity_pools": [{"price": px - 40.0, "label": "Support"}],
+                "trendlines": [{"kind": "SUPPORT", "p1_epoch": ep0 + 30 * 300, "p1_price": px - 120.0, "end_epoch": ep0 + 79 * 300, "end_price": px - 25.0}],
+            },
+            direction="LONG",
+            entry=px,
+            stop_loss=px - 90.0,
+            take_profit=px + 180.0,
+            target_rr=2.0,
+        )
+        assert png is not None
+        assert png[:8] == b"\x89PNG\r\n\x1a\n"
+        assert len(png) > 10_000
+
+    assert srv.resolve_telegram_symbol("BTC") == "cryBTCUSD"
+    assert srv.resolve_telegram_symbol("gold") == "frxXAUUSD"
+    assert srv.resolve_telegram_symbol("v25") == "R_25"
+
+    # Test `/chart` menu and `/chart BTC` photo delivery via webhook
+    sent_texts: list[tuple[str, str, dict | None]] = []
+    sent_photos: list[tuple[str, bytes | None, str]] = []
+    monkeypatch.setattr(srv.NOTIFIER, "send_to_bg", lambda cid, txt, reply_markup=None: sent_texts.append((cid, txt, reply_markup)))
+    monkeypatch.setattr(srv.NOTIFIER, "send_photo_bg", lambda cid, png, caption="", reply_markup=None: sent_photos.append((cid, png, caption)))
+    monkeypatch.setattr(srv.NOTIFIER, "webhook_secret", "sec")
+    monkeypatch.setattr(srv, "_render_live_snapshot", lambda sym, *a, **k: (b"\x89PNG\r\n\x1a\nMOCK", {"strategy": "lsf", "h4_bias": "LONG", "h1_bias": "LONG", "indicators": {"verdict": "BUY", "bull_votes": 3, "total_votes": 5}, "liquidity_pools": []}))
+
+    class _FakeReq:
+        def __init__(self, payload: dict) -> None:
+            self._p = payload
+            self.headers = {"x-telegram-bot-api-secret-token": "sec"}
+        async def json(self):
+            return self._p
+
+    asyncio.run(srv.telegram_webhook(_FakeReq({"message": {"chat": {"id": 555}, "text": "/chart"}})))
+    assert sent_texts and sent_texts[0][2] is not None  # inline market picker menu
+
+    asyncio.run(srv.telegram_webhook(_FakeReq({"message": {"chat": {"id": 555}, "text": "/chart BTC"}})))
+    assert sent_photos and sent_photos[0][1] is not None and "Bitcoin" in sent_photos[0][2]

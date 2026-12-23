@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 import threading
 import urllib.request
 from typing import Any
@@ -114,6 +115,114 @@ class AlertNotifier:
                 ]
             ]
         }
+
+    @staticmethod
+    def build_chart_menu_markup() -> dict[str, Any]:
+        rows = [
+            [("Vol 10", "R_10"), ("Vol 25", "R_25"), ("Vol 50", "R_50")],
+            [("Vol 75", "R_75"), ("Vol 100", "R_100"), ("Gold", "frxXAUUSD")],
+            [("EUR/USD", "frxEURUSD"), ("GBP/USD", "frxGBPUSD"), ("USD/JPY", "frxUSDJPY")],
+            [("GBP/JPY", "frxGBPJPY"), ("EUR/JPY", "frxEURJPY")],
+            [("Bitcoin", "cryBTCUSD"), ("Ethereum", "cryETHUSD")],
+        ]
+        return {
+            "inline_keyboard": [
+                [{"text": f"📊 {lbl}", "callback_data": f"chart:{sym}"} for lbl, sym in row]
+                for row in rows
+            ]
+        }
+
+    def send_photo(
+        self,
+        chat_id: str,
+        photo_bytes: bytes | None,
+        caption: str = "",
+        reply_markup: dict[str, Any] | None = None,
+    ) -> bool:
+        """Send a PNG chart snapshot via Telegram `sendPhoto` (falls back to text if photo is empty/fails)."""
+        if not self.bot_token or not chat_id:
+            return False
+        if not photo_bytes:
+            return self.send_to(chat_id, caption, reply_markup=reply_markup)
+
+        boundary = f"----TTABoundary{secrets.token_hex(8)}"
+        parts: list[bytes] = []
+
+        def _add_field(name: str, value: str) -> None:
+            parts.append(
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+                f"{value}\r\n".encode("utf-8")
+            )
+
+        _add_field("chat_id", str(chat_id))
+        if caption:
+            _add_field("caption", caption[:1020])
+            _add_field("parse_mode", "HTML")
+        if reply_markup is not None:
+            _add_field("reply_markup", json.dumps(reply_markup))
+
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="photo"; filename="chart.png"\r\n'
+            f"Content-Type: image/png\r\n\r\n".encode("utf-8")
+            + photo_bytes
+            + b"\r\n"
+        )
+        parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+        body = b"".join(parts)
+
+        url = f"https://api.telegram.org/bot{self.bot_token}/sendPhoto"
+        req = urllib.request.Request(
+            url,
+            data=body,
+            method="POST",
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=18) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                res = json.loads(raw)
+                if res.get("ok"):
+                    return True
+        except Exception as exc:
+            logger.warning("Telegram sendPhoto failed (falling back to text): %s", exc)
+        return self.send_to(chat_id, caption, reply_markup=reply_markup)
+
+    def send_photo_bg(
+        self,
+        chat_id: str,
+        photo_bytes: bytes | None,
+        caption: str = "",
+        reply_markup: dict[str, Any] | None = None,
+    ) -> None:
+        if not self.bot_token or not chat_id:
+            return
+        threading.Thread(
+            target=self.send_photo,
+            args=(str(chat_id), photo_bytes, caption, reply_markup),
+            daemon=True,
+        ).start()
+
+    def edit_message_caption(
+        self,
+        chat_id: str,
+        message_id: int,
+        caption: str,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> bool:
+        if not self.bot_token or not chat_id or not message_id:
+            return False
+        payload: dict[str, Any] = {
+            "chat_id": str(chat_id),
+            "message_id": int(message_id),
+            "caption": caption[:1020],
+            "parse_mode": "HTML",
+        }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        res = self._api_post("editMessageCaption", payload)
+        return bool(res and res.get("ok"))
 
     def send(self, text: str, reply_markup: dict[str, Any] | None = None) -> bool:
         if not self.enabled:

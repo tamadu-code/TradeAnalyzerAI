@@ -63,6 +63,7 @@ from src.learning.analyzer import (
     sync_closed_demo_trades,
 )
 from src.learning.autolearn import AutonomousLearner, is_forex_symbol
+from src.live.chart_snapshot import FRIENDLY_STRATEGIES, render_chart_snapshot
 from src.live.executor import DerivDemoExecutor
 from src.live.notifier import AlertNotifier, friendly_direction, friendly_symbol
 from src.live.scanner import LiveLSFScanner
@@ -104,10 +105,112 @@ def _get_owner_telegram_chat_id() -> str | None:
     return NOTIFIER.chat_id or None
 
 
-def _notify_owner(text: str, reply_markup: dict[str, Any] | None = None) -> None:
+def _notify_owner(
+    text: str,
+    reply_markup: dict[str, Any] | None = None,
+    photo_bytes: bytes | None = None,
+) -> None:
     chat_id = _get_owner_telegram_chat_id()
-    if chat_id:
+    if not chat_id:
+        return
+    if photo_bytes:
+        NOTIFIER.send_photo_bg(chat_id, photo_bytes, caption=text, reply_markup=reply_markup)
+    else:
         NOTIFIER.send_to_bg(chat_id, text, reply_markup=reply_markup)
+
+
+SYMBOL_ALIASES: dict[str, str] = {
+    "R10": "R_10", "R_10": "R_10", "V10": "R_10", "VOL10": "R_10",
+    "R25": "R_25", "R_25": "R_25", "V25": "R_25", "VOL25": "R_25",
+    "R50": "R_50", "R_50": "R_50", "V50": "R_50", "VOL50": "R_50",
+    "R75": "R_75", "R_75": "R_75", "V75": "R_75", "VOL75": "R_75",
+    "R100": "R_100", "R_100": "R_100", "V100": "R_100", "VOL100": "R_100",
+    "EURUSD": "frxEURUSD", "EU": "frxEURUSD", "FRXEURUSD": "frxEURUSD",
+    "GBPUSD": "frxGBPUSD", "GU": "frxGBPUSD", "FRXGBPUSD": "frxGBPUSD",
+    "USDJPY": "frxUSDJPY", "UJ": "frxUSDJPY", "FRXUSDJPY": "frxUSDJPY",
+    "GBPJPY": "frxGBPJPY", "GJ": "frxGBPJPY", "FRXGBPJPY": "frxGBPJPY",
+    "EURJPY": "frxEURJPY", "EJ": "frxEURJPY", "FRXEURJPY": "frxEURJPY",
+    "XAUUSD": "frxXAUUSD", "GOLD": "frxXAUUSD", "XAU": "frxXAUUSD", "FRXXAUUSD": "frxXAUUSD",
+    "BTCUSD": "cryBTCUSD", "BTC": "cryBTCUSD", "BITCOIN": "cryBTCUSD", "CRYBTCUSD": "cryBTCUSD",
+    "ETHUSD": "cryETHUSD", "ETH": "cryETHUSD", "ETHEREUM": "cryETHUSD", "CRYETHUSD": "cryETHUSD",
+}
+
+
+def resolve_telegram_symbol(query: str) -> str | None:
+    clean = "".join(ch for ch in str(query or "").upper() if ch.isalnum() or ch == "_")
+    if clean in LIVE_SYMBOL_PROFILES:
+        return clean
+    return SYMBOL_ALIASES.get(clean)
+
+
+def _render_live_snapshot(
+    symbol: str,
+    direction: str | None = None,
+    entry: float | None = None,
+    stop_loss: float | None = None,
+    take_profit: float | None = None,
+    target_rr: float | None = None,
+) -> tuple[bytes | None, dict[str, Any]]:
+    sc = SCANNERS.get(symbol)
+    analysis = sc.get_analysis_snapshot() if sc is not None else {"symbol": symbol, "strategy": "lsf"}
+    candles: list[dict[str, Any]] = []
+    if sc is not None:
+        candles = sc.get_recent_m5_dicts(limit=120)
+    if len(candles) < 15:
+        try:
+            df = load_candles(symbol, "M5", PROJECT_ROOT / DEFAULT_CACHE_DIR)
+            if not df.empty:
+                candles = df.tail(120)[["epoch", "open", "high", "low", "close"]].to_dict(orient="records")
+        except Exception:
+            pass
+    # Compute user-scaled TP line when entry/SL + target_rr are provided without an explicit TP
+    eff_tp = take_profit
+    if eff_tp is None and entry is not None and stop_loss is not None and target_rr:
+        sl_dist = abs(float(entry) - float(stop_loss))
+        if sl_dist > 0:
+            is_long = str(direction or "").upper() == "LONG"
+            eff_tp = float(entry) + (sl_dist * float(target_rr)) if is_long else float(entry) - (sl_dist * float(target_rr))
+    png = render_chart_snapshot(
+        symbol=symbol,
+        candles=candles,
+        analysis=analysis,
+        direction=direction,
+        entry=entry,
+        stop_loss=stop_loss,
+        take_profit=eff_tp,
+        target_rr=target_rr,
+        timeframe="M5",
+    )
+    return png, analysis
+
+
+def _format_chart_analysis_caption(symbol: str, analysis: dict[str, Any]) -> str:
+    sym_name = friendly_symbol(symbol)
+    strat = str(analysis.get("strategy") or "lsf")
+    sec = analysis.get("secondary_strategy")
+    strat_lbl = FRIENDLY_STRATEGIES.get(strat, strat)
+    if sec and sec != strat:
+        strat_lbl = f"{strat_lbl} + {FRIENDLY_STRATEGIES.get(str(sec), str(sec))}"
+    h4 = str(analysis.get("h4_bias") or "NEUTRAL").upper()
+    h1 = str(analysis.get("h1_bias") or "NEUTRAL").upper()
+    h4_txt = "Going Up 🟢" if h4 == "LONG" else ("Going Down 🔴" if h4 == "SHORT" else "Sideways ⚪")
+    h1_txt = "Going Up 🟢" if h1 == "LONG" else ("Going Down 🔴" if h1 == "SHORT" else "Sideways ⚪")
+    ind = analysis.get("indicators") or {}
+    verdict = str(ind.get("verdict") or "NEUTRAL")
+    votes = (
+        f"{ind.get('bull_votes', 0)}/{ind.get('total_votes', 5)}"
+        if "BUY" in verdict
+        else (f"{ind.get('bear_votes', 0)}/{ind.get('total_votes', 5)}" if "SELL" in verdict else "0/5")
+    )
+    zones_cnt = len(analysis.get("liquidity_pools") or [])
+    px = analysis.get("last_price")
+    px_str = f" · Price: <code>{float(px):.4f}</code>" if px is not None else ""
+    return (
+        f"📊 <b>{sym_name} Live Chart Analysis</b>{px_str}\n"
+        f"Strategy: <b>{strat_lbl}</b>\n"
+        f"4H Trend: <b>{h4_txt}</b> | 1H Trend: <b>{h1_txt}</b>\n"
+        f"5-Indicator Score: <b>{verdict} ({votes})</b> · Watching {zones_cnt} key zones"
+    )
 
 
 def _notify_user(user: dict[str, Any] | None, text: str, reply_markup: dict[str, Any] | None = None) -> None:
@@ -620,12 +723,25 @@ async def _auto_execute_demo(
         recs: list[dict[str, Any]] = []
         owners = AUTH_STORE.list_users(role="owner")
         owner_id = owners[0]["id"] if owners else "owner"
+        owner_rr_pref = _get_owner_risk_prefs()[3]
+        setup_png: bytes | None = None
+        if NOTIFIER.bot_configured:
+            setup_png, _ = await asyncio.to_thread(
+                _render_live_snapshot,
+                sig.symbol,
+                sig.direction.value,
+                float(sig.entry_price),
+                float(sig.stop_loss),
+                None,
+                owner_rr_pref,
+            )
+
         if STATE.execution_mode == "1-Tap Approval":
             _queue_user_pending_signal(owner_id, base_card)
-            owner_rr = _get_owner_risk_prefs()[3]
             _notify_owner(
-                _format_approval_alert(base_card, owner_rr, ttl_sec),
+                _format_approval_alert(base_card, owner_rr_pref, ttl_sec),
                 reply_markup=NOTIFIER.build_approval_markup(base_card["id"]),
+                photo_bytes=setup_png,
             )
         else:
             owner_risk_pct, owner_risk_mode, owner_risk_usd, owner_target_rr = _get_owner_risk_prefs()
@@ -691,7 +807,8 @@ async def _auto_execute_demo(
                         f"🚀 <b>Trade Opened ({mode_tag})</b>\n"
                         f"<b>{dir_txt}</b> · {sym_name}\n"
                         f"Risking: <b>${risk_usd:.2f}</b> · Target: <b>1:{owner_tp2_r:g} (+${risk_usd * owner_tp2_r:.2f})</b>\n"
-                        f"Trailing Stop arms at +${risk_usd:.2f} · Momentum Guard at +${risk_usd * owner_shield['momentum_watch_r']:.2f}"
+                        f"Trailing Stop arms at +${risk_usd:.2f} · Momentum Guard at +${risk_usd * owner_shield['momentum_watch_r']:.2f}",
+                        photo_bytes=setup_png,
                     )
             else:
                 if STATE.pending_signal:
@@ -708,9 +825,10 @@ async def _auto_execute_demo(
                 _queue_user_pending_signal(friend["id"], base_card)
                 if friend.get("telegram_chat_id"):
                     f_rr = float(friend.get("target_rr") or 2.0)
-                    NOTIFIER.send_to_bg(
+                    NOTIFIER.send_photo_bg(
                         friend["telegram_chat_id"],
-                        _format_approval_alert(base_card, f_rr, ttl_sec),
+                        setup_png,
+                        caption=_format_approval_alert(base_card, f_rr, ttl_sec),
                         reply_markup=NOTIFIER.build_approval_markup(base_card["id"]),
                     )
                 continue
@@ -773,11 +891,14 @@ async def _auto_execute_demo(
                     if friend.get("telegram_chat_id"):
                         sym_name = friendly_symbol(sig.symbol)
                         dir_txt = friendly_direction(sig.direction.value)
-                        NOTIFIER.send_to_bg(
+                        NOTIFIER.send_photo_bg(
                             friend["telegram_chat_id"],
-                            f"🚀 <b>Trade Opened (DEMO)</b>\n"
-                            f"<b>{dir_txt}</b> · {sym_name}\n"
-                            f"Risking: <b>${f_risk:.2f}</b> · Target: <b>1:{f_tp2_r:g} (+${f_risk * f_tp2_r:.2f})</b>",
+                            setup_png,
+                            caption=(
+                                f"🚀 <b>Trade Opened (DEMO)</b>\n"
+                                f"<b>{dir_txt}</b> · {sym_name}\n"
+                                f"Risking: <b>${f_risk:.2f}</b> · Target: <b>1:{f_tp2_r:g} (+${f_risk * f_tp2_r:.2f})</b>"
+                            ),
                         )
             except Exception as f_exc:
                 logger.warning("Friend execution skipped for %s: %s", friend.get("id"), f_exc)
@@ -2256,7 +2377,7 @@ async def start_my_telegram_link(request: Request) -> dict[str, Any]:
 
 @app.post("/api/me/telegram/test")
 async def send_my_telegram_test(request: Request) -> dict[str, Any]:
-    """Send an instant test alert to confirm the user's Telegram notifications are working."""
+    """Send an instant live chart snapshot test alert to confirm Telegram notifications work."""
     user = _require_user(request)
     if not NOTIFIER.bot_configured:
         raise HTTPException(status_code=503, detail="Telegram alerts bot is not configured on the server.")
@@ -2266,19 +2387,22 @@ async def send_my_telegram_test(request: Request) -> dict[str, Any]:
     if not chat_id:
         raise HTTPException(status_code=400, detail="Telegram is not linked yet. Tap 'Connect Telegram (1-Tap)' first.")
     rr = float(user.get("target_rr") or 2.0)
-    ok = await asyncio.to_thread(
-        NOTIFIER.send_to,
-        chat_id,
+    sample_sym = "cryBTCUSD" if "cryBTCUSD" in SCANNERS else (next(iter(SCANNERS.keys()), "R_10"))
+    snap_png, snap_an = await asyncio.to_thread(_render_live_snapshot, sample_sym)
+    caption = (
         f"✅ <b>TradeAnalyzerAI Test Alert</b>\n"
-        f"Hi {user['name']}, your live Telegram alerts are working!\n"
-        f"Mode: <b>{user.get('execution_mode', 'Demo Autonomous')}</b> · Target: <b>1:{rr:g}</b>",
+        f"Hi {user['name']}, your live Telegram alerts + chart snapshots are working!\n"
+        f"Mode: <b>{user.get('execution_mode', 'Demo Autonomous')}</b> · Target: <b>1:{rr:g}</b>\n\n"
+        f"{_format_chart_analysis_caption(sample_sym, snap_an)}\n\n"
+        f"💡 Tip: Send <code>/chart</code> anytime for a live chart snapshot of any market."
     )
+    ok = await asyncio.to_thread(NOTIFIER.send_photo, chat_id, snap_png, caption)
     if not ok:
         raise HTTPException(
             status_code=502,
             detail="Telegram rejected the message. Open @TamorukBot, tap Start, and reconnect.",
         )
-    return {"sent": True, "chat_id": chat_id}
+    return {"sent": True, "chat_id": chat_id, "with_chart": bool(snap_png)}
 
 
 @app.post("/api/me/telegram/disconnect")
@@ -2320,11 +2444,12 @@ async def telegram_webhook(request: Request) -> dict[str, Any]:
                         NOTIFIER.send_to_bg(
                             chat_id,
                             f"✅ <b>Connected to TradeAnalyzerAI!</b>\n"
-                            f"Welcome, <b>{updated['name']}</b>! You will now receive live alerts for:\n"
+                            f"Welcome, <b>{updated['name']}</b>! You will now receive live alerts + chart snapshots for:\n"
                             f"• Trades Opened & Closed (Win/Loss)\n"
                             f"• Trailing Stop & Momentum Guard Locks\n"
-                            f"• Ask Me First Approvals (with 1-Tap buttons)\n"
-                            f"• Daily Loss Cap Safety Alerts",
+                            f"• Ask Me First Approvals (Chart + 1-Tap Buttons)\n"
+                            f"• Daily Loss Cap Safety Alerts\n\n"
+                            f"💡 Send <code>/chart</code> anytime to view a live chart analysis snapshot!",
                         )
                         return {"ok": True, "linked": True}
                 NOTIFIER.send_to_bg(
@@ -2346,6 +2471,27 @@ async def telegram_webhook(request: Request) -> dict[str, Any]:
                     "To link your account automatically, open the TradeAnalyzerAI app → <b>Manage Accounts & Safety</b> → tap <b>Connect Telegram (1-Tap)</b>.",
                 )
             return {"ok": True}
+        if chat_id and text.startswith("/chart"):
+            parts = text.split(maxsplit=1)
+            arg = parts[1].strip() if len(parts) > 1 else ""
+            if not arg:
+                NOTIFIER.send_to_bg(
+                    chat_id,
+                    "📊 <b>Live Chart Analysis Snapshot</b>\nTap any market below (or type <code>/chart BTC</code>, <code>/chart GOLD</code>, <code>/chart V25</code>):",
+                    reply_markup=NOTIFIER.build_chart_menu_markup(),
+                )
+                return {"ok": True}
+            sym = resolve_telegram_symbol(arg)
+            if not sym:
+                NOTIFIER.send_to_bg(
+                    chat_id,
+                    f"Couldn't find market '<b>{arg}</b>'. Tap one below:",
+                    reply_markup=NOTIFIER.build_chart_menu_markup(),
+                )
+                return {"ok": True}
+            snap_png, snap_an = await asyncio.to_thread(_render_live_snapshot, sym)
+            NOTIFIER.send_photo_bg(chat_id, snap_png, caption=_format_chart_analysis_caption(sym, snap_an))
+            return {"ok": True}
         if chat_id and text.startswith("/status"):
             existing = AUTH_STORE.get_user_by_telegram_chat_id(chat_id)
             if existing:
@@ -2360,7 +2506,7 @@ async def telegram_webhook(request: Request) -> dict[str, Any]:
                 NOTIFIER.send_to_bg(chat_id, "Your Telegram is not linked yet. Tap <b>Connect Telegram</b> inside TradeAnalyzerAI.")
             return {"ok": True}
 
-    # 2. Handle inline button taps (`sig:APPROVE:<id>` / `sig:SKIP:<id>`)
+    # 2. Handle inline button taps (`chart:<SYMBOL>` and `sig:APPROVE:<id>` / `sig:SKIP:<id>`)
     cb = update.get("callback_query")
     if isinstance(cb, dict):
         cb_id = str(cb.get("id", ""))
@@ -2368,6 +2514,20 @@ async def telegram_webhook(request: Request) -> dict[str, Any]:
         cb_msg = cb.get("message") or {}
         chat_id = str((cb_msg.get("chat") or {}).get("id", "")).strip()
         msg_id = int(cb_msg.get("message_id", 0) or 0)
+        has_photo = bool(cb_msg.get("photo"))
+
+        if data.startswith("chart:") and chat_id:
+            sym = data.split(":", 1)[1].strip()
+            if sym in LIVE_SYMBOL_PROFILES:
+                await asyncio.to_thread(
+                    NOTIFIER.answer_callback_query, cb_id, f"Drawing {friendly_symbol(sym)} chart...", False
+                )
+                snap_png, snap_an = await asyncio.to_thread(_render_live_snapshot, sym)
+                NOTIFIER.send_photo_bg(chat_id, snap_png, caption=_format_chart_analysis_caption(sym, snap_an))
+            else:
+                await asyncio.to_thread(NOTIFIER.answer_callback_query, cb_id, "Unknown market.", True)
+            return {"ok": True}
+
         if data.startswith("sig:") and chat_id:
             parts = data.split(":", 2)
             if len(parts) == 3:
@@ -2378,36 +2538,32 @@ async def telegram_webhook(request: Request) -> dict[str, Any]:
                         NOTIFIER.answer_callback_query, cb_id, "Account not linked to this Telegram.", True
                     )
                     return {"ok": True}
+
+                async def _update_cb_msg(new_txt: str) -> None:
+                    if not msg_id:
+                        return
+                    if has_photo:
+                        await asyncio.to_thread(NOTIFIER.edit_message_caption, chat_id, msg_id, new_txt)
+                    else:
+                        await asyncio.to_thread(NOTIFIER.edit_message_text, chat_id, msg_id, new_txt)
+
                 try:
                     res = await _execute_pending_signal_for_user(user, sig_id, action)
                     if res.get("status") == "EXECUTED":
                         risk_u = float(res.get("risk_usd", 0.0) or 0.0)
                         rr_u = float(res.get("target_rr", 2.0) or 2.0)
                         await asyncio.to_thread(NOTIFIER.answer_callback_query, cb_id, "Trade Approved & Placed!", False)
-                        if msg_id:
-                            await asyncio.to_thread(
-                                NOTIFIER.edit_message_text,
-                                chat_id,
-                                msg_id,
-                                f"✅ <b>Trade Approved & Placed!</b>\n"
-                                f"Risking <b>${risk_u:.2f}</b> · Profit Goal <b>1:{rr_u:g} (+${risk_u * rr_u:.2f})</b>",
-                            )
+                        await _update_cb_msg(
+                            f"✅ <b>Trade Approved & Placed!</b>\n"
+                            f"Risking <b>${risk_u:.2f}</b> · Profit Goal <b>1:{rr_u:g} (+${risk_u * rr_u:.2f})</b>"
+                        )
                     else:
                         await asyncio.to_thread(NOTIFIER.answer_callback_query, cb_id, "Trade Skipped.", False)
-                        if msg_id:
-                            await asyncio.to_thread(
-                                NOTIFIER.edit_message_text, chat_id, msg_id, "⏭ <b>Trade Skipped</b> — waiting for the next clean setup."
-                            )
+                        await _update_cb_msg("⏭ <b>Trade Skipped</b> — waiting for the next clean setup.")
                 except HTTPException as exc:
                     err_txt = str(exc.detail)
                     await asyncio.to_thread(NOTIFIER.answer_callback_query, cb_id, err_txt, True)
-                    if msg_id:
-                        await asyncio.to_thread(
-                            NOTIFIER.edit_message_text,
-                            chat_id,
-                            msg_id,
-                            f"⚠️ <b>Could Not Place Trade</b>\n{err_txt}",
-                        )
+                    await _update_cb_msg(f"⚠️ <b>Could Not Place Trade</b>\n{err_txt}")
                 except Exception as exc:
                     await asyncio.to_thread(NOTIFIER.answer_callback_query, cb_id, str(exc)[:180], True)
     return {"ok": True}
