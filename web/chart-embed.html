@@ -4,14 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>TradeAnalyzerAI Live Chart</title>
-  <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
+  <script src="/static/vendor/lightweight-charts.js"></script>
   <script src="/static/indicators.js"></script>
   <style>
     :root { --bg:#0B0E11; --surf:#131722; --txt:#E6EDF3; --mut:#848E9C; --bd:#232A38; --blue:#2979FF; --green:#26A69A; --red:#F23645; }
     [data-theme="light"] { --bg:#FFFFFF; --surf:#F5F7FA; --txt:#111827; --mut:#6B7280; --bd:#E1E5EC; }
     * { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
-    html, body { width:100%; height:100%; overflow:hidden; background:var(--bg); color:var(--txt); font-family:-apple-system,BlinkMacSystemFont,"Inter",sans-serif; }
-    .shell { display:flex; flex-direction:column; width:100%; height:100%; }
+    html, body { width:100%; height:100vh; height:100%; overflow:hidden; background:var(--bg); color:var(--txt); font-family:-apple-system,BlinkMacSystemFont,"Inter",sans-serif; }
+    .shell { display:flex; flex-direction:column; width:100%; height:100vh; height:100%; }
     .ind-bar { display:flex; align-items:center; gap:5px; padding:5px 8px; background:var(--surf); border-bottom:1px solid var(--bd); overflow-x:auto; flex-shrink:0; }
     .ind-bar::-webkit-scrollbar { display:none; }
     .pill { border:1px solid var(--bd); background:var(--bg); color:var(--mut); border-radius:4px; padding:3px 8px; font-size:11px; font-weight:700; cursor:pointer; white-space:nowrap; font-family:ui-monospace,monospace; }
@@ -20,15 +20,16 @@
     .badge.up { background:rgba(38,166,154,0.16); color:var(--green); }
     .badge.dn { background:rgba(242,54,69,0.16); color:var(--red); }
     .badge.fl { background:rgba(132,142,156,0.16); color:var(--mut); }
-    .stage { position:relative; flex:1; min-height:0; display:flex; flex-direction:column; }
-    #mainChart { flex:1; min-height:0; width:100%; }
-    #oscChart { height:115px; width:100%; border-top:1px solid var(--bd); display:none; flex-shrink:0; }
-    .hud { position:absolute; top:6px; left:8px; z-index:5; pointer-events:none; background:rgba(11,14,17,0.72); padding:4px 7px; border-radius:4px; }
-    [data-theme="light"] .hud { background:rgba(255,255,255,0.82); }
+    .stage { position:relative; flex:1; min-height:220px; width:100%; display:flex; flex-direction:column; }
+    #mainChart { flex:1; min-height:200px; width:100%; position:relative; }
+    #oscChart { height:115px; width:100%; border-top:1px solid var(--bd); display:none; flex-shrink:0; position:relative; }
+    .hud { position:absolute; top:6px; left:8px; z-index:5; pointer-events:none; background:rgba(11,14,17,0.74); padding:4px 7px; border-radius:4px; }
+    [data-theme="light"] .hud { background:rgba(255,255,255,0.86); }
     .hud-top { display:flex; align-items:center; gap:7px; font-size:12px; font-weight:700; }
     .hud-price { color:var(--blue); font-family:ui-monospace,monospace; font-size:13px; }
     .hud-ohlc { font-size:10px; color:var(--mut); font-family:ui-monospace,monospace; margin-top:2px; }
     .live-dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--green); }
+    .status-msg { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); z-index:6; background:var(--surf); border:1px solid var(--bd); color:var(--mut); padding:8px 14px; border-radius:6px; font-size:12px; font-weight:600; text-align:center; }
   </style>
 </head>
 <body>
@@ -36,6 +37,7 @@
     <div class="ind-bar">
       <span class="badge fl" id="bH4">4H: —</span>
       <span class="badge fl" id="bH1">1H: —</span>
+      <span class="badge fl" id="bInd">IND: —</span>
       <button class="pill on" data-ind="tl">TL</button>
       <button class="pill on" data-ind="ema">EMA</button>
       <button class="pill" data-ind="bb">BB</button>
@@ -53,6 +55,7 @@
         </div>
         <div class="hud-ohlc" id="hudOhlc">O —  H —  L —  C —</div>
       </div>
+      <div class="status-msg" id="chartStatus">Loading live candles...</div>
       <div id="mainChart"></div>
       <div id="oscChart"></div>
     </div>
@@ -66,7 +69,14 @@
 
     let chart = null, candleSeries = null, oscChart = null;
     let bars = [], overlaySeries = [], tlSeries = [], oscSeries = [], priceLines = [];
-    let latestAnalysis = null, lastTlSig = "", liveWs = null, pollTimer = null;
+    let latestAnalysis = null, lastTlSig = "", liveWs = null, restFallbackTimer = null, wsConnected = false;
+
+    function setStatus(txt) {
+      const el = document.getElementById("chartStatus");
+      if (!el) return;
+      if (!txt) { el.style.display = "none"; }
+      else { el.textContent = txt; el.style.display = "block"; }
+    }
 
     function decOf(sym) {
       if (sym.endsWith("JPY")) return 3;
@@ -90,6 +100,18 @@
       return bars[lo].time;
     }
 
+    function ensureChartSize() {
+      const el = document.getElementById("mainChart");
+      const oscEl = document.getElementById("oscChart");
+      const barH = (document.querySelector(".ind-bar") || {}).offsetHeight || 34;
+      const showOsc = indState.rsi || indState.macd;
+      const w = Math.max(240, el.clientWidth || window.innerWidth || 360);
+      const fallbackH = Math.max(220, (window.innerHeight || 520) - barH - (showOsc ? 115 : 0));
+      const h = Math.max(200, el.clientHeight || fallbackH);
+      if (chart) { try { chart.resize(w, h); } catch {} }
+      if (oscChart && showOsc) { try { oscChart.resize(w, 115); } catch {} }
+    }
+
     function applyTheme(theme) {
       curTheme = theme === "light" ? "light" : "dark";
       document.documentElement.setAttribute("data-theme", curTheme);
@@ -108,9 +130,16 @@
     }
 
     function initCharts() {
+      if (!window.LightweightCharts) {
+        setStatus("Chart engine failed to load — tap Refresh.");
+        return false;
+      }
       const el = document.getElementById("mainChart");
+      const initW = Math.max(240, el.clientWidth || window.innerWidth || 360);
+      const initH = Math.max(220, el.clientHeight || ((window.innerHeight || 520) - 38));
       chart = LightweightCharts.createChart(el, {
-        autoSize: true,
+        width: initW,
+        height: initH,
         crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
         timeScale: { timeVisible: true, secondsVisible: false, rightOffset: 5 },
         handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
@@ -127,7 +156,8 @@
 
       const oscEl = document.getElementById("oscChart");
       oscChart = LightweightCharts.createChart(oscEl, {
-        autoSize: true,
+        width: initW,
+        height: 115,
         timeScale: { timeVisible: true, secondsVisible: false, visible: false },
         rightPriceScale: { scaleMargins: { top: 0.12, bottom: 0.12 } },
       });
@@ -137,6 +167,13 @@
         }
       });
       applyTheme(curTheme);
+      window.addEventListener("resize", ensureChartSize);
+      if (window.ResizeObserver) {
+        try { new ResizeObserver(() => ensureChartSize()).observe(el); } catch {}
+      }
+      setTimeout(ensureChartSize, 120);
+      setTimeout(ensureChartSize, 500);
+      return true;
     }
 
     function updateHud(b) {
@@ -246,6 +283,7 @@
       const oscEl = document.getElementById("oscChart");
       const showOsc = indState.rsi || indState.macd;
       oscEl.style.display = showOsc ? "block" : "none";
+      ensureChartSize();
       clearSeries(oscChart, oscSeries);
       if (showOsc) {
         try {
@@ -282,6 +320,16 @@
       el.className = `badge ${b === "LONG" ? "up" : b === "SHORT" ? "dn" : "fl"}`;
     }
 
+    function setIndBadge(ind) {
+      const el = document.getElementById("bInd");
+      if (!el || !ind) return;
+      const v = String(ind.verdict || "NEUTRAL");
+      const cls = v.includes("BUY") ? "up" : v.includes("SELL") ? "dn" : "fl";
+      const votes = v.includes("BUY") ? `${ind.bull_votes}/${ind.total_votes}` : (v.includes("SELL") ? `${ind.bear_votes}/${ind.total_votes}` : `${ind.total_votes}`);
+      el.textContent = `IND: ${v} ${votes}`;
+      el.className = `badge ${cls}`;
+    }
+
     async function pollAnalysis() {
       try {
         const resp = await fetch(`/api/live/analysis?symbol=${encodeURIComponent(curSym)}`);
@@ -289,6 +337,7 @@
         latestAnalysis = await resp.json();
         setBiasBadge("bH4", "4H", latestAnalysis.h4_bias);
         setBiasBadge("bH1", "1H", latestAnalysis.h1_bias);
+        if (latestAnalysis.indicators) setIndBadge(latestAnalysis.indicators);
         redrawTrendlines(false);
         redrawZones();
       } catch {}
@@ -297,7 +346,7 @@
     function sanitizeBars(raw) {
       const seen = new Map();
       (raw || []).forEach(c => {
-        const t = Number(c.time);
+        const t = Number(c.time != null ? c.time : c.epoch);
         if (Number.isFinite(t)) {
           seen.set(t, { time: t, open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close) });
         }
@@ -305,50 +354,103 @@
       return Array.from(seen.values()).sort((a, b) => a.time - b.time);
     }
 
+    function applyHistoryBars(rawCandles, preserveZoom) {
+      const clean = sanitizeBars(rawCandles);
+      if (!clean.length || !candleSeries) return;
+      const hadBars = bars.length > 0;
+      const prevRange = (preserveZoom && hadBars) ? chart.timeScale().getVisibleLogicalRange() : null;
+      bars = clean;
+      ensureChartSize();
+      candleSeries.setData(bars);
+      setStatus("");
+      const n = bars.length;
+      if (prevRange) {
+        try { chart.timeScale().setVisibleLogicalRange(prevRange); } catch {}
+      } else if (n > 85) {
+        chart.timeScale().setVisibleLogicalRange({ from: n - 85, to: n + 5 });
+      } else {
+        chart.timeScale().fitContent();
+      }
+      updateHud(bars[n - 1]);
+      redrawIndicators();
+    }
+
+    async function loadRestCandles(symbol, tf, preserveZoom = false) {
+      try {
+        const resp = await fetch(`/api/candles/${encodeURIComponent(symbol)}?limit=200&timeframe=${encodeURIComponent(tf)}`);
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (curSym !== symbol || curTf !== tf) return;
+        if (data.candles && data.candles.length) {
+          applyHistoryBars(data.candles, preserveZoom);
+          document.getElementById("liveDot").style.background = wsConnected ? "#26A69A" : "#2979FF";
+        }
+      } catch {
+        if (!bars.length) setStatus("Waiting for market feed...");
+      }
+    }
+
     function connectStream(symbol, tf) {
       if (liveWs) { liveWs.onclose = null; liveWs.close(); liveWs = null; }
+      if (restFallbackTimer) { clearInterval(restFallbackTimer); restFallbackTimer = null; }
+      wsConnected = false;
       lastTlSig = "";
+      bars = [];
+      setStatus(`Loading ${symbol.replace(/^frx|^cry/, "")} ${tf}...`);
+
       const dec = decOf(symbol);
       candleSeries.applyOptions({ priceFormat: { type: "price", precision: dec, minMove: Math.pow(10, -dec) } });
 
-      const proto = location.protocol === "https:" ? "wss" : "ws";
-      liveWs = new WebSocket(`${proto}://${location.host}/ws/live/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(tf)}`);
-      liveWs.onmessage = ev => {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === "history" && msg.candles) {
-          bars = sanitizeBars(msg.candles);
-          if (!bars.length) return;
-          candleSeries.setData(bars);
-          const n = bars.length;
-          if (n > 85) chart.timeScale().setVisibleLogicalRange({ from: n - 85, to: n + 5 });
-          else chart.timeScale().fitContent();
-          updateHud(bars[n - 1]);
-          redrawIndicators();
+      // 1. Instant HTTPS candle bootstrap (<300ms even if WebSocket is slow or blocked on mobile)
+      loadRestCandles(symbol, tf, false);
+
+      // 2. Live WebSocket stream on top for real-time ticking candles
+      try {
+        const proto = location.protocol === "https:" ? "wss" : "ws";
+        liveWs = new WebSocket(`${proto}://${location.host}/ws/live/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(tf)}`);
+        liveWs.onopen = () => {
+          wsConnected = true;
           document.getElementById("liveDot").style.background = "#26A69A";
-        } else if (msg.type === "ohlc" && msg.candle) {
-          const c = {
-            time: Number(msg.candle.time),
-            open: Number(msg.candle.open),
-            high: Number(msg.candle.high),
-            low: Number(msg.candle.low),
-            close: Number(msg.candle.close),
-          };
-          if (!bars.length) return;
-          const last = bars[bars.length - 1];
-          if (c.time < last.time) return;
-          const isNewBar = c.time > last.time;
-          try { candleSeries.update(c); } catch {}
-          if (isNewBar) bars.push(c);
-          else bars[bars.length - 1] = c;
-          updateHud(c);
-          if (isNewBar) redrawIndicators();
-          document.getElementById("liveDot").style.background = "#26A69A";
+        };
+        liveWs.onmessage = ev => {
+          if (curSym !== symbol || curTf !== tf) return;
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "history" && msg.candles) {
+            applyHistoryBars(msg.candles, bars.length > 0);
+            document.getElementById("liveDot").style.background = "#26A69A";
+          } else if (msg.type === "ohlc" && msg.candle) {
+            const c = {
+              time: Number(msg.candle.time),
+              open: Number(msg.candle.open),
+              high: Number(msg.candle.high),
+              low: Number(msg.candle.low),
+              close: Number(msg.candle.close),
+            };
+            if (!bars.length) return;
+            const last = bars[bars.length - 1];
+            if (c.time < last.time) return;
+            const isNewBar = c.time > last.time;
+            try { candleSeries.update(c); } catch {}
+            if (isNewBar) bars.push(c);
+            else bars[bars.length - 1] = c;
+            updateHud(c);
+            if (isNewBar) redrawIndicators();
+            document.getElementById("liveDot").style.background = "#26A69A";
+          }
+        };
+        liveWs.onclose = () => {
+          wsConnected = false;
+          document.getElementById("liveDot").style.background = "#F59E0B";
+          setTimeout(() => { if (curSym === symbol && curTf === tf) connectStream(symbol, tf); }, 5000);
+        };
+      } catch {}
+
+      // 3. Fallback REST polling every 6s whenever WebSocket is not connected
+      restFallbackTimer = setInterval(() => {
+        if (!wsConnected && curSym === symbol && curTf === tf) {
+          loadRestCandles(symbol, tf, true);
         }
-      };
-      liveWs.onclose = () => {
-        document.getElementById("liveDot").style.background = "#F59E0B";
-        setTimeout(() => { if (curSym === symbol && curTf === tf) connectStream(symbol, tf); }, 3000);
-      };
+      }, 6000);
     }
 
     window.setChartParams = function (sym, tf, theme) {
@@ -359,6 +461,8 @@
       if (changed) {
         connectStream(curSym, curTf);
         pollAnalysis();
+      } else {
+        ensureChartSize();
       }
     };
 
@@ -373,10 +477,11 @@
       });
     });
 
-    initCharts();
-    connectStream(curSym, curTf);
-    pollAnalysis();
-    pollTimer = setInterval(pollAnalysis, 15000);
+    if (initCharts()) {
+      connectStream(curSym, curTf);
+      pollAnalysis();
+      setInterval(pollAnalysis, 15000);
+    }
   </script>
 </body>
 </html>

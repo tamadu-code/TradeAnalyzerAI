@@ -50,6 +50,7 @@ from src.engine.forex_strategies import (
     ForexTrendPullbackEngine,
 )
 from src.engine.mt5_strategies import (
+    MT5H4BreakoutRetestEngine,
     MT5MeanReversionEngine,
     MT5SqueezeMACDEngine,
     MT5SuperTrendEngine,
@@ -351,6 +352,18 @@ async def _auto_execute_demo(sig: TradeSignal) -> None:
                 STATE.pending_signal["status"] = f"SKIPPED ({block_reason})"
             return
 
+        # Live Chart Multi-Indicator Confluence Gate (EMA20/50/200, SuperTrend, MACD, RSI)
+        if sc is not None:
+            ind_check = sc.evaluate_indicator_confluence(sig.direction.value)
+            dna_ctx["indicator_score_pct"] = ind_check["score_pct"]
+            dna_ctx["indicator_verdict"] = ind_check["verdict"]
+            if not ind_check["allow_trade"]:
+                ind_reason = str(ind_check["block_reason"] or "INDICATOR_CONFLUENCE_BLOCK")
+                sc._log_event("INDICATOR FILTER", f"Skipped {sig.direction.value}: {ind_reason}")
+                if STATE.pending_signal:
+                    STATE.pending_signal["status"] = f"SKIPPED ({ind_reason})"
+                return
+
         # Layer 3 Live RiskGuardian: scaled Daily Lock (3x risk%), Max DD Kill-Switch (10x risk%), caps
         owner_risk_pct = _get_owner_risk_pct()
         live_book = await EXECUTOR.get_demo_trades(limit=25)
@@ -529,6 +542,16 @@ def _build_scanner_for_symbol(
             strategy="mt5_supertrend",
             mt5_supertrend_config=st_cfg,
         )
+    if strategy == "h4_breakout_retest":
+        br_cfg, tm_cfg = LEARNER.build_h4_breakout_retest_config(sym, overrides)
+        sym_cfg = replace(base_cfg, trade_management=tm_cfg)
+        return LiveLSFScanner(
+            config=sym_cfg,
+            symbol=sym,
+            on_signal=_on_live_signal,
+            strategy="h4_breakout_retest",
+            h4_breakout_retest_config=br_cfg,
+        )
     sym_lsf = replace(
         base_cfg.lsf,
         entry_mode=overrides.get("entry_mode", base_cfg.lsf.entry_mode),
@@ -584,6 +607,10 @@ def _hot_apply_learned_profiles(base_cfg) -> None:
         elif isinstance(sc.engine, MT5SuperTrendEngine):
             st_cfg, tm_cfg = LEARNER.build_mt5_supertrend_config(sym, overrides)
             sc.engine.cfg = st_cfg
+            sc.engine.tm = tm_cfg
+        elif isinstance(sc.engine, MT5H4BreakoutRetestEngine):
+            br_cfg, tm_cfg = LEARNER.build_h4_breakout_retest_config(sym, overrides)
+            sc.engine.cfg = br_cfg
             sc.engine.tm = tm_cfg
         else:
             sc.engine.lsf = patched.lsf
@@ -1985,11 +2012,16 @@ async def _load_or_fetch_m5(symbol: str, months: int, cfg) -> Any:
 
 
 @app.get("/api/candles/{symbol}")
-async def get_recent_candles(symbol: str, limit: int = 120) -> dict[str, Any]:
-    # Prefer live ticking in-memory M5 bars from the active scanner (never stale!)
+async def get_recent_candles(symbol: str, limit: int = 120, timeframe: str = "M5") -> dict[str, Any]:
+    tf = timeframe.upper()
+    gran_map = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600, "H4": 14400, "D1": 86400}
+    gran = gran_map.get(tf, 300)
+    capped = max(20, min(limit, 400))
+
+    # Prefer live ticking in-memory M5 bars from the active scanner for M5 (instant, never stale!)
     sc = SCANNERS.get(symbol)
-    if sc is not None and sc.status.warmed_up:
-        live_bars = sc.get_recent_m5_dicts(limit=limit)
+    if tf == "M5" and sc is not None and sc.status.warmed_up:
+        live_bars = sc.get_recent_m5_dicts(limit=capped)
         if len(live_bars) >= 20:
             return {
                 "symbol": symbol,
@@ -1997,17 +2029,56 @@ async def get_recent_candles(symbol: str, limit: int = 120) -> dict[str, Any]:
                 "live": True,
                 "candles": live_bars,
             }
+
+    # For non-M5 timeframes (or warming up), fetch live candles directly from Deriv WS in 1 fast call
     cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
+    try:
+        async with websockets.connect(cfg.deriv.ws_url, open_timeout=10, ping_interval=20) as ws:
+            await ws.send(
+                json.dumps(
+                    {
+                        "ticks_history": symbol,
+                        "style": "candles",
+                        "granularity": gran,
+                        "count": capped,
+                        "end": "latest",
+                    }
+                )
+            )
+            raw = await asyncio.wait_for(ws.recv(), timeout=12.0)
+            data = json.loads(raw)
+            if "candles" in data and data["candles"]:
+                bars = [
+                    {
+                        "epoch": int(c["epoch"]),
+                        "open": float(c["open"]),
+                        "high": float(c["high"]),
+                        "low": float(c["low"]),
+                        "close": float(c["close"]),
+                    }
+                    for c in data["candles"]
+                ]
+                return {
+                    "symbol": symbol,
+                    "timeframe": tf,
+                    "live": True,
+                    "candles": bars[-capped:],
+                }
+    except Exception:
+        pass
+
     try:
         df = await _load_or_fetch_m5(symbol, months=1, cfg=cfg)
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    tail = df.tail(max(20, min(limit, 300)))
+    if tf in ("M15", "H1", "H4", "D1"):
+        df = resample_m5_to_htf(df, tf)
+    tail = df.tail(capped)
     return {
         "symbol": symbol,
-        "timeframe": "M5",
+        "timeframe": tf,
         "live": False,
         "candles": tail[["epoch", "open", "high", "low", "close"]].to_dict(orient="records"),
     }
@@ -2080,6 +2151,21 @@ def _build_simulator_for_request(req: BacktestRunRequest, cfg) -> tuple[Backtest
             mt5_supertrend_config=st_cfg,
         )
         return sim, "mt5_supertrend"
+
+    if strat == "h4_breakout_retest":
+        br_cfg, tm_cfg = LEARNER.build_h4_breakout_retest_config(req.symbol, overrides)
+        br_cfg = replace(br_cfg, use_h4_trend_filter=req.use_h1_ema_filter)
+        if not req.use_session_filter:
+            br_cfg = replace(br_cfg, killzone_start_utc=0, killzone_end_utc=24)
+        tm_cfg = replace(tm_cfg, tp2_r=req.tp2_r, tp1_r=min(1.5, req.tp2_r * 0.5))
+        sim = BacktestSimulator(
+            replace(cfg, trade_management=tm_cfg),
+            symbol=req.symbol,
+            initial_balance=req.balance,
+            strategy="h4_breakout_retest",
+            h4_breakout_retest_config=br_cfg,
+        )
+        return sim, f"h4_br_{br_cfg.retest_tf.lower()}"
 
     if strat == "forex_trend_pullback":
         tp_cfg, tm_cfg = LEARNER.build_trend_pullback_config(req.symbol, overrides)

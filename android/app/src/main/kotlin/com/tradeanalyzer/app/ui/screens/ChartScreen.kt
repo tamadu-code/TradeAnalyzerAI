@@ -2,6 +2,11 @@ package com.tradeanalyzer.app.ui.screens
 
 import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -76,6 +81,7 @@ fun ChartScreen(
         "mt5_mean_reversion" -> "MT5 BB+RSI"
         "mt5_squeeze_macd" -> "MT5 Squeeze+MACD"
         "mt5_supertrend" -> "SuperTrend"
+        "h4_breakout_retest" -> "H4 Breakout & Retest"
         "forex_trend_pullback" -> "MT5 Trend Pullback"
         "forex_asian_breakout" -> "Asian Breakout"
         else -> "L.S.F. Smart Money"
@@ -207,12 +213,40 @@ fun ChartScreen(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
                             setBackgroundColor(bgArgb)
-                            webViewClient = WebViewClient()
+                            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                            webChromeClient = WebChromeClient()
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    view?.evaluateJavascript(
+                                        "window.setChartParams && window.setChartParams('$sym','$tf','$themeStr');",
+                                        null,
+                                    )
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?,
+                                ) {
+                                    super.onReceivedError(view, request, error)
+                                    if (request?.isForMainFrame == true) {
+                                        view?.postDelayed({
+                                            view.loadUrl("$CHART_EMBED_BASE?symbol=$sym&tf=$tf&theme=$themeStr")
+                                        }, 2500)
+                                    }
+                                }
+                            }
                             settings.apply {
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
-                                cacheMode = WebSettings.LOAD_DEFAULT
+                                cacheMode = WebSettings.LOAD_NO_CACHE
+                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                 builtInZoomControls = false
                                 displayZoomControls = false
                                 useWideViewPort = true

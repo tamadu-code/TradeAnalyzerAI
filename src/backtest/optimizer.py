@@ -12,6 +12,7 @@ from src.engine.forex_strategies import (
     ForexTrendPullbackConfig,
 )
 from src.engine.mt5_strategies import (
+    MT5H4BreakoutRetestConfig,
     MT5MeanReversionConfig,
     MT5SqueezeMACDConfig,
     MT5SuperTrendConfig,
@@ -444,4 +445,59 @@ def run_mt5_supertrend_walk_forward(
             )
         )
     candidates.sort(key=lambda c: _robust_in_sample_rank(c, min_is_trades=10), reverse=True)
+    return candidates
+
+
+
+def run_h4_breakout_retest_walk_forward(
+    base_config: AppConfig,
+    symbol: str,
+    m5_candles: list[Candle],
+    m15_candles: list[Candle],
+    h1_candles: list[Candle],
+    initial_balance: float = 1000.0,
+    train_ratio: float = 0.65,
+) -> list[WalkForwardCandidate]:
+    """Strict 65/35 walk-forward sweep for `MT5H4BreakoutRetestEngine` (H4 S/R breakout + H4/H1/M15/M5 retest)."""
+    is_m5, oos_m5, is_m15, oos_m15, is_h1, oos_h1 = _split_candles(m5_candles, m15_candles, h1_candles, train_ratio)
+    is_fx = symbol.lower().startswith("frx")
+    kz_start, kz_end = (7, 17) if is_fx else (0, 24)
+    grid = list(product(["H4", "H1", "M15", "M5"], [True, False], [2.0, 3.0]))
+    candidates: list[WalkForwardCandidate] = []
+    for retest_tf, use_trend, tp2_r in grid:
+        br_cfg = MT5H4BreakoutRetestConfig(
+            retest_tf=retest_tf,
+            use_h4_trend_filter=use_trend,
+            break_min_body_atr=0.40,
+            killzone_start_utc=kz_start,
+            killzone_end_utc=kz_end,
+        )
+        new_tm = replace(
+            base_config.trade_management,
+            tp1_r=min(1.5, tp2_r * 0.5),
+            tp1_close_pct=0.0,
+            move_sl_to_be_at_tp1=False,
+            tp2_r=tp2_r,
+        )
+        trial_cfg = replace(base_config, trade_management=new_tm)
+        is_res = BacktestSimulator(
+            trial_cfg, symbol, initial_balance, strategy="h4_breakout_retest", h4_breakout_retest_config=br_cfg
+        ).run(is_m5, is_m15, is_h1)
+        oos_res = BacktestSimulator(
+            trial_cfg, symbol, initial_balance, strategy="h4_breakout_retest", h4_breakout_retest_config=br_cfg
+        ).run(oos_m5, oos_m15, oos_h1)
+        candidates.append(
+            WalkForwardCandidate(
+                params={
+                    "strategy": "h4_breakout_retest",
+                    "retest_tf": retest_tf,
+                    "use_h4_trend_filter": use_trend,
+                    "break_min_body_atr": 0.40,
+                    "tp2_r": tp2_r,
+                },
+                in_sample=compute_metrics(is_res),
+                out_of_sample=compute_metrics(oos_res),
+            )
+        )
+    candidates.sort(key=lambda c: _robust_in_sample_rank(c, min_is_trades=5), reverse=True)
     return candidates

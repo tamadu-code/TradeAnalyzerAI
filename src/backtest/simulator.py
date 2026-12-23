@@ -14,6 +14,8 @@ from src.engine.forex_strategies import (
 )
 from src.engine.lsf_engine import LSFEngine
 from src.engine.mt5_strategies import (
+    MT5H4BreakoutRetestConfig,
+    MT5H4BreakoutRetestEngine,
     MT5MeanReversionConfig,
     MT5MeanReversionEngine,
     MT5SqueezeMACDConfig,
@@ -68,6 +70,7 @@ class BacktestSimulator:
         mt5_mean_rev_config: MT5MeanReversionConfig | None = None,
         mt5_squeeze_config: MT5SqueezeMACDConfig | None = None,
         mt5_supertrend_config: MT5SuperTrendConfig | None = None,
+        h4_breakout_retest_config: MT5H4BreakoutRetestConfig | None = None,
     ) -> None:
         self.config = config
         self.symbol = symbol
@@ -81,6 +84,7 @@ class BacktestSimulator:
         self.mt5_mean_rev_config = mt5_mean_rev_config
         self.mt5_squeeze_config = mt5_squeeze_config
         self.mt5_supertrend_config = mt5_supertrend_config
+        self.h4_breakout_retest_config = h4_breakout_retest_config
 
     def run(
         self,
@@ -132,6 +136,12 @@ class BacktestSimulator:
             engine = MT5SuperTrendEngine(
                 symbol=self.symbol,
                 config=self.mt5_supertrend_config,
+                tm_config=self.config.trade_management,
+            )
+        elif self.strategy == "h4_breakout_retest":
+            engine = MT5H4BreakoutRetestEngine(
+                symbol=self.symbol,
+                config=self.h4_breakout_retest_config,
                 tm_config=self.config.trade_management,
             )
         else:

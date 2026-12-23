@@ -17,6 +17,7 @@ from src.backtest.optimizer import (
     WalkForwardCandidate,
     run_fx_breakout_walk_forward,
     run_fx_trend_walk_forward,
+    run_h4_breakout_retest_walk_forward,
     run_mt5_mean_reversion_walk_forward,
     run_mt5_squeeze_walk_forward,
     run_mt5_supertrend_walk_forward,
@@ -38,6 +39,7 @@ from src.engine.forex_strategies import (
     ForexTrendPullbackConfig,
 )
 from src.engine.mt5_strategies import (
+    MT5H4BreakoutRetestConfig,
     MT5MeanReversionConfig,
     MT5SqueezeMACDConfig,
     MT5SuperTrendConfig,
@@ -391,6 +393,7 @@ class AutonomousLearner:
             ("mt5_mean_reversion", run_mt5_mean_reversion_walk_forward(base_config, sym, m5_c, m15_c, h1_c, initial_balance)),
             ("mt5_squeeze_macd", run_mt5_squeeze_walk_forward(base_config, sym, m5_c, m15_c, h1_c, initial_balance)),
             ("mt5_supertrend", run_mt5_supertrend_walk_forward(base_config, sym, m5_c, m15_c, h1_c, initial_balance)),
+            ("h4_breakout_retest", run_h4_breakout_retest_walk_forward(base_config, sym, m5_c, m15_c, h1_c, initial_balance)),
             ("forex_trend_pullback", run_fx_trend_walk_forward(base_config, sym, m5_c, m15_c, h1_c, initial_balance, allow_partial_be=False)),
         ]
         if is_fx:
@@ -461,6 +464,16 @@ class AutonomousLearner:
                 "min_h4_adx": float(p.get("min_h4_adx", 0.0)),
             })
             strat_desc = f"SuperTrend ({t_tf}, {new_profile['atr_mult']}x)"
+        elif win_strat == "h4_breakout_retest":
+            r_tf = str(p.get("retest_tf", "H4")).upper()
+            if r_tf not in ("H4", "H1", "M15", "M5"):
+                r_tf = "H4"
+            new_profile.update({
+                "retest_tf": r_tf,
+                "use_h4_trend_filter": bool(p.get("use_h4_trend_filter", True)),
+                "break_min_body_atr": float(p.get("break_min_body_atr", 0.40)),
+            })
+            strat_desc = f"H4 Breakout & {r_tf} Retest"
         elif win_strat == "mt5_mean_reversion":
             new_profile.update({
                 "rsi_oversold": float(p.get("rsi_oversold", 30.0)),
@@ -523,7 +536,7 @@ class AutonomousLearner:
         if not prof:
             return base_config
         strat = prof.get("strategy", "lsf")
-        if strat in ("forex_trend_pullback", "mt5_trendline", "mt5_mean_reversion", "mt5_squeeze_macd", "mt5_supertrend"):
+        if strat in ("forex_trend_pullback", "mt5_trendline", "mt5_mean_reversion", "mt5_squeeze_macd", "mt5_supertrend", "h4_breakout_retest"):
             new_tm = replace(
                 base_config.trade_management,
                 tp1_r=float(prof.get("tp1_r", 1.0)),
@@ -693,6 +706,30 @@ class AutonomousLearner:
                 atr_mult=float(src.get("atr_mult", 3.0)),
                 trend_tf=t_tf,
                 min_h4_adx=float(src.get("min_h4_adx", 0.0)),
+                killzone_start_utc=int(src.get("killzone_start_utc", 7 if is_fx else 0)),
+                killzone_end_utc=int(src.get("killzone_end_utc", 17 if is_fx else 24)),
+            ),
+            TradeManagementConfig(tp1_r=min(1.5, tp2_r * 0.5), tp1_close_pct=0.0, move_sl_to_be_at_tp1=False, tp2_r=tp2_r),
+        )
+
+    def build_h4_breakout_retest_config(
+        self,
+        symbol: str,
+        defaults: dict[str, Any] | None = None,
+    ) -> tuple[MT5H4BreakoutRetestConfig, TradeManagementConfig]:
+        src = dict(defaults or {})
+        if symbol in self.profiles and self.profiles[symbol].get("strategy") == "h4_breakout_retest":
+            src.update(self.profiles[symbol])
+        is_fx = is_forex_symbol(symbol)
+        tp2_r = self.effective_tp2_r(symbol, float(src.get("tp2_r", 2.5)))
+        r_tf = str(src.get("retest_tf", "H4")).upper()
+        if r_tf not in ("H4", "H1", "M15", "M5"):
+            r_tf = "H4"
+        return (
+            MT5H4BreakoutRetestConfig(
+                retest_tf=r_tf,
+                use_h4_trend_filter=bool(src.get("use_h4_trend_filter", True)),
+                break_min_body_atr=float(src.get("break_min_body_atr", 0.40)),
                 killzone_start_utc=int(src.get("killzone_start_utc", 7 if is_fx else 0)),
                 killzone_end_utc=int(src.get("killzone_end_utc", 17 if is_fx else 24)),
             ),

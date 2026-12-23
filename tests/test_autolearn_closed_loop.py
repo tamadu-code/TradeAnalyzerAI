@@ -552,3 +552,47 @@ def test_supertrend_h4_dna_self_tweaking_and_2pct_risk_scaling(tmp_path: Path) -
         assert False, "Expected PermissionError when allow_real=False"
     except PermissionError:
         pass
+
+
+def test_h4_breakout_retest_and_live_indicator_confluence_gate() -> None:
+    from src.engine.mt5_strategies import MT5H4BreakoutRetestConfig
+    from src.models import Candle
+
+    cfg = load_config()
+    br_cfg = MT5H4BreakoutRetestConfig(retest_tf="M5")
+    sc = LiveLSFScanner(
+        config=cfg,
+        symbol="frxUSDJPY",
+        strategy="h4_breakout_retest",
+        h4_breakout_retest_config=br_cfg,
+    )
+    # Feed 260 rising M15 bars into indicator context so EMA20>50, >EMA200, SuperTrend UP, MACD>0, RSI high
+    ep = 1_750_000_000
+    for i in range(260):
+        px = 150.0 + i * 0.25
+        bar = Candle(epoch=ep + i * 900, open=px - 0.1, high=px + 0.2, low=px - 0.2, close=px, timeframe="M15")
+        sc._ctx_m15_rsi.update(bar.close)
+        sc._ctx_m15_atr.update(bar)
+        sc._ctx_m15_ema20.update(bar.close)
+        sc._ctx_m15_ema50.update(bar.close)
+        sc._ctx_m15_ema200.update(bar.close)
+        sc._ctx_m15_st.update(bar)
+        sc._ctx_m15_bb.update(bar.close)
+        sc._ctx_m15_macd.update(bar.close)
+        sc._ctx_m15_close = bar.close
+        sc.status.last_price = bar.close
+
+    snap = sc.get_analysis_snapshot()
+    assert snap["strategy"] == "h4_breakout_retest"
+    assert "indicators" in snap
+    assert snap["indicators"]["verdict"] == "STRONG BUY"
+
+    # Counter-indicator SHORT must be blocked (5/5 indicators bullish!)
+    short_gate = sc.evaluate_indicator_confluence("SHORT")
+    assert short_gate["allow_trade"] is False
+    assert "OPPOSED" in (short_gate["block_reason"] or "")
+
+    # Extreme RSI overbought LONG chase (RSI ~100) must also be blocked!
+    long_gate = sc.evaluate_indicator_confluence("LONG")
+    assert long_gate["allow_trade"] is False
+    assert "OVERBOUGHT" in (long_gate["block_reason"] or "")

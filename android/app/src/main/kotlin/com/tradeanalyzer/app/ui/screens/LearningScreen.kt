@@ -224,6 +224,7 @@ fun LearningScreen(
                     }
                     val stratLabel = when (t.strategy) {
                         "mt5_supertrend" -> "SuperTrend"
+                        "h4_breakout_retest" -> "H4 Breakout & Retest"
                         "mt5_trendline" -> "Trendline"
                         "mt5_mean_reversion" -> "BB+RSI"
                         "mt5_squeeze_macd" -> "Squeeze+MACD"
