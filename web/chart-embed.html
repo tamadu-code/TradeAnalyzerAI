@@ -50,6 +50,10 @@
       <div class="ind-dd-wrap" id="indDdWrap">
         <button type="button" class="ind-dd-btn" id="indDdBtn">Indicators (2) &#9662;</button>
         <div class="ind-dd-menu" id="indDdMenu">
+          <div id="indAutoBanner" style="padding:5px 11px 6px;font-size:10.5px;font-weight:700;color:var(--blue);border-bottom:1px solid var(--bd);display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <span id="indAutoLabel">Auto: Loading...</span>
+            <button type="button" id="indAutoResetBtn" style="display:none;background:none;border:none;color:var(--green);font-size:10.5px;font-weight:700;cursor:pointer;padding:0;">Reset</button>
+          </div>
           <label class="ind-dd-item"><input type="checkbox" data-ind="tl" checked /> Trendlines (TL)</label>
           <label class="ind-dd-item"><input type="checkbox" data-ind="ema" checked /> EMA 20 / 50 / 200</label>
           <label class="ind-dd-item"><input type="checkbox" data-ind="bb" /> Bollinger Bands</label>
@@ -80,6 +84,8 @@
     let curTf = qp.get("tf") || "M5";
     let curTheme = qp.get("theme") || "dark";
     const indState = { tl: true, ema: true, bb: false, st: false, rsi: false, macd: false, zones: false };
+    let indManualOverride = false;
+    let lastAutoStratKey = "";
 
     let chart = null, candleSeries = null, oscChart = null;
     let bars = [], overlaySeries = [], tlSeries = [], oscSeries = [], priceLines = [];
@@ -345,6 +351,30 @@
       el.className = `badge ${cls}`;
     }
 
+    function syncCheckboxesFromState() {
+      document.querySelectorAll('#indDdMenu input[type="checkbox"]').forEach(cb => {
+        const k = cb.dataset.ind;
+        if (k && k in indState) cb.checked = Boolean(indState[k]);
+      });
+      updateIndCount();
+    }
+
+    function applyStrategyIndicators(primaryStrat, secondaryStrat, force = false) {
+      if (!window.TTAIndicators || !window.TTAIndicators.strategyIndicatorsFor) return;
+      const key = `${curSym}|${primaryStrat || ""}|${secondaryStrat || ""}`;
+      if (!force && (indManualOverride || key === lastAutoStratKey)) return;
+      lastAutoStratKey = key;
+      indManualOverride = false;
+      const preset = window.TTAIndicators.strategyIndicatorsFor(primaryStrat, secondaryStrat);
+      Object.assign(indState, preset.flags);
+      syncCheckboxesFromState();
+      const lbl = document.getElementById("indAutoLabel");
+      const rst = document.getElementById("indAutoResetBtn");
+      if (lbl) lbl.textContent = `Auto: ${preset.label}`;
+      if (rst) rst.style.display = "none";
+      redrawIndicators();
+    }
+
     async function pollAnalysis() {
       try {
         const resp = await fetch(`/api/live/analysis?symbol=${encodeURIComponent(curSym)}`);
@@ -353,6 +383,9 @@
         setBiasBadge("bH4", "4H", latestAnalysis.h4_bias);
         setBiasBadge("bH1", "1H", latestAnalysis.h1_bias);
         if (latestAnalysis.indicators) setIndBadge(latestAnalysis.indicators);
+        if (latestAnalysis.strategy) {
+          applyStrategyIndicators(latestAnalysis.strategy, latestAnalysis.secondary_strategy, false);
+        }
         redrawTrendlines(false);
         redrawZones();
       } catch {}
@@ -470,9 +503,14 @@
 
     window.setChartParams = function (sym, tf, theme) {
       if (theme && theme !== curTheme) applyTheme(theme);
-      const changed = (sym && sym !== curSym) || (tf && tf !== curTf);
+      const symChanged = Boolean(sym && sym !== curSym);
+      const changed = symChanged || (tf && tf !== curTf);
       if (sym) curSym = sym;
       if (tf) curTf = tf;
+      if (symChanged) {
+        indManualOverride = false;
+        lastAutoStratKey = "";
+      }
       if (changed) {
         connectStream(curSym, curTf);
         pollAnalysis();
@@ -502,8 +540,22 @@
         }
       });
     }
+    const indAutoResetBtn = document.getElementById("indAutoResetBtn");
+    if (indAutoResetBtn) {
+      indAutoResetBtn.addEventListener("click", ev => {
+        ev.stopPropagation();
+        if (latestAnalysis && latestAnalysis.strategy) {
+          applyStrategyIndicators(latestAnalysis.strategy, latestAnalysis.secondary_strategy, true);
+        }
+      });
+    }
     document.querySelectorAll('#indDdMenu input[type="checkbox"]').forEach(cb => {
       cb.addEventListener("change", () => {
+        indManualOverride = true;
+        const lbl = document.getElementById("indAutoLabel");
+        const rst = document.getElementById("indAutoResetBtn");
+        if (lbl) lbl.textContent = "Custom Selection";
+        if (rst) rst.style.display = "inline";
         const k = cb.dataset.ind;
         if (k === "rsi" && cb.checked) {
           indState.macd = false;

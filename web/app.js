@@ -27,6 +27,8 @@ let showBB = false;
 let showSuperTrend = false;
 let showRsi = false;
 let showMacd = false;
+let webIndManualOverride = false;
+let lastWebAutoStratKey = "";
 let currentUser = null;
 let currentThemePref = localStorage.getItem("tta_theme") || "auto";
 
@@ -315,12 +317,61 @@ function renderQuotesList() {
   });
 }
 
+function updateWebIndCountUI() {
+  const webIndBtn = document.getElementById("webIndBtn");
+  const webIndMenu = document.getElementById("webIndMenu");
+  if (!webIndBtn || !webIndMenu) return;
+  const cnt = webIndMenu.querySelectorAll('input[type="checkbox"]:checked').length;
+  webIndBtn.innerHTML = `Indicators (${cnt}) &#9662;`;
+}
+
+function applyWebStrategyIndicators(primaryStrat, secondaryStrat, force = false) {
+  if (!window.TTAIndicators || !window.TTAIndicators.strategyIndicatorsFor) return;
+  const key = `${currentSymbol}|${primaryStrat || ""}|${secondaryStrat || ""}`;
+  if (!force && (webIndManualOverride || key === lastWebAutoStratKey)) return;
+  lastWebAutoStratKey = key;
+  webIndManualOverride = false;
+
+  const preset = window.TTAIndicators.strategyIndicatorsFor(primaryStrat, secondaryStrat);
+  const f = preset.flags;
+  showTrendlines = Boolean(f.tl);
+  showEma = Boolean(f.ema);
+  showBB = Boolean(f.bb);
+  showSuperTrend = Boolean(f.st);
+  showRsi = Boolean(f.rsi);
+  showMacd = Boolean(f.macd);
+  showAnalysisLevels = Boolean(f.zones);
+
+  const setChk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = val; };
+  setChk("toggleTrendlines", showTrendlines);
+  setChk("toggleEma", showEma);
+  setChk("toggleBB", showBB);
+  setChk("toggleSuperTrend", showSuperTrend);
+  setChk("toggleRsi", showRsi);
+  setChk("toggleMacd", showMacd);
+  setChk("toggleOverlays", showAnalysisLevels);
+
+  const lbl = document.getElementById("webIndAutoLabel");
+  const rst = document.getElementById("webIndAutoResetBtn");
+  if (lbl) lbl.textContent = `Auto: ${preset.label}`;
+  if (rst) rst.style.display = "none";
+  updateWebIndCountUI();
+  updateIndicatorOverlays();
+  updateSignalPriceLines();
+}
+
 function selectChartSymbol(sym) {
   currentSymbol = sym;
+  webIndManualOverride = false;
+  lastWebAutoStratKey = "";
   const sel = document.getElementById("chartSymbolSelect");
   if (sel) sel.value = sym;
   renderQuotesList();
   connectLiveChart(currentSymbol, currentTf);
+  const sc = latestScanners && latestScanners[sym];
+  if (sc && sc.strategy) {
+    applyWebStrategyIndicators(sc.strategy, sc.secondary_strategy, true);
+  }
 }
 
 function ensureTvChart() {
@@ -2230,34 +2281,58 @@ async function init() {
   document.getElementById("btnModeDemo").addEventListener("click", () => switchTradingAccount("demo"));
   document.getElementById("btnModeReal").addEventListener("click", () => switchTradingAccount("real"));
 
+  const markWebIndCustom = () => {
+    webIndManualOverride = true;
+    const lbl = document.getElementById("webIndAutoLabel");
+    const rst = document.getElementById("webIndAutoResetBtn");
+    if (lbl) lbl.textContent = "Custom Selection";
+    if (rst) rst.style.display = "inline";
+    updateWebIndCountUI();
+  };
+  const webAutoResetBtn = document.getElementById("webIndAutoResetBtn");
+  if (webAutoResetBtn) {
+    webAutoResetBtn.addEventListener("click", ev => {
+      ev.stopPropagation();
+      const strat = (latestAnalysis && latestAnalysis.strategy) || (latestScanners[currentSymbol] && latestScanners[currentSymbol].strategy);
+      const sec = (latestAnalysis && latestAnalysis.secondary_strategy) || (latestScanners[currentSymbol] && latestScanners[currentSymbol].secondary_strategy);
+      if (strat) applyWebStrategyIndicators(strat, sec, true);
+    });
+  }
   document.getElementById("toggleOverlays").addEventListener("change", e => {
     showAnalysisLevels = e.target.checked;
+    markWebIndCustom();
     updateSignalPriceLines();
   });
   document.getElementById("toggleTrendlines").addEventListener("change", e => {
     showTrendlines = e.target.checked;
+    markWebIndCustom();
     updateTrendlineOverlays(true);
   });
   document.getElementById("toggleEma").addEventListener("change", e => {
     showEma = e.target.checked;
+    markWebIndCustom();
     updateIndicatorOverlays();
   });
   document.getElementById("toggleBB").addEventListener("change", e => {
     showBB = e.target.checked;
+    markWebIndCustom();
     updateIndicatorOverlays();
   });
   document.getElementById("toggleSuperTrend").addEventListener("change", e => {
     showSuperTrend = e.target.checked;
+    markWebIndCustom();
     updateIndicatorOverlays();
   });
   document.getElementById("toggleRsi").addEventListener("change", e => {
     showRsi = e.target.checked;
     if (showRsi) { showMacd = false; document.getElementById("toggleMacd").checked = false; }
+    markWebIndCustom();
     updateIndicatorOverlays();
   });
   document.getElementById("toggleMacd").addEventListener("change", e => {
     showMacd = e.target.checked;
     if (showMacd) { showRsi = false; document.getElementById("toggleRsi").checked = false; }
+    markWebIndCustom();
     updateIndicatorOverlays();
   });
 
@@ -2269,6 +2344,9 @@ async function init() {
         api(`/api/live/analysis?symbol=${sym}`),
       ]);
       latestAnalysis = analysis;
+      if (analysis && analysis.strategy) {
+        applyWebStrategyIndicators(analysis.strategy, analysis.secondary_strategy, false);
+      }
       const setBias = (elId, label, b) => {
         const el = document.getElementById(elId);
         if (!el) return;

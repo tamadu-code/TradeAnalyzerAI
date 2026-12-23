@@ -154,5 +154,50 @@ window.TTAIndicators = (function () {
     return { macd, signal, hist };
   }
 
-  return { calcEMA, calcBollinger, calcSuperTrend, calcRSI, calcMACD };
+  function strategyIndicatorsFor(primaryStrategy, secondaryStrategy) {
+    const base = { tl: false, ema: false, bb: false, st: false, rsi: false, macd: false, zones: false };
+    const names = [];
+    const applyOne = (strat, isPrimary) => {
+      const s = String(strat || "").trim().toLowerCase();
+      if (!s) return;
+      if (s === "mt5_trendline") {
+        base.tl = true; base.ema = true;
+        names.push("Trendlines");
+      } else if (s === "mt5_mean_reversion") {
+        base.bb = true;
+        if (isPrimary || !base.macd) base.rsi = true;
+        names.push("BB + RSI");
+      } else if (s === "mt5_squeeze_macd") {
+        base.bb = true; base.ema = true;
+        if (isPrimary || !base.rsi) { base.macd = true; if (isPrimary) base.rsi = false; }
+        names.push("Squeeze + MACD");
+      } else if (s === "mt5_supertrend") {
+        base.st = true; base.ema = true;
+        names.push("SuperTrend");
+      } else if (s === "h4_breakout_retest") {
+        base.zones = true; base.ema = true; base.st = true;
+        names.push("H4 Breakout");
+      } else if (s === "forex_trend_pullback") {
+        base.ema = true; base.st = true;
+        names.push("Trend Pullback");
+      } else if (s === "forex_asian_breakout") {
+        base.zones = true; base.ema = true;
+        names.push("Asian Breakout");
+      } else if (s === "lsf") {
+        base.zones = true; base.ema = true;
+        names.push("Smart Money Zones");
+      }
+    };
+    applyOne(primaryStrategy, true);
+    if (secondaryStrategy && String(secondaryStrategy) !== String(primaryStrategy)) {
+      applyOne(secondaryStrategy, false);
+    }
+    if (!Object.values(base).some(Boolean)) {
+      base.tl = true; base.ema = true;
+      names.push("Default");
+    }
+    return { flags: base, label: names.join(" + ") };
+  }
+
+  return { calcEMA, calcBollinger, calcSuperTrend, calcRSI, calcMACD, strategyIndicatorsFor };
 })();
