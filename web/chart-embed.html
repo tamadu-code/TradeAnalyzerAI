@@ -136,7 +136,7 @@
           vertLines: { color: isL ? "rgba(15,23,42,0.06)" : "rgba(255,255,255,0.06)", style: 3 },
           horzLines: { color: isL ? "rgba(15,23,42,0.06)" : "rgba(255,255,255,0.06)", style: 3 },
         },
-        rightPriceScale: { borderColor: isL ? "#E1E5EC" : "#232A38" },
+        rightPriceScale: { borderColor: isL ? "#E1E5EC" : "#232A38", minimumWidth: 70 },
         timeScale: { borderColor: isL ? "#E1E5EC" : "#232A38" },
       };
       if (chart) chart.applyOptions(opts);
@@ -322,6 +322,7 @@
       }
       if (prevRange) {
         try { chart.timeScale().setVisibleLogicalRange(prevRange); } catch {}
+        try { chart.priceScale("right").applyOptions({ autoScale: true }); } catch {}
         if (showOsc) { try { oscChart.timeScale().setVisibleLogicalRange(prevRange); } catch {} }
       }
     }

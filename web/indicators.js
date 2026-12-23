@@ -92,6 +92,8 @@ window.TTAIndicators = (function () {
     avgGain /= period;
     avgLoss /= period;
     const out = [];
+    // Leading whitespace points keep oscChart logical bar indices 1:1 aligned with main candlestick chart
+    for (let i = 0; i < period; i++) out.push({ time: candles[i].time });
     const rs0 = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
     out.push({ time: candles[period].time, value: rs0 });
     for (let i = period + 1; i < candles.length; i++) {
@@ -121,6 +123,13 @@ window.TTAIndicators = (function () {
         const m = emaF - emaS;
         rawMacd.push({ time: candles[i].time, value: m });
       }
+    }
+    const leadCount = slow + sigPeriod - 2;
+    for (let i = 0; i < leadCount && i < candles.length; i++) {
+      const ws = { time: candles[i].time };
+      macd.push(ws);
+      signal.push(ws);
+      hist.push(ws);
     }
     for (let i = 0; i < rawMacd.length; i++) {
       const m = rawMacd[i].value;
