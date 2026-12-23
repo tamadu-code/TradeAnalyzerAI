@@ -221,33 +221,46 @@ class DerivDemoClient:
             detail = exc.read().decode("utf-8", errors="replace")
             raise RuntimeError(f"Deriv HTTP {exc.code}: {detail}") from exc
 
-    def get_demo_account(self) -> dict[str, Any]:
-        """Return ONLY the active Demo account (hard safety lock prevents Real execution)."""
+    def get_active_account(self, account_mode: str = "demo", allow_real: bool = False) -> dict[str, Any]:
+        """Return the requested Demo or Real account (Real requires explicit `allow_real=True`)."""
+        want = (account_mode or "demo").lower()
+        if want == "real" and not allow_real:
+            raise PermissionError("STAGE_2_DEMO_LOCK: Explicitly enable Real Money mode before using Real accounts.")
         accounts = self.get_accounts()
         for acc in accounts:
-            if str(acc.get("account_type", "")).lower() == "demo":
+            atype = str(acc.get("account_type", "")).lower()
+            is_match = (atype in ("real", "live")) if want == "real" else (atype == "demo")
+            if is_match:
                 return {
                     "connected": True,
                     "account_id": acc["account_id"],
                     "balance": float(acc.get("balance", 0.0)),
                     "currency": acc.get("currency", "USD"),
                     "status": acc.get("status", "active"),
-                    "account_type": "demo",
+                    "account_type": "real" if want == "real" else "demo",
                     "auth_kind": acc.get("auth_kind", "pat"),
-                    "demo_lock_enforced": True,
+                    "demo_lock_enforced": want != "real",
                 }
-        raise RuntimeError("No active Deriv Demo account found.")
+        raise RuntimeError(f"No active Deriv {want.upper()} account found on this login.")
 
-    def create_demo_ws_otp(self, demo_account_id: str) -> dict[str, Any]:
-        """Generate a single-use 120s OTP WebSocket URL strictly for a verified Demo account."""
-        demo = self.get_demo_account()
-        if demo["account_id"] != demo_account_id:
-            raise PermissionError("STAGE_2_DEMO_LOCK: Only the verified Demo account is permitted.")
+    def get_demo_account(self) -> dict[str, Any]:
+        """Return ONLY the active Demo account (hard safety lock prevents Real execution)."""
+        return self.get_active_account(account_mode="demo", allow_real=False)
+
+    def create_ws_otp(self, account_id: str, account_mode: str = "demo", allow_real: bool = False) -> dict[str, Any]:
+        """Generate a single-use 120s OTP WebSocket URL for the verified Demo or Real account."""
+        acc = self.get_active_account(account_mode=account_mode, allow_real=allow_real)
+        if acc["account_id"] != account_id:
+            raise PermissionError("ACCOUNT_MISMATCH: Refusing OTP for unverified account ID.")
         req = urllib.request.Request(
-            f"{self.api_base}/accounts/{demo_account_id}/otp",
+            f"{self.api_base}/accounts/{account_id}/otp",
             method="POST",
             data=b"{}",
             headers=self._headers(),
         )
         with urllib.request.urlopen(req, timeout=15) as resp:
             return json.loads(resp.read().decode("utf-8"))
+
+    def create_demo_ws_otp(self, demo_account_id: str) -> dict[str, Any]:
+        """Generate a single-use 120s OTP WebSocket URL strictly for a verified Demo account."""
+        return self.create_ws_otp(demo_account_id, account_mode="demo", allow_real=False)

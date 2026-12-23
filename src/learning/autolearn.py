@@ -19,6 +19,7 @@ from src.backtest.optimizer import (
     run_fx_trend_walk_forward,
     run_mt5_mean_reversion_walk_forward,
     run_mt5_squeeze_walk_forward,
+    run_mt5_supertrend_walk_forward,
     run_mt5_trendline_walk_forward,
     run_walk_forward_sweep,
 )
@@ -39,6 +40,7 @@ from src.engine.forex_strategies import (
 from src.engine.mt5_strategies import (
     MT5MeanReversionConfig,
     MT5SqueezeMACDConfig,
+    MT5SuperTrendConfig,
     MT5TrendlineConfig,
 )
 from src.learning.analyzer import (
@@ -47,6 +49,7 @@ from src.learning.analyzer import (
     collect_trade_history,
     compute_live_guardrails,
 )
+from src.learning.trade_dna import TradeDNARecorder
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LEARNED_STATE_PATH = PROJECT_ROOT / "data" / "learned_profiles.json"
@@ -139,6 +142,14 @@ class AutonomousLearner:
             "drift_throttled_symbols": [],
             "live_stats": {},
         }
+        self.dna_tweaks: dict[str, Any] = {
+            "total_recorded": 0,
+            "total_closed_diagnosed": 0,
+            "diagnosis_counts": {},
+            "symbol_tweaks": {},
+            "dna_lessons": [],
+        }
+        self.dna_recorder = TradeDNARecorder()
         self.last_run_utc: str | None = None
         self.running: bool = False
         self.progress_pct: float = 0.0
@@ -156,6 +167,8 @@ class AutonomousLearner:
             self.history = list(raw.get("history", []))
             if isinstance(raw.get("live_guardrails"), dict):
                 self.live_guardrails = dict(raw["live_guardrails"])
+            if isinstance(raw.get("dna_tweaks"), dict):
+                self.dna_tweaks = dict(raw["dna_tweaks"])
             self.last_run_utc = raw.get("last_run_utc")
         except Exception as exc:
             logger.warning("Failed to load learned state from %s: %s", self.state_path, exc)
@@ -169,6 +182,7 @@ class AutonomousLearner:
                 "last_run_utc": self.last_run_utc,
                 "profiles": self.profiles,
                 "live_guardrails": self.live_guardrails,
+                "dna_tweaks": self.dna_tweaks,
                 "history": self.history[:30],
             },
             indent=2,
@@ -217,11 +231,29 @@ class AutonomousLearner:
         symbol: str,
         direction: str,
         utc_hour: int,
+        dna_context: dict[str, Any] | None = None,
     ) -> tuple[bool, str | None]:
-        """Check whether live-trade feedback or walk-forward gate currently blocks this signal."""
+        """Check live guardrails, OOS pause gate, and closed-trade DNA self-tweaks."""
         prof = self.profiles.get(symbol)
         if prof is not None and not prof.get("active", True):
             return (True, f"AUTO_PAUSED_OOS_{symbol}")
+
+        # Closed-trade Trade DNA self-tweaks (bounded rules learned from real wins & losses)
+        sym_tw = (self.dna_tweaks.get("symbol_tweaks") or {}).get(symbol) or {}
+        if sym_tw and dna_context:
+            dir_u = direction.upper()
+            if sym_tw.get("require_h4_alignment"):
+                h4_b = str(dna_context.get("h4_bias", "NEUTRAL")).upper()
+                if h4_b in ("LONG", "SHORT") and h4_b != dir_u:
+                    return (True, f"DNA_LEARNED_H4_LOCK ({dir_u} vs H4 {h4_b})")
+            min_adx = float(sym_tw.get("min_adx", 0.0) or 0.0)
+            adx_val = dna_context.get("adx")
+            if min_adx > 0.0 and adx_val is not None and float(adx_val) < min_adx:
+                return (True, f"DNA_LEARNED_ADX_GUARD (ADX {float(adx_val):.1f} < {min_adx:.0f})")
+            if sym_tw.get("anti_chase_rsi") and dna_context.get("rsi") is not None:
+                rsi_v = float(dna_context["rsi"])
+                if (dir_u == "LONG" and rsi_v >= 68.0) or (dir_u == "SHORT" and rsi_v <= 32.0):
+                    return (True, f"DNA_LEARNED_RSI_ANTI_CHASE (RSI {rsi_v:.1f})")
 
         now_ts = int(time.time())
         dir_u = direction.upper()
@@ -245,6 +277,20 @@ class AutonomousLearner:
                 )
         return (False, None)
 
+    def effective_tp2_r(self, symbol: str, default_tp2_r: float = 2.0) -> float:
+        """Return profile `tp2_r` adjusted by bounded Trade DNA learning (clamped to 1.5R..3.0R)."""
+        prof = self.profiles.get(symbol) or {}
+        base = float(prof.get("tp2_r", default_tp2_r))
+        sym_tw = (self.dna_tweaks.get("symbol_tweaks") or {}).get(symbol) or {}
+        delta = float(sym_tw.get("tp_delta_r", 0.0) or 0.0)
+        return round(max(1.5, min(3.0, base + delta)), 2)
+
+    def refresh_dna_tweaks(self) -> dict[str, Any]:
+        """Recompute closed-trade DNA post-mortem tweaks and persist them."""
+        self.dna_tweaks = self.dna_recorder.compute_dna_tweaks()
+        self._save()
+        return self.dna_tweaks
+
     def risk_multiplier_for(self, symbol: str) -> float:
         """Return 0.5x when live drift is detected, otherwise 1.0x (never exceeds 1.0x)."""
         if symbol in self.live_guardrails.get("drift_throttled_symbols", []):
@@ -264,6 +310,7 @@ class AutonomousLearner:
         attribution = analyze_trades(trades)
         staged_guardrails = compute_live_guardrails(trades)
         self.live_guardrails = staged_guardrails
+        self.dna_tweaks = self.dna_recorder.compute_dna_tweaks()
         staged_profiles = dict(self.profiles)
         staged_history = list(self.history)
         adaptations: list[dict[str, Any]] = []
@@ -343,6 +390,7 @@ class AutonomousLearner:
             ("mt5_trendline", run_mt5_trendline_walk_forward(base_config, sym, m5_c, m15_c, h1_c, initial_balance)),
             ("mt5_mean_reversion", run_mt5_mean_reversion_walk_forward(base_config, sym, m5_c, m15_c, h1_c, initial_balance)),
             ("mt5_squeeze_macd", run_mt5_squeeze_walk_forward(base_config, sym, m5_c, m15_c, h1_c, initial_balance)),
+            ("mt5_supertrend", run_mt5_supertrend_walk_forward(base_config, sym, m5_c, m15_c, h1_c, initial_balance)),
             ("forex_trend_pullback", run_fx_trend_walk_forward(base_config, sym, m5_c, m15_c, h1_c, initial_balance, allow_partial_be=False)),
         ]
         if is_fx:
@@ -402,8 +450,17 @@ class AutonomousLearner:
 
         if win_strat == "mt5_trendline":
             mode = str(p.get("mode", "BOTH")) if str(p.get("mode", "BOTH")) in ALLOWED_TL_MODES else "BOTH"
-            new_profile.update({"mode": mode, "use_h1_trend_filter": bool(p.get("use_h1_trend_filter", True))})
-            strat_desc = f"MT5 Trendline ({mode})"
+            t_tf = str(p.get("trend_tf", "H1")).upper() if str(p.get("trend_tf", "H1")).upper() in ("H1", "H4") else "H1"
+            new_profile.update({"mode": mode, "use_h1_trend_filter": bool(p.get("use_h1_trend_filter", True)), "trend_tf": t_tf})
+            strat_desc = f"MT5 Trendline ({mode}, {t_tf})"
+        elif win_strat == "mt5_supertrend":
+            t_tf = str(p.get("trend_tf", "H4")).upper() if str(p.get("trend_tf", "H4")).upper() in ("H1", "H4") else "H4"
+            new_profile.update({
+                "trend_tf": t_tf,
+                "atr_mult": float(p.get("atr_mult", 3.0)),
+                "min_h4_adx": float(p.get("min_h4_adx", 0.0)),
+            })
+            strat_desc = f"SuperTrend ({t_tf}, {new_profile['atr_mult']}x)"
         elif win_strat == "mt5_mean_reversion":
             new_profile.update({
                 "rsi_oversold": float(p.get("rsi_oversold", 30.0)),
@@ -466,7 +523,7 @@ class AutonomousLearner:
         if not prof:
             return base_config
         strat = prof.get("strategy", "lsf")
-        if strat in ("forex_trend_pullback", "mt5_trendline", "mt5_mean_reversion", "mt5_squeeze_macd"):
+        if strat in ("forex_trend_pullback", "mt5_trendline", "mt5_mean_reversion", "mt5_squeeze_macd", "mt5_supertrend"):
             new_tm = replace(
                 base_config.trade_management,
                 tp1_r=float(prof.get("tp1_r", 1.0)),
@@ -561,11 +618,15 @@ class AutonomousLearner:
         if mode not in ALLOWED_TL_MODES:
             mode = "BOTH"
         is_fx = is_forex_symbol(symbol)
-        tp2_r = float(src.get("tp2_r", 2.0))
+        tp2_r = self.effective_tp2_r(symbol, float(src.get("tp2_r", 2.0)))
+        t_tf = str(src.get("trend_tf", "H1")).upper()
+        if t_tf not in ("H1", "H4"):
+            t_tf = "H1"
         return (
             MT5TrendlineConfig(
                 mode=mode,
                 use_h1_trend_filter=bool(src.get("use_h1_trend_filter", True)),
+                trend_tf=t_tf,
                 killzone_start_utc=int(src.get("killzone_start_utc", 7 if is_fx else 0)),
                 killzone_end_utc=int(src.get("killzone_end_utc", 17 if is_fx else 24)),
             ),
@@ -606,7 +667,32 @@ class AutonomousLearner:
         return (
             MT5SqueezeMACDConfig(
                 use_h1_trend_filter=bool(src.get("use_h1_trend_filter", True)),
+                trend_tf=str(src.get("trend_tf", "H1")).upper() if str(src.get("trend_tf", "H1")).upper() in ("H1", "H4") else "H1",
                 min_squeeze_bars=int(src.get("min_squeeze_bars", 3)),
+                killzone_start_utc=int(src.get("killzone_start_utc", 7 if is_fx else 0)),
+                killzone_end_utc=int(src.get("killzone_end_utc", 17 if is_fx else 24)),
+            ),
+            TradeManagementConfig(tp1_r=min(1.5, tp2_r * 0.5), tp1_close_pct=0.0, move_sl_to_be_at_tp1=False, tp2_r=tp2_r),
+        )
+
+    def build_mt5_supertrend_config(
+        self,
+        symbol: str,
+        defaults: dict[str, Any] | None = None,
+    ) -> tuple[MT5SuperTrendConfig, TradeManagementConfig]:
+        src = dict(defaults or {})
+        if symbol in self.profiles and self.profiles[symbol].get("strategy") == "mt5_supertrend":
+            src.update(self.profiles[symbol])
+        is_fx = is_forex_symbol(symbol)
+        tp2_r = self.effective_tp2_r(symbol, float(src.get("tp2_r", 2.5)))
+        t_tf = str(src.get("trend_tf", "H4")).upper()
+        if t_tf not in ("H1", "H4"):
+            t_tf = "H4"
+        return (
+            MT5SuperTrendConfig(
+                atr_mult=float(src.get("atr_mult", 3.0)),
+                trend_tf=t_tf,
+                min_h4_adx=float(src.get("min_h4_adx", 0.0)),
                 killzone_start_utc=int(src.get("killzone_start_utc", 7 if is_fx else 0)),
                 killzone_end_utc=int(src.get("killzone_end_utc", 17 if is_fx else 24)),
             ),

@@ -478,3 +478,75 @@ def test_deriv_oauth_token_and_account_selection() -> None:
     assert len(parsed) == 2
     assert _pick_oauth_account(parsed, "demo")["acct"] == "VRTC999999"
     assert _pick_oauth_account(parsed, "real")["acct"] == "CR123456"
+
+
+def test_supertrend_h4_dna_self_tweaking_and_2pct_risk_scaling(tmp_path: Path) -> None:
+    from src.api.server import _LIVE_GUARDIANS, _check_live_risk_guardian
+    from src.data.deriv_account import DerivDemoClient
+    from src.engine.mt5_strategies import MT5SuperTrendConfig, MT5SuperTrendEngine
+    from src.learning.trade_dna import TradeDNARecorder
+    from src.models import Candle
+
+    # 1. SuperTrend + H4 scanner snapshot
+    cfg = load_config()
+    st_cfg = MT5SuperTrendConfig(atr_mult=2.5, trend_tf="H4")
+    eng = MT5SuperTrendEngine(symbol="R_25", config=st_cfg)
+    ep = 1_750_000_000
+    for i in range(25):
+        px = 100.0 + i * 0.5
+        eng.on_m15_close(Candle(epoch=ep + i * 900, open=px, high=px + 0.4, low=px - 0.3, close=px + 0.2, timeframe="M15"))
+    assert eng._st.value is not None
+
+    sc = LiveLSFScanner(config=cfg, symbol="R_25", strategy="mt5_supertrend", mt5_supertrend_config=st_cfg)
+    snap = sc.get_analysis_snapshot()
+    assert snap["strategy"] == "mt5_supertrend"
+    assert "h4_bias" in snap and "h1_bias" in snap
+
+    # 2. Trade DNA Flight Recorder -> detects TP_TOO_GREEDY & tightens TP2 by -0.5R + enforces H4 lock
+    rec = TradeDNARecorder(store_path=tmp_path / "dna.json")
+    for i in range(8):
+        cid = 5000 + i
+        won = i < 2
+        rec.record_entry(
+            contract_id=cid,
+            symbol="frxGBPJPY",
+            direction="LONG",
+            stake_usd=2.0,
+            tp_usd=6.0,
+            dna_context={"strategy": "mt5_trendline", "h4_bias": "LONG" if won else "SHORT", "h1_bias": "LONG", "adx": 24.0, "rsi": 52.0},
+        )
+        # Losses reached +$2.80 (+1.4R) before reversing to -$2.00
+        rec.update_open_excursion(cid, 2.80 if not won else 6.0)
+        rec.finalize_closed_trades([{"contract_id": cid, "profit": 6.0 if won else -2.0, "buy_price": 2.0, "sell_time": ep + i * 60}])
+
+    tw = rec.compute_dna_tweaks(min_trades_per_symbol=8)
+    assert "frxGBPJPY" in tw["symbol_tweaks"]
+    assert tw["symbol_tweaks"]["frxGBPJPY"]["tp_delta_r"] == -0.5
+
+    learner = AutonomousLearner(state_path=tmp_path / "learned.json", memory_path=tmp_path / "mem.jsonl")
+    learner.profiles["frxGBPJPY"] = {"symbol": "frxGBPJPY", "strategy": "mt5_trendline", "tp2_r": 3.0, "active": True}
+    learner.dna_tweaks = tw
+    assert learner.effective_tp2_r("frxGBPJPY", 3.0) == 2.5
+
+    # 3. 2.0% risk scales Layer 3 locks to -6.0% daily / -20.0% kill-switch cleanly
+    key = "test_2pct_acct"
+    _LIVE_GUARDIANS.pop(key, None)
+    try:
+        ok1, _, _ = _check_live_risk_guardian(key, 100.0, [], "R_25", risk_pct=2.0)
+        assert ok1 is True
+        # -$4.00 (-4%) is allowed under 2% risk (-6% daily limit)
+        ok2, _, _ = _check_live_risk_guardian(key, 96.0, [], "R_25", risk_pct=2.0)
+        assert ok2 is True
+        # -$6.50 (-6.5%) triggers Daily Loss Lock
+        ok3, r3, _ = _check_live_risk_guardian(key, 93.5, [], "R_25", risk_pct=2.0)
+        assert ok3 is False and "DAILY_LOSS_LOCK" in (r3 or "")
+    finally:
+        _LIVE_GUARDIANS.pop(key, None)
+
+    # 4. Real-money Demo Lock refuses Real unless explicitly allowed
+    c = DerivDemoClient(env={"DERIV_PAT": "pat_dummy", "DERIV_APP_ID": "1089"})
+    try:
+        c.get_active_account(account_mode="real", allow_real=False)
+        assert False, "Expected PermissionError when allow_real=False"
+    except PermissionError:
+        pass

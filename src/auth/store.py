@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL CHECK (role IN ('owner', 'friend')),
     password_hash TEXT NOT NULL,
     active BOOLEAN NOT NULL DEFAULT TRUE,
-    risk_pct DOUBLE PRECISION NOT NULL DEFAULT 0.5 CHECK (risk_pct >= 0.25 AND risk_pct <= 1.0),
+    risk_pct DOUBLE PRECISION NOT NULL DEFAULT 0.5 CHECK (risk_pct >= 0.25 AND risk_pct <= 2.0),
     execution_mode TEXT NOT NULL DEFAULT 'Demo Autonomous',
     account_mode TEXT NOT NULL DEFAULT 'demo',
     deriv_account_id TEXT,
@@ -128,7 +128,7 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL CHECK (role IN ('owner', 'friend')),
     password_hash TEXT NOT NULL,
     active INTEGER NOT NULL DEFAULT 1,
-    risk_pct REAL NOT NULL DEFAULT 0.5 CHECK (risk_pct >= 0.25 AND risk_pct <= 1.0),
+    risk_pct REAL NOT NULL DEFAULT 0.5 CHECK (risk_pct >= 0.25 AND risk_pct <= 2.0),
     execution_mode TEXT NOT NULL DEFAULT 'Demo Autonomous',
     account_mode TEXT NOT NULL DEFAULT 'demo',
     deriv_account_id TEXT,
@@ -196,6 +196,12 @@ class AuthStore:
                         s = stmt.strip()
                         if s:
                             cur.execute(s)
+                    # Non-destructive constraint upgrade for existing Railway Postgres DBs (up to 2.0% risk)
+                    try:
+                        cur.execute("ALTER TABLE users DROP CONSTRAINT IF EXISTS users_risk_pct_check")
+                        cur.execute("ALTER TABLE users ADD CONSTRAINT users_risk_pct_check CHECK (risk_pct >= 0.25 AND risk_pct <= 2.0)")
+                    except Exception:
+                        pass
             else:
                 conn.executescript(SQLITE_SCHEMA)
                 conn.commit()
@@ -258,7 +264,8 @@ class AuthStore:
         app_enc = self.crypto.encrypt(deriv_app_id) if deriv_app_id else None
         now_iso = datetime.now(tz=timezone.utc).isoformat()
         disc_at = now_iso if accepted_disclosure else None
-        risk_clamped = round(max(0.25, min(1.0, float(risk_pct))), 2)
+        max_risk = 2.0 if role == "owner" else 1.0
+        risk_clamped = round(max(0.25, min(max_risk, float(risk_pct))), 2)
         p = self._ph()
 
         sql = (
@@ -379,8 +386,10 @@ class AuthStore:
             fields.append(f"active = {p}")
             values.append(bool(active) if self.is_postgres else (1 if active else 0))
         if risk_pct is not None:
+            existing = self.get_user_by_id(user_id)
+            max_risk = 2.0 if (existing and existing.get("role") == "owner") else 1.0
             fields.append(f"risk_pct = {p}")
-            values.append(round(max(0.25, min(1.0, float(risk_pct))), 2))
+            values.append(round(max(0.25, min(max_risk, float(risk_pct))), 2))
         if execution_mode is not None:
             fields.append(f"execution_mode = {p}")
             values.append(execution_mode)

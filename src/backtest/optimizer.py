@@ -14,6 +14,7 @@ from src.engine.forex_strategies import (
 from src.engine.mt5_strategies import (
     MT5MeanReversionConfig,
     MT5SqueezeMACDConfig,
+    MT5SuperTrendConfig,
     MT5TrendlineConfig,
 )
 from src.models import Candle
@@ -239,12 +240,19 @@ def run_mt5_trendline_walk_forward(
     is_m5, oos_m5, is_m15, oos_m15, is_h1, oos_h1 = _split_candles(m5_candles, m15_candles, h1_candles, train_ratio)
     is_fx = symbol.lower().startswith("frx")
     kz_start, kz_end = (7, 17) if is_fx else (0, 24)
-    grid = list(product(["BOUNCE", "BREAKOUT", "BOTH"], [True, False], [1.5, 2.0, 2.5, 3.0]))
+    grid = list(
+        product(
+            ["BOUNCE", "BREAKOUT", "BOTH"],
+            [(False, "H1"), (True, "H1"), (True, "H4")],
+            [2.0, 2.5, 3.0],
+        )
+    )
     candidates: list[WalkForwardCandidate] = []
-    for mode, use_h1, tp2_r in grid:
+    for mode, (use_trend, trend_tf), tp2_r in grid:
         tl_cfg = MT5TrendlineConfig(
             mode=mode,
-            use_h1_trend_filter=use_h1,
+            use_h1_trend_filter=use_trend,
+            trend_tf=trend_tf,
             killzone_start_utc=kz_start,
             killzone_end_utc=kz_end,
         )
@@ -267,7 +275,8 @@ def run_mt5_trendline_walk_forward(
                 params={
                     "strategy": "mt5_trendline",
                     "mode": mode,
-                    "use_h1_trend_filter": use_h1,
+                    "use_h1_trend_filter": use_trend,
+                    "trend_tf": trend_tf,
                     "tp2_r": tp2_r,
                 },
                 in_sample=compute_metrics(is_res),
@@ -374,6 +383,60 @@ def run_mt5_squeeze_walk_forward(
                     "strategy": "mt5_squeeze_macd",
                     "use_h1_trend_filter": use_h1,
                     "min_squeeze_bars": sq_bars,
+                    "tp2_r": tp2_r,
+                },
+                in_sample=compute_metrics(is_res),
+                out_of_sample=compute_metrics(oos_res),
+            )
+        )
+    candidates.sort(key=lambda c: _robust_in_sample_rank(c, min_is_trades=10), reverse=True)
+    return candidates
+
+
+def run_mt5_supertrend_walk_forward(
+    base_config: AppConfig,
+    symbol: str,
+    m5_candles: list[Candle],
+    m15_candles: list[Candle],
+    h1_candles: list[Candle],
+    initial_balance: float = 1000.0,
+    train_ratio: float = 0.65,
+) -> list[WalkForwardCandidate]:
+    """Strict 65/35 walk-forward sweep for `MT5SuperTrendEngine` (H4/H1 trend + SuperTrend flip)."""
+    is_m5, oos_m5, is_m15, oos_m15, is_h1, oos_h1 = _split_candles(m5_candles, m15_candles, h1_candles, train_ratio)
+    is_fx = symbol.lower().startswith("frx")
+    kz_start, kz_end = (7, 17) if is_fx else (0, 24)
+    grid = list(product(["H4", "H1"], [2.5, 3.0], [0.0, 20.0], [2.0, 3.0]))
+    candidates: list[WalkForwardCandidate] = []
+    for trend_tf, mult, min_adx, tp2_r in grid:
+        st_cfg = MT5SuperTrendConfig(
+            atr_mult=mult,
+            trend_tf=trend_tf,
+            min_h4_adx=min_adx,
+            killzone_start_utc=kz_start,
+            killzone_end_utc=kz_end,
+        )
+        new_tm = replace(
+            base_config.trade_management,
+            tp1_r=min(1.5, tp2_r * 0.5),
+            tp1_close_pct=0.0,
+            move_sl_to_be_at_tp1=False,
+            tp2_r=tp2_r,
+        )
+        trial_cfg = replace(base_config, trade_management=new_tm)
+        is_res = BacktestSimulator(
+            trial_cfg, symbol, initial_balance, strategy="mt5_supertrend", mt5_supertrend_config=st_cfg
+        ).run(is_m5, is_m15, is_h1)
+        oos_res = BacktestSimulator(
+            trial_cfg, symbol, initial_balance, strategy="mt5_supertrend", mt5_supertrend_config=st_cfg
+        ).run(oos_m5, oos_m15, oos_h1)
+        candidates.append(
+            WalkForwardCandidate(
+                params={
+                    "strategy": "mt5_supertrend",
+                    "trend_tf": trend_tf,
+                    "atr_mult": mult,
+                    "min_h4_adx": min_adx,
                     "tp2_r": tp2_r,
                 },
                 in_sample=compute_metrics(is_res),

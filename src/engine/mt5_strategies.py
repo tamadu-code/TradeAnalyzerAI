@@ -141,6 +141,7 @@ class MT5TrendlineConfig:
     touch_tol_atr: float = 0.35        # Proximity tolerance to trendline for bounce
     break_min_body_atr: float = 0.65   # Minimum breakout candle body in ATR multiples
     use_h1_trend_filter: bool = True
+    trend_tf: str = "H1"               # "H1" or "H4" direction filter
     killzone_start_utc: int = 0
     killzone_end_utc: int = 24
     sl_buffer_atr: float = 0.40
@@ -176,6 +177,10 @@ class MT5TrendlineEngine:
         self._h1_ema_fast = IncrementalEMA(20)
         self._h1_ema_slow = IncrementalEMA(50)
         self._h1_close: float | None = None
+        self._h4_agg = H4CandleAggregator()
+        self._h4_ema_fast = IncrementalEMA(20)
+        self._h4_ema_slow = IncrementalEMA(50)
+        self._h4_close: float | None = None
 
         self._m15_atr = IncrementalATR(14)
         win_len = self.cfg.pivot_left + self.cfg.pivot_right + 1
@@ -203,11 +208,30 @@ class MT5TrendlineEngine:
             return Direction.SHORT
         return Direction.NEUTRAL
 
+    @property
+    def h4_trend(self) -> Direction:
+        f, s = self._h4_ema_fast.value, self._h4_ema_slow.value
+        if f is None or s is None or self._h4_close is None:
+            return Direction.NEUTRAL
+        if f > s and self._h4_close > s:
+            return Direction.LONG
+        if f < s and self._h4_close < s:
+            return Direction.SHORT
+        return Direction.NEUTRAL
+
+    @property
+    def active_trend(self) -> Direction:
+        return self.h4_trend if self.cfg.trend_tf.upper() == "H4" else self.h1_trend
+
     def on_h1_close(self, h1_candle: Candle) -> Direction:
         self._h1_ema_fast.update(h1_candle.close)
         self._h1_ema_slow.update(h1_candle.close)
         self._h1_close = h1_candle.close
-        return self.h1_trend
+        for h4 in self._h4_agg.update(h1_candle):
+            self._h4_ema_fast.update(h4.close)
+            self._h4_ema_slow.update(h4.close)
+            self._h4_close = h4.close
+        return self.active_trend
 
     def _rebuild_trendlines(self) -> None:
         # Rising support trendline from latest 2 valid higher swing lows
@@ -301,7 +325,7 @@ class MT5TrendlineEngine:
     def _evaluate_trendlines(
         self, idx: int, bar: Candle, atr: float, close_ep: int
     ) -> TradeSignal | None:
-        trend = self.h1_trend
+        trend = self.active_trend
         tol = self.cfg.touch_tol_atr * atr
         mode = self.cfg.mode.upper()
 
@@ -596,6 +620,214 @@ class MT5MeanReversionEngine:
 
 
 # ==============================================================================
+# STRATEGY 4: FREECHART / MT5 SUPERTREND + H4/H1 TREND ALIGNMENT
+# ==============================================================================
+
+class IncrementalSuperTrend:
+    """Zero-lookahead SuperTrend(ATR period, multiplier) indicator."""
+
+    def __init__(self, atr_period: int = 10, multiplier: float = 3.0) -> None:
+        self._atr = IncrementalATR(atr_period)
+        self.multiplier = float(multiplier)
+        self.final_upper: float | None = None
+        self.final_lower: float | None = None
+        self.direction: int = 0
+        self.prev_direction: int = 0
+        self.value: float | None = None
+        self._prev_close: float | None = None
+
+    def update(self, bar: Candle) -> tuple[int, float] | None:
+        atr = self._atr.update(bar)
+        if atr is None or atr <= 0.0:
+            self._prev_close = bar.close
+            return None
+        hl2 = (bar.high + bar.low) * 0.5
+        basic_upper = hl2 + self.multiplier * atr
+        basic_lower = hl2 - self.multiplier * atr
+
+        if self.final_upper is None or self.final_lower is None or self._prev_close is None:
+            self.final_upper = basic_upper
+            self.final_lower = basic_lower
+            self.direction = 1 if bar.close >= hl2 else -1
+            self.prev_direction = self.direction
+            self.value = self.final_lower if self.direction == 1 else self.final_upper
+            self._prev_close = bar.close
+            return (self.direction, self.value)
+
+        if basic_upper < self.final_upper or self._prev_close > self.final_upper:
+            self.final_upper = basic_upper
+        if basic_lower > self.final_lower or self._prev_close < self.final_lower:
+            self.final_lower = basic_lower
+
+        self.prev_direction = self.direction
+        if self.direction == 1 and bar.close < self.final_lower:
+            self.direction = -1
+        elif self.direction == -1 and bar.close > self.final_upper:
+            self.direction = 1
+
+        self.value = self.final_lower if self.direction == 1 else self.final_upper
+        self._prev_close = bar.close
+        return (self.direction, self.value)
+
+
+@dataclass(frozen=True)
+class MT5SuperTrendConfig:
+    """SuperTrend(10, 3.0) M15 flip aligned with H1 or H4 EMA trend + optional H4 ADX."""
+
+    atr_period: int = 10
+    atr_mult: float = 3.0
+    trend_tf: str = "H4"
+    min_h4_adx: float = 0.0
+    killzone_start_utc: int = 0
+    killzone_end_utc: int = 24
+    sl_buffer_atr: float = 0.35
+    min_sl_atr: float = 0.8
+    max_sl_atr: float = 4.5
+    max_trades_per_day: int = 3
+
+
+class MT5SuperTrendEngine:
+    """Zero-lookahead SuperTrend + H4/H1 Trend Alignment Engine."""
+
+    def __init__(
+        self,
+        symbol: str,
+        config: MT5SuperTrendConfig | None = None,
+        tm_config: TradeManagementConfig | None = None,
+    ) -> None:
+        self.symbol = symbol
+        self.cfg = config or MT5SuperTrendConfig()
+        self.tm = tm_config or TradeManagementConfig(
+            tp1_r=1.0, tp1_close_pct=0.0, move_sl_to_be_at_tp1=False, tp2_r=2.5
+        )
+        self._h1_ema_fast = IncrementalEMA(20)
+        self._h1_ema_slow = IncrementalEMA(50)
+        self._h1_close: float | None = None
+        self._h4_agg = H4CandleAggregator()
+        self._h4_ema_fast = IncrementalEMA(20)
+        self._h4_ema_slow = IncrementalEMA(50)
+        self._h4_adx = IncrementalADX(14)
+        self._h4_close: float | None = None
+
+        self._st = IncrementalSuperTrend(self.cfg.atr_period, self.cfg.atr_mult)
+        self._atr = IncrementalATR(14)
+        self._cur_day: str | None = None
+        self._trades_today = 0
+        self._pending_signal: TradeSignal | None = None
+
+    @property
+    def h1_trend(self) -> Direction:
+        f, s = self._h1_ema_fast.value, self._h1_ema_slow.value
+        if f is None or s is None or self._h1_close is None:
+            return Direction.NEUTRAL
+        if f > s and self._h1_close > s:
+            return Direction.LONG
+        if f < s and self._h1_close < s:
+            return Direction.SHORT
+        return Direction.NEUTRAL
+
+    @property
+    def h4_trend(self) -> Direction:
+        f, s = self._h4_ema_fast.value, self._h4_ema_slow.value
+        if f is None or s is None or self._h4_close is None:
+            return Direction.NEUTRAL
+        if f > s and self._h4_close > s:
+            return Direction.LONG
+        if f < s and self._h4_close < s:
+            return Direction.SHORT
+        return Direction.NEUTRAL
+
+    @property
+    def active_trend(self) -> Direction:
+        return self.h4_trend if self.cfg.trend_tf.upper() == "H4" else self.h1_trend
+
+    def on_h1_close(self, h1_candle: Candle) -> Direction:
+        self._h1_ema_fast.update(h1_candle.close)
+        self._h1_ema_slow.update(h1_candle.close)
+        self._h1_close = h1_candle.close
+        for h4 in self._h4_agg.update(h1_candle):
+            self._h4_ema_fast.update(h4.close)
+            self._h4_ema_slow.update(h4.close)
+            self._h4_adx.update(h4)
+            self._h4_close = h4.close
+        return self.active_trend
+
+    def on_m15_close(self, bar: Candle) -> list:
+        st_res = self._st.update(bar)
+        atr = self._atr.update(bar)
+
+        close_ep = bar.close_epoch if bar.close_epoch is not None else bar.epoch + 900
+        dt = datetime.fromtimestamp(close_ep, tz=timezone.utc)
+        day_str = dt.strftime("%Y-%m-%d")
+        if day_str != self._cur_day:
+            self._cur_day = day_str
+            self._trades_today = 0
+
+        if st_res is None or atr is None or atr <= 0.0:
+            return []
+        if not (self.cfg.killzone_start_utc <= dt.hour < self.cfg.killzone_end_utc):
+            return []
+        if self._trades_today >= self.cfg.max_trades_per_day:
+            return []
+        if self.cfg.min_h4_adx > 0.0:
+            adx = self._h4_adx.value
+            if adx is None or adx < self.cfg.min_h4_adx:
+                return []
+
+        cur_dir, st_val = st_res
+        prev_dir = self._st.prev_direction
+        trend = self.active_trend
+        sig: TradeSignal | None = None
+
+        if prev_dir == -1 and cur_dir == 1 and trend == Direction.LONG and bar.is_bullish:
+            entry = bar.close
+            sl = min(st_val, bar.low) - self.cfg.sl_buffer_atr * atr
+            sl_dist = entry - sl
+            if self.cfg.min_sl_atr * atr <= sl_dist <= self.cfg.max_sl_atr * atr:
+                sig = TradeSignal(
+                    symbol=self.symbol,
+                    direction=Direction.LONG,
+                    entry_price=entry,
+                    stop_loss=sl,
+                    tp1=entry + self.tm.tp1_r * sl_dist,
+                    tp2=entry + self.tm.tp2_r * sl_dist,
+                    timestamp=close_ep,
+                    reason=f"SuperTrend Bullish Flip aligned with {self.cfg.trend_tf} Uptrend",
+                    confluence_score=83,
+                    metadata={"strategy": "mt5_supertrend", "trend_tf": self.cfg.trend_tf},
+                )
+        elif prev_dir == 1 and cur_dir == -1 and trend == Direction.SHORT and bar.is_bearish:
+            entry = bar.close
+            sl = max(st_val, bar.high) + self.cfg.sl_buffer_atr * atr
+            sl_dist = sl - entry
+            if self.cfg.min_sl_atr * atr <= sl_dist <= self.cfg.max_sl_atr * atr:
+                sig = TradeSignal(
+                    symbol=self.symbol,
+                    direction=Direction.SHORT,
+                    entry_price=entry,
+                    stop_loss=sl,
+                    tp1=entry - self.tm.tp1_r * sl_dist,
+                    tp2=entry - self.tm.tp2_r * sl_dist,
+                    timestamp=close_ep,
+                    reason=f"SuperTrend Bearish Flip aligned with {self.cfg.trend_tf} Downtrend",
+                    confluence_score=83,
+                    metadata={"strategy": "mt5_supertrend", "trend_tf": self.cfg.trend_tf},
+                )
+
+        if sig is not None:
+            self._pending_signal = sig
+            self._trades_today += 1
+        return []
+
+    def on_m5_close(self, m5_candle: Candle) -> TradeSignal | None:
+        if self._pending_signal is not None:
+            sig = self._pending_signal
+            self._pending_signal = None
+            return sig
+        return None
+
+
+# ==============================================================================
 # STRATEGY 3: MT5 VOLATILITY SQUEEZE + MACD BREAKOUT
 # ==============================================================================
 
@@ -609,6 +841,7 @@ class MT5SqueezeMACDConfig:
     min_squeeze_bars: int = 3         # Consecutive compressed M15 bars before breakout
     break_body_atr: float = 0.75
     use_h1_trend_filter: bool = True
+    trend_tf: str = "H1"
     killzone_start_utc: int = 0
     killzone_end_utc: int = 24
     sl_atr_mult: float = 1.6
@@ -633,6 +866,10 @@ class MT5SqueezeMACDEngine:
         self._h1_ema_fast = IncrementalEMA(20)
         self._h1_ema_slow = IncrementalEMA(50)
         self._h1_close: float | None = None
+        self._h4_agg = H4CandleAggregator()
+        self._h4_ema_fast = IncrementalEMA(20)
+        self._h4_ema_slow = IncrementalEMA(50)
+        self._h4_close: float | None = None
 
         self._bb = IncrementalBollinger(self.cfg.bb_period, self.cfg.bb_std)
         self._kc_ema = IncrementalEMA(self.cfg.bb_period)
@@ -655,11 +892,30 @@ class MT5SqueezeMACDEngine:
             return Direction.SHORT
         return Direction.NEUTRAL
 
+    @property
+    def h4_trend(self) -> Direction:
+        f, s = self._h4_ema_fast.value, self._h4_ema_slow.value
+        if f is None or s is None or self._h4_close is None:
+            return Direction.NEUTRAL
+        if f > s and self._h4_close > s:
+            return Direction.LONG
+        if f < s and self._h4_close < s:
+            return Direction.SHORT
+        return Direction.NEUTRAL
+
+    @property
+    def active_trend(self) -> Direction:
+        return self.h4_trend if self.cfg.trend_tf.upper() == "H4" else self.h1_trend
+
     def on_h1_close(self, h1_candle: Candle) -> Direction:
         self._h1_ema_fast.update(h1_candle.close)
         self._h1_ema_slow.update(h1_candle.close)
         self._h1_close = h1_candle.close
-        return self.h1_trend
+        for h4 in self._h4_agg.update(h1_candle):
+            self._h4_ema_fast.update(h4.close)
+            self._h4_ema_slow.update(h4.close)
+            self._h4_close = h4.close
+        return self.active_trend
 
     def on_m15_close(self, bar: Candle) -> list:
         bands = self._bb.update(bar.close)
@@ -695,7 +951,7 @@ class MT5SqueezeMACDEngine:
         if self._trades_today >= self.cfg.max_trades_per_day:
             return []
 
-        trend = self.h1_trend
+        trend = self.active_trend
         prev_h = self._macd.prev_hist or 0.0
         sig: TradeSignal | None = None
 
@@ -745,6 +1001,214 @@ class MT5SqueezeMACDEngine:
                 confluence_score=84,
                 metadata={"strategy": "mt5_squeeze_macd"},
             )
+
+        if sig is not None:
+            self._pending_signal = sig
+            self._trades_today += 1
+        return []
+
+    def on_m5_close(self, m5_candle: Candle) -> TradeSignal | None:
+        if self._pending_signal is not None:
+            sig = self._pending_signal
+            self._pending_signal = None
+            return sig
+        return None
+
+
+# ==============================================================================
+# STRATEGY 4: FREECHART / MT5 SUPERTREND + H4/H1 TREND ALIGNMENT
+# ==============================================================================
+
+class IncrementalSuperTrend:
+    """Zero-lookahead SuperTrend(ATR period, multiplier) indicator."""
+
+    def __init__(self, atr_period: int = 10, multiplier: float = 3.0) -> None:
+        self._atr = IncrementalATR(atr_period)
+        self.multiplier = float(multiplier)
+        self.final_upper: float | None = None
+        self.final_lower: float | None = None
+        self.direction: int = 0
+        self.prev_direction: int = 0
+        self.value: float | None = None
+        self._prev_close: float | None = None
+
+    def update(self, bar: Candle) -> tuple[int, float] | None:
+        atr = self._atr.update(bar)
+        if atr is None or atr <= 0.0:
+            self._prev_close = bar.close
+            return None
+        hl2 = (bar.high + bar.low) * 0.5
+        basic_upper = hl2 + self.multiplier * atr
+        basic_lower = hl2 - self.multiplier * atr
+
+        if self.final_upper is None or self.final_lower is None or self._prev_close is None:
+            self.final_upper = basic_upper
+            self.final_lower = basic_lower
+            self.direction = 1 if bar.close >= hl2 else -1
+            self.prev_direction = self.direction
+            self.value = self.final_lower if self.direction == 1 else self.final_upper
+            self._prev_close = bar.close
+            return (self.direction, self.value)
+
+        if basic_upper < self.final_upper or self._prev_close > self.final_upper:
+            self.final_upper = basic_upper
+        if basic_lower > self.final_lower or self._prev_close < self.final_lower:
+            self.final_lower = basic_lower
+
+        self.prev_direction = self.direction
+        if self.direction == 1 and bar.close < self.final_lower:
+            self.direction = -1
+        elif self.direction == -1 and bar.close > self.final_upper:
+            self.direction = 1
+
+        self.value = self.final_lower if self.direction == 1 else self.final_upper
+        self._prev_close = bar.close
+        return (self.direction, self.value)
+
+
+@dataclass(frozen=True)
+class MT5SuperTrendConfig:
+    """SuperTrend(10, 3.0) M15 flip aligned with H1 or H4 EMA trend + optional H4 ADX."""
+
+    atr_period: int = 10
+    atr_mult: float = 3.0
+    trend_tf: str = "H4"
+    min_h4_adx: float = 0.0
+    killzone_start_utc: int = 0
+    killzone_end_utc: int = 24
+    sl_buffer_atr: float = 0.35
+    min_sl_atr: float = 0.8
+    max_sl_atr: float = 4.5
+    max_trades_per_day: int = 3
+
+
+class MT5SuperTrendEngine:
+    """Zero-lookahead SuperTrend + H4/H1 Trend Alignment Engine."""
+
+    def __init__(
+        self,
+        symbol: str,
+        config: MT5SuperTrendConfig | None = None,
+        tm_config: TradeManagementConfig | None = None,
+    ) -> None:
+        self.symbol = symbol
+        self.cfg = config or MT5SuperTrendConfig()
+        self.tm = tm_config or TradeManagementConfig(
+            tp1_r=1.0, tp1_close_pct=0.0, move_sl_to_be_at_tp1=False, tp2_r=2.5
+        )
+        self._h1_ema_fast = IncrementalEMA(20)
+        self._h1_ema_slow = IncrementalEMA(50)
+        self._h1_close: float | None = None
+        self._h4_agg = H4CandleAggregator()
+        self._h4_ema_fast = IncrementalEMA(20)
+        self._h4_ema_slow = IncrementalEMA(50)
+        self._h4_adx = IncrementalADX(14)
+        self._h4_close: float | None = None
+
+        self._st = IncrementalSuperTrend(self.cfg.atr_period, self.cfg.atr_mult)
+        self._atr = IncrementalATR(14)
+        self._cur_day: str | None = None
+        self._trades_today = 0
+        self._pending_signal: TradeSignal | None = None
+
+    @property
+    def h1_trend(self) -> Direction:
+        f, s = self._h1_ema_fast.value, self._h1_ema_slow.value
+        if f is None or s is None or self._h1_close is None:
+            return Direction.NEUTRAL
+        if f > s and self._h1_close > s:
+            return Direction.LONG
+        if f < s and self._h1_close < s:
+            return Direction.SHORT
+        return Direction.NEUTRAL
+
+    @property
+    def h4_trend(self) -> Direction:
+        f, s = self._h4_ema_fast.value, self._h4_ema_slow.value
+        if f is None or s is None or self._h4_close is None:
+            return Direction.NEUTRAL
+        if f > s and self._h4_close > s:
+            return Direction.LONG
+        if f < s and self._h4_close < s:
+            return Direction.SHORT
+        return Direction.NEUTRAL
+
+    @property
+    def active_trend(self) -> Direction:
+        return self.h4_trend if self.cfg.trend_tf.upper() == "H4" else self.h1_trend
+
+    def on_h1_close(self, h1_candle: Candle) -> Direction:
+        self._h1_ema_fast.update(h1_candle.close)
+        self._h1_ema_slow.update(h1_candle.close)
+        self._h1_close = h1_candle.close
+        for h4 in self._h4_agg.update(h1_candle):
+            self._h4_ema_fast.update(h4.close)
+            self._h4_ema_slow.update(h4.close)
+            self._h4_adx.update(h4)
+            self._h4_close = h4.close
+        return self.active_trend
+
+    def on_m15_close(self, bar: Candle) -> list:
+        st_res = self._st.update(bar)
+        atr = self._atr.update(bar)
+
+        close_ep = bar.close_epoch if bar.close_epoch is not None else bar.epoch + 900
+        dt = datetime.fromtimestamp(close_ep, tz=timezone.utc)
+        day_str = dt.strftime("%Y-%m-%d")
+        if day_str != self._cur_day:
+            self._cur_day = day_str
+            self._trades_today = 0
+
+        if st_res is None or atr is None or atr <= 0.0:
+            return []
+        if not (self.cfg.killzone_start_utc <= dt.hour < self.cfg.killzone_end_utc):
+            return []
+        if self._trades_today >= self.cfg.max_trades_per_day:
+            return []
+        if self.cfg.min_h4_adx > 0.0:
+            adx = self._h4_adx.value
+            if adx is None or adx < self.cfg.min_h4_adx:
+                return []
+
+        cur_dir, st_val = st_res
+        prev_dir = self._st.prev_direction
+        trend = self.active_trend
+        sig: TradeSignal | None = None
+
+        if prev_dir == -1 and cur_dir == 1 and trend == Direction.LONG and bar.is_bullish:
+            entry = bar.close
+            sl = min(st_val, bar.low) - self.cfg.sl_buffer_atr * atr
+            sl_dist = entry - sl
+            if self.cfg.min_sl_atr * atr <= sl_dist <= self.cfg.max_sl_atr * atr:
+                sig = TradeSignal(
+                    symbol=self.symbol,
+                    direction=Direction.LONG,
+                    entry_price=entry,
+                    stop_loss=sl,
+                    tp1=entry + self.tm.tp1_r * sl_dist,
+                    tp2=entry + self.tm.tp2_r * sl_dist,
+                    timestamp=close_ep,
+                    reason=f"SuperTrend Bullish Flip aligned with {self.cfg.trend_tf} Uptrend",
+                    confluence_score=83,
+                    metadata={"strategy": "mt5_supertrend", "trend_tf": self.cfg.trend_tf},
+                )
+        elif prev_dir == 1 and cur_dir == -1 and trend == Direction.SHORT and bar.is_bearish:
+            entry = bar.close
+            sl = max(st_val, bar.high) + self.cfg.sl_buffer_atr * atr
+            sl_dist = sl - entry
+            if self.cfg.min_sl_atr * atr <= sl_dist <= self.cfg.max_sl_atr * atr:
+                sig = TradeSignal(
+                    symbol=self.symbol,
+                    direction=Direction.SHORT,
+                    entry_price=entry,
+                    stop_loss=sl,
+                    tp1=entry - self.tm.tp1_r * sl_dist,
+                    tp2=entry - self.tm.tp2_r * sl_dist,
+                    timestamp=close_ep,
+                    reason=f"SuperTrend Bearish Flip aligned with {self.cfg.trend_tf} Downtrend",
+                    confluence_score=83,
+                    metadata={"strategy": "mt5_supertrend", "trend_tf": self.cfg.trend_tf},
+                )
 
         if sig is not None:
             self._pending_signal = sig

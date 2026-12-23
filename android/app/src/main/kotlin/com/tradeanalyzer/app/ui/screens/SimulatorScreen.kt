@@ -66,6 +66,7 @@ private val SIM_STRATEGIES = listOf(
     "forex_trend_pullback" to "Trend Pullback",
     "mt5_mean_reversion" to "BB + RSI",
     "mt5_squeeze_macd" to "Squeeze+MACD",
+    "mt5_supertrend" to "SuperTrend",
     "forex_asian_breakout" to "Asian Breakout",
     "lsf" to "L.S.F.",
 )

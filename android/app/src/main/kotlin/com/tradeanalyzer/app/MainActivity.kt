@@ -360,6 +360,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                 state = state,
                                 onSetTheme = vm::setThemeMode,
                                 onSaveSettings = vm::saveMySettings,
+                                onSwitchTradingAccountMode = vm::switchTradingAccountMode,
                                 onStartDerivOAuth = vm::startDerivOAuth,
                                 onConnectBroker = vm::connectBroker,
                                 onGenerateInvite = vm::generateInvite,

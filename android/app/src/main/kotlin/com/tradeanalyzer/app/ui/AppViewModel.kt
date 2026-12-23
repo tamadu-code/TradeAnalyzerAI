@@ -37,6 +37,7 @@ data class AppUiState(
 
     val emergencyStop: Boolean = false,
     val executionMode: String = "Demo Autonomous",
+    val tradingAccountMode: String = "demo",
     val account: AccountSummary = AccountSummary(connected = false),
     val selectedSymbol: String = "cryBTCUSD",
     val selectedTimeframe: String = "M5",
@@ -236,6 +237,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+            runCatching { api.getTradingAccountMode() }.onSuccess { tm ->
+                _ui.update { it.copy(tradingAccountMode = tm) }
+            }
             runCatching { api.getMyAccount(forceRefresh) }.onSuccess { acc ->
                 _ui.update { it.copy(account = acc) }
             }
@@ -274,6 +278,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 _ui.update { it.copy(bannerMessage = "Could not update pause state: ${e.message}") }
+            }
+        }
+    }
+
+    fun switchTradingAccountMode(mode: String, confirmReal: Boolean) {
+        viewModelScope.launch {
+            try {
+                val res = api.setTradingAccountMode(mode, confirmReal)
+                _ui.update {
+                    it.copy(
+                        tradingAccountMode = res,
+                        bannerMessage = if (res == "real") "Switched to REAL MONEY account!" else "Switched to Practice (Demo) account.",
+                    )
+                }
+                refreshDashboard(forceRefresh = true)
+            } catch (e: Exception) {
+                _ui.update { it.copy(bannerMessage = "Could not switch account: ${e.message}") }
             }
         }
     }

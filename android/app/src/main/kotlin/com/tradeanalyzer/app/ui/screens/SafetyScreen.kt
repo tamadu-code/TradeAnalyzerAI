@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -33,6 +34,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -60,6 +62,7 @@ fun SafetyScreen(
     state: AppUiState,
     onSetTheme: (ThemeMode) -> Unit,
     onSaveSettings: (riskPct: Double, telegramChatId: String) -> Unit,
+    onSwitchTradingAccountMode: (mode: String, confirmReal: Boolean) -> Unit,
     onStartDerivOAuth: (mode: String, onLaunchUrl: (String) -> Unit) -> Unit,
     onConnectBroker: (pat: String, appId: String, mode: String) -> Unit,
     onGenerateInvite: ((String) -> Unit) -> Unit,
@@ -72,13 +75,43 @@ fun SafetyScreen(
     val user = state.user
     val isOwner = user?.isOwner == true
 
-    var riskPct by remember(user?.riskPct) { mutableDoubleStateOf(user?.riskPct ?: 0.5) }
+    var riskPct by remember(user?.riskPct) { mutableDoubleStateOf(user?.riskPct ?: 1.0) }
     var telegramId by remember(user?.telegramChatId) { mutableStateOf(user?.telegramChatId ?: "") }
     var brokerMode by remember(user?.accountMode) { mutableStateOf(if (user?.accountMode == "real") "real" else "demo") }
     var showManualToken by remember { mutableStateOf(false) }
+    var showConfirmRealDialog by remember { mutableStateOf(false) }
     var pat by remember { mutableStateOf("") }
     var appId by remember { mutableStateOf("") }
     var lastInviteLink by remember { mutableStateOf<String?>(null) }
+
+    if (showConfirmRealDialog) {
+        AlertDialog(
+            onDismissRequest = { showConfirmRealDialog = false },
+            containerColor = c.surface,
+            title = { Text("Enable Real Money Trading?", color = c.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Your bot will trade on your Real Deriv account with Layer 3 Safety Shields (max 2% risk/trade, -6% daily pause, -20% emergency stop, and automatic TP1 Profit-Lock). Make sure you verified Practice Demo first!",
+                    color = c.textMuted,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConfirmRealDialog = false
+                        onSwitchTradingAccountMode("real", true)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = c.mt5Red, contentColor = Color.White),
+                ) { Text("Yes, Switch to Real") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmRealDialog = false }) {
+                    Text("Stay on Practice", color = c.mt5Blue)
+                }
+            },
+        )
+    }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = c.mt5Blue,
@@ -166,12 +199,65 @@ fun SafetyScreen(
                         .fillMaxWidth()
                         .padding(vertical = 6.dp),
                 ) {
-                    Mt5KvRow("Max Risk / Trade", "1.0% Hard Cap", c.mt5Blue)
-                    Mt5KvRow("Daily Loss Pause", "Auto-stops at -3.0%", c.mt5Red)
-                    Mt5KvRow("Total Kill-Switch", "Full stop at -10.0%", c.mt5Red)
-                    Mt5KvRow("Custody", "100% Non-Custodial", c.mt5Green)
+                    Mt5KvRow("Max Risk / Trade", "Up to 2.0% ($2 on $100)", c.mt5Blue)
+                    Mt5KvRow("Daily Loss Pause", "Auto-stops at 3x risk", c.mt5Red)
+                    Mt5KvRow("Total Kill-Switch", "Full stop at 10x risk", c.mt5Red)
+                    Mt5KvRow("TP1 Profit-Lock", "Breakeven + Split TP1/TP2", c.mt5Green)
                 }
                 HorizontalDivider(color = c.border, thickness = 1.dp)
+            }
+
+            // 2b. Owner Practice (Demo) vs Real Money Account Switch
+            if (isOwner) {
+                item {
+                    val isRealLive = state.tradingAccountMode == "real"
+                    Mt5SectionBar(
+                        title = "Trading Mode (Practice vs Real)",
+                        trailing = {
+                            Mt5TagPill(
+                                text = if (isRealLive) "REAL LIVE" else "PRACTICE",
+                                color = if (isRealLive) c.mt5Red else c.mt5Green,
+                            )
+                        },
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = if (isRealLive) {
+                                "Bot is actively trading your REAL Deriv account with automatic TP1 Profit-Lock."
+                            } else {
+                                "Bot is trading safely on Practice (Demo). Switch to Real when ready."
+                            },
+                            color = c.textMuted,
+                            fontSize = 12.sp,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onSwitchTradingAccountMode("demo", false) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (!isRealLive) c.mt5Green else c.surfaceElevated,
+                                    contentColor = if (!isRealLive) Color.White else c.textPrimary,
+                                ),
+                                shape = RoundedCornerShape(4.dp),
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Practice (Demo)", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            Button(
+                                onClick = { showConfirmRealDialog = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isRealLive) c.mt5Red else c.surfaceElevated,
+                                    contentColor = if (isRealLive) Color.White else c.textPrimary,
+                                ),
+                                shape = RoundedCornerShape(4.dp),
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Real Money", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        }
+                    }
+                    HorizontalDivider(color = c.border, thickness = 1.dp)
+                }
             }
 
             // 3. Personal Risk & Telegram Alerts
@@ -188,17 +274,9 @@ fun SafetyScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         RiskOptionCard(
-                            title = "Safe",
-                            pctText = "0.25%",
-                            subtitle = "Gentle",
-                            selected = riskPct == 0.25,
-                            onClick = { riskPct = 0.25 },
-                            modifier = Modifier.weight(1f),
-                        )
-                        RiskOptionCard(
                             title = "Balanced",
                             pctText = "0.50%",
-                            subtitle = "Default",
+                            subtitle = "Gentle",
                             selected = riskPct == 0.5,
                             onClick = { riskPct = 0.5 },
                             modifier = Modifier.weight(1f),
@@ -206,9 +284,17 @@ fun SafetyScreen(
                         RiskOptionCard(
                             title = "Standard",
                             pctText = "1.00%",
-                            subtitle = "Max cap",
+                            subtitle = "$1 / $100",
                             selected = riskPct == 1.0,
                             onClick = { riskPct = 1.0 },
+                            modifier = Modifier.weight(1f),
+                        )
+                        RiskOptionCard(
+                            title = "Split TP1/2",
+                            pctText = "2.00%",
+                            subtitle = "$2 / $100",
+                            selected = riskPct == 2.0,
+                            onClick = { riskPct = 2.0 },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -516,6 +602,7 @@ private fun SafetyPreviewDark() {
             ),
             onSetTheme = {},
             onSaveSettings = { _, _ -> },
+            onSwitchTradingAccountMode = { _, _ -> },
             onStartDerivOAuth = { _, _ -> },
             onConnectBroker = { _, _, _ -> },
             onGenerateInvite = {},

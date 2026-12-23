@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>TradeAnalyzerAI Live Chart</title>
+  <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
+  <script src="/static/indicators.js"></script>
+  <style>
+    :root { --bg:#0B0E11; --surf:#131722; --txt:#E6EDF3; --mut:#848E9C; --bd:#232A38; --blue:#2979FF; --green:#26A69A; --red:#F23645; }
+    [data-theme="light"] { --bg:#FFFFFF; --surf:#F5F7FA; --txt:#111827; --mut:#6B7280; --bd:#E1E5EC; }
+    * { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
+    html, body { width:100%; height:100%; overflow:hidden; background:var(--bg); color:var(--txt); font-family:-apple-system,BlinkMacSystemFont,"Inter",sans-serif; }
+    .shell { display:flex; flex-direction:column; width:100%; height:100%; }
+    .ind-bar { display:flex; align-items:center; gap:5px; padding:5px 8px; background:var(--surf); border-bottom:1px solid var(--bd); overflow-x:auto; flex-shrink:0; }
+    .ind-bar::-webkit-scrollbar { display:none; }
+    .pill { border:1px solid var(--bd); background:var(--bg); color:var(--mut); border-radius:4px; padding:3px 8px; font-size:11px; font-weight:700; cursor:pointer; white-space:nowrap; font-family:ui-monospace,monospace; }
+    .pill.on { border-color:var(--blue); background:rgba(41,121,255,0.16); color:var(--blue); }
+    .badge { font-size:10.5px; font-weight:700; padding:2px 6px; border-radius:3px; white-space:nowrap; font-family:ui-monospace,monospace; }
+    .badge.up { background:rgba(38,166,154,0.16); color:var(--green); }
+    .badge.dn { background:rgba(242,54,69,0.16); color:var(--red); }
+    .badge.fl { background:rgba(132,142,156,0.16); color:var(--mut); }
+    .stage { position:relative; flex:1; min-height:0; display:flex; flex-direction:column; }
+    #mainChart { flex:1; min-height:0; width:100%; }
+    #oscChart { height:115px; width:100%; border-top:1px solid var(--bd); display:none; flex-shrink:0; }
+    .hud { position:absolute; top:6px; left:8px; z-index:5; pointer-events:none; background:rgba(11,14,17,0.72); padding:4px 7px; border-radius:4px; }
+    [data-theme="light"] .hud { background:rgba(255,255,255,0.82); }
+    .hud-top { display:flex; align-items:center; gap:7px; font-size:12px; font-weight:700; }
+    .hud-price { color:var(--blue); font-family:ui-monospace,monospace; font-size:13px; }
+    .hud-ohlc { font-size:10px; color:var(--mut); font-family:ui-monospace,monospace; margin-top:2px; }
+    .live-dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--green); }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="ind-bar">
+      <span class="badge fl" id="bH4">4H: —</span>
+      <span class="badge fl" id="bH1">1H: —</span>
+      <button class="pill on" data-ind="tl">TL</button>
+      <button class="pill on" data-ind="ema">EMA</button>
+      <button class="pill" data-ind="bb">BB</button>
+      <button class="pill" data-ind="st">SuperTrend</button>
+      <button class="pill" data-ind="rsi">RSI</button>
+      <button class="pill" data-ind="macd">MACD</button>
+      <button class="pill" data-ind="zones">Zones</button>
+    </div>
+    <div class="stage">
+      <div class="hud">
+        <div class="hud-top">
+          <span class="live-dot" id="liveDot"></span>
+          <span id="hudSym">—</span>
+          <span class="hud-price" id="hudPrice">—</span>
+        </div>
+        <div class="hud-ohlc" id="hudOhlc">O —  H —  L —  C —</div>
+      </div>
+      <div id="mainChart"></div>
+      <div id="oscChart"></div>
+    </div>
+  </div>
+  <script>
+    const qp = new URLSearchParams(location.search);
+    let curSym = qp.get("symbol") || "R_10";
+    let curTf = qp.get("tf") || "M5";
+    let curTheme = qp.get("theme") || "dark";
+    const indState = { tl: true, ema: true, bb: false, st: false, rsi: false, macd: false, zones: false };
+
+    let chart = null, candleSeries = null, oscChart = null;
+    let bars = [], overlaySeries = [], oscSeries = [], priceLines = [];
+    let latestAnalysis = null, liveWs = null, pollTimer = null;
+
+    function decOf(sym) {
+      if (sym.endsWith("JPY")) return 3;
+      if (sym === "R_50") return 4;
+      if (sym === "frxXAUUSD" || sym.startsWith("cry") || sym === "R_100" || sym === "R_75") return 2;
+      if (sym.startsWith("frx")) return 5;
+      return 3;
+    }
+
+    function applyTheme(theme) {
+      curTheme = theme === "light" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", curTheme);
+      const isL = curTheme === "light";
+      const opts = {
+        layout: { background: { color: isL ? "#FFFFFF" : "#0B0E11" }, textColor: isL ? "#6B7280" : "#848E9C" },
+        grid: {
+          vertLines: { color: isL ? "rgba(15,23,42,0.06)" : "rgba(255,255,255,0.06)", style: 3 },
+          horzLines: { color: isL ? "rgba(15,23,42,0.06)" : "rgba(255,255,255,0.06)", style: 3 },
+        },
+        rightPriceScale: { borderColor: isL ? "#E1E5EC" : "#232A38" },
+        timeScale: { borderColor: isL ? "#E1E5EC" : "#232A38" },
+      };
+      if (chart) chart.applyOptions(opts);
+      if (oscChart) oscChart.applyOptions(opts);
+    }
+
+    function initCharts() {
+      const el = document.getElementById("mainChart");
+      chart = LightweightCharts.createChart(el, {
+        autoSize: true,
+        crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+        timeScale: { timeVisible: true, secondsVisible: false, rightOffset: 5 },
+        handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
+        handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
+      });
+      candleSeries = chart.addCandlestickSeries({
+        upColor: "#26A69A", downColor: "#F23645", borderVisible: false, wickUpColor: "#26A69A", wickDownColor: "#F23645",
+      });
+      chart.subscribeCrosshairMove(param => {
+        const d = param && param.seriesData ? param.seriesData.get(candleSeries) : null;
+        if (d) updateHud(d);
+        else if (bars.length) updateHud(bars[bars.length - 1]);
+      });
+
+      const oscEl = document.getElementById("oscChart");
+      oscChart = LightweightCharts.createChart(oscEl, {
+        autoSize: true,
+        timeScale: { timeVisible: true, secondsVisible: false, visible: false },
+        rightPriceScale: { scaleMargins: { top: 0.12, bottom: 0.12 } },
+      });
+      chart.timeScale().subscribeVisibleLogicalRangeChange(r => {
+        if (r && oscChart && (indState.rsi || indState.macd)) {
+          try { oscChart.timeScale().setVisibleLogicalRange(r); } catch {}
+        }
+      });
+      applyTheme(curTheme);
+    }
+
+    function updateHud(b) {
+      if (!b) return;
+      const dec = decOf(curSym);
+      document.getElementById("hudSym").textContent = `${curSym.replace(/^frx|^cry/, "")} · ${curTf}`;
+      document.getElementById("hudPrice").textContent = Number(b.close).toFixed(dec);
+      document.getElementById("hudOhlc").textContent =
+        `O ${Number(b.open).toFixed(dec)}  H ${Number(b.high).toFixed(dec)}  L ${Number(b.low).toFixed(dec)}  C ${Number(b.close).toFixed(dec)}`;
+    }
+
+    function clearSeries(targetChart, arr) {
+      arr.forEach(s => { try { targetChart.removeSeries(s); } catch {} });
+      arr.length = 0;
+    }
+
+    function redrawIndicators() {
+      if (!chart || !bars.length) return;
+      clearSeries(chart, overlaySeries);
+      priceLines.forEach(pl => { try { candleSeries.removePriceLine(pl); } catch {} });
+      priceLines = [];
+
+      const I = window.TTAIndicators;
+      if (indState.ema) {
+        [[20, "#2979FF", 1.5], [50, "#F59E0B", 1.5], [200, "#A855F7", 1.5]].forEach(([p, col, w]) => {
+          const d = I.calcEMA(bars, p);
+          if (d.length) {
+            const s = chart.addLineSeries({ color: col, lineWidth: w, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+            s.setData(d);
+            overlaySeries.push(s);
+          }
+        });
+      }
+      if (indState.bb) {
+        const bb = I.calcBollinger(bars, 20, 2.0);
+        [[bb.upper, "rgba(41,121,255,0.65)", 1], [bb.mid, "rgba(132,142,156,0.5)", 1], [bb.lower, "rgba(41,121,255,0.65)", 1]].forEach(([d, col, w]) => {
+          if (d.length) {
+            const s = chart.addLineSeries({ color: col, lineWidth: w, lineStyle: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+            s.setData(d);
+            overlaySeries.push(s);
+          }
+        });
+      }
+      if (indState.st) {
+        const st = I.calcSuperTrend(bars, 10, 3.0);
+        if (st.length) {
+          const s = chart.addLineSeries({ lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+          s.setData(st);
+          overlaySeries.push(s);
+        }
+      }
+      if (indState.tl && latestAnalysis && latestAnalysis.symbol === curSym) {
+        (latestAnalysis.trendlines || []).forEach(tl => {
+          const t1 = Number(tl.p1_epoch), p1 = Number(tl.p1_price);
+          const t2 = Number(tl.p2_epoch), p2 = Number(tl.p2_price);
+          const te = Number(tl.end_epoch), pe = Number(tl.end_price);
+          if (!Number.isFinite(t1) || !Number.isFinite(te) || te <= t1) return;
+          const pts = [{ time: t1, value: p1 }];
+          if (Number.isFinite(t2) && t2 > t1 && t2 < te) pts.push({ time: t2, value: p2 });
+          pts.push({ time: te, value: pe });
+          const s = chart.addLineSeries({
+            color: tl.kind === "SUPPORT" ? "#26A69A" : "#F23645",
+            lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
+          });
+          s.setData(pts);
+          overlaySeries.push(s);
+        });
+      }
+      if (indState.zones && latestAnalysis && latestAnalysis.symbol === curSym) {
+        (latestAnalysis.liquidity_pools || []).forEach(p => {
+          priceLines.push(candleSeries.createPriceLine({
+            price: p.price, color: "rgba(245,158,11,0.8)", lineWidth: 1, lineStyle: 2, title: p.label,
+          }));
+        });
+      }
+
+      // Sub-pane (RSI or MACD)
+      const oscEl = document.getElementById("oscChart");
+      const showOsc = indState.rsi || indState.macd;
+      oscEl.style.display = showOsc ? "block" : "none";
+      clearSeries(oscChart, oscSeries);
+      if (showOsc) {
+        if (indState.rsi) {
+          const rsi = I.calcRSI(bars, 14);
+          const s = oscChart.addLineSeries({ color: "#A855F7", lineWidth: 1.5, title: "RSI 14", priceLineVisible: false });
+          s.setData(rsi);
+          s.createPriceLine({ price: 70, color: "rgba(242,54,69,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+          s.createPriceLine({ price: 30, color: "rgba(38,166,154,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+          oscSeries.push(s);
+        } else if (indState.macd) {
+          const m = I.calcMACD(bars, 12, 26, 9);
+          const hs = oscChart.addHistogramSeries({ priceLineVisible: false });
+          hs.setData(m.hist);
+          const ms = oscChart.addLineSeries({ color: "#2979FF", lineWidth: 1.5, priceLineVisible: false });
+          ms.setData(m.macd);
+          const ss = oscChart.addLineSeries({ color: "#F59E0B", lineWidth: 1.5, priceLineVisible: false });
+          ss.setData(m.signal);
+          oscSeries.push(hs, ms, ss);
+        }
+        const rng = chart.timeScale().getVisibleLogicalRange();
+        if (rng) { try { oscChart.timeScale().setVisibleLogicalRange(rng); } catch {} }
+      }
+    }
+
+    function setBiasBadge(id, prefix, bias) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const b = String(bias || "NEUTRAL").toUpperCase();
+      el.textContent = `${prefix}: ${b === "LONG" ? "UP" : b === "SHORT" ? "DOWN" : "FLAT"}`;
+      el.className = `badge ${b === "LONG" ? "up" : b === "SHORT" ? "dn" : "fl"}`;
+    }
+
+    async function pollAnalysis() {
+      try {
+        const resp = await fetch(`/api/live/analysis?symbol=${encodeURIComponent(curSym)}`);
+        if (!resp.ok) return;
+        latestAnalysis = await resp.json();
+        setBiasBadge("bH4", "4H", latestAnalysis.h4_bias);
+        setBiasBadge("bH1", "1H", latestAnalysis.h1_bias);
+        redrawIndicators();
+      } catch {}
+    }
+
+    function connectStream(symbol, tf) {
+      if (liveWs) { liveWs.onclose = null; liveWs.close(); liveWs = null; }
+      const dec = decOf(symbol);
+      candleSeries.applyOptions({ priceFormat: { type: "price", precision: dec, minMove: Math.pow(10, -dec) } });
+
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      liveWs = new WebSocket(`${proto}://${location.host}/ws/live/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(tf)}`);
+      liveWs.onmessage = ev => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "history" && msg.candles) {
+          bars = msg.candles;
+          candleSeries.setData(bars);
+          const n = bars.length;
+          if (n > 85) chart.timeScale().setVisibleLogicalRange({ from: n - 85, to: n + 5 });
+          else chart.timeScale().fitContent();
+          updateHud(bars[n - 1]);
+          redrawIndicators();
+          document.getElementById("liveDot").style.background = "#26A69A";
+        } else if (msg.type === "ohlc" && msg.candle) {
+          const c = msg.candle;
+          candleSeries.update(c);
+          if (bars.length && bars[bars.length - 1].time === c.time) bars[bars.length - 1] = c;
+          else bars.push(c);
+          updateHud(c);
+          if (bars.length % 5 === 0) redrawIndicators();
+          document.getElementById("liveDot").style.background = "#26A69A";
+        }
+      };
+      liveWs.onclose = () => {
+        document.getElementById("liveDot").style.background = "#F59E0B";
+        setTimeout(() => { if (curSym === symbol && curTf === tf) connectStream(symbol, tf); }, 3000);
+      };
+    }
+
+    window.setChartParams = function (sym, tf, theme) {
+      if (theme) applyTheme(theme);
+      const changed = (sym && sym !== curSym) || (tf && tf !== curTf);
+      if (sym) curSym = sym;
+      if (tf) curTf = tf;
+      if (changed) {
+        connectStream(curSym, curTf);
+        pollAnalysis();
+      }
+    };
+
+    document.querySelectorAll(".ind-bar .pill").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const k = btn.dataset.ind;
+        if (k === "rsi" && !indState.rsi) { indState.macd = false; document.querySelector('[data-ind="macd"]').classList.remove("on"); }
+        if (k === "macd" && !indState.macd) { indState.rsi = false; document.querySelector('[data-ind="rsi"]').classList.remove("on"); }
+        indState[k] = !indState[k];
+        btn.classList.toggle("on", indState[k]);
+        redrawIndicators();
+      });
+    });
+
+    initCharts();
+    connectStream(curSym, curTf);
+    pollAnalysis();
+    pollTimer = setInterval(pollAnalysis, 10000);
+  </script>
+</body>
+</html>

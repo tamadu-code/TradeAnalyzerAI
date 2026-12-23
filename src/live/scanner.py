@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import json
 import logging
 from dataclasses import dataclass, field
@@ -22,13 +23,18 @@ from src.engine.forex_strategies import (
 )
 from src.engine.lsf_engine import LSFEngine
 from src.engine.mt5_strategies import (
+    IncrementalRSI,
     MT5MeanReversionConfig,
     MT5MeanReversionEngine,
     MT5SqueezeMACDConfig,
     MT5SqueezeMACDEngine,
+    MT5SuperTrendConfig,
+    MT5SuperTrendEngine,
     MT5TrendlineConfig,
     MT5TrendlineEngine,
 )
+from src.engine.forex_strategies import H4CandleAggregator, IncrementalADX
+from src.engine.indicators import IncrementalATR, IncrementalEMA
 from src.models import Candle, Direction, TradeSignal
 
 logger = logging.getLogger(__name__)
@@ -41,7 +47,10 @@ class LiveScannerStatus:
     running: bool = False
     warmed_up: bool = False
     h1_bias: str = "NEUTRAL"
+    h4_bias: str = "NEUTRAL"
     h1_ema_trend: str = "NEUTRAL"
+    h4_adx: float | None = None
+    m15_rsi: float | None = None
     active_m15_pools: int = 0
     last_price: float | None = None
     last_m5_epoch: int | None = None
@@ -66,6 +75,7 @@ class LiveLSFScanner:
         mt5_trendline_config: MT5TrendlineConfig | None = None,
         mt5_mean_rev_config: MT5MeanReversionConfig | None = None,
         mt5_squeeze_config: MT5SqueezeMACDConfig | None = None,
+        mt5_supertrend_config: MT5SuperTrendConfig | None = None,
     ) -> None:
         self.config = config
         self.symbol = symbol
@@ -103,6 +113,12 @@ class LiveLSFScanner:
                 config=mt5_squeeze_config,
                 tm_config=config.trade_management,
             )
+        elif strategy == "mt5_supertrend":
+            self.engine = MT5SuperTrendEngine(
+                symbol=symbol,
+                config=mt5_supertrend_config,
+                tm_config=config.trade_management,
+            )
         else:
             self.engine = LSFEngine(
                 symbol=symbol,
@@ -111,12 +127,24 @@ class LiveLSFScanner:
                 session_start_utc=self.symbol_cfg.session_start_utc,
                 session_end_utc=self.symbol_cfg.session_end_utc,
             )
-        # Lightweight causal trendline tracker for MT5 Chart drawing across all strategies
+        # Lightweight causal trendline & universal H4/H1/ADX/RSI tracker across ALL strategies
         self._tl_overlay = (
             self.engine
             if isinstance(self.engine, MT5TrendlineEngine)
             else MT5TrendlineEngine(symbol=symbol)
         )
+        self._ctx_h1_fast = IncrementalEMA(20)
+        self._ctx_h1_slow = IncrementalEMA(50)
+        self._ctx_h1_close: float | None = None
+        self._ctx_h4_agg = H4CandleAggregator()
+        self._ctx_h4_fast = IncrementalEMA(20)
+        self._ctx_h4_slow = IncrementalEMA(50)
+        self._ctx_h4_adx = IncrementalADX(14)
+        self._ctx_h4_close: float | None = None
+        self._ctx_m15_rsi = IncrementalRSI(14)
+        self._ctx_m15_atr = IncrementalATR(14)
+        self._recent_m5: deque[Candle] = deque(maxlen=300)
+
         self.status = LiveScannerStatus(symbol=symbol, strategy=strategy)
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
@@ -159,10 +187,66 @@ class LiveLSFScanner:
             })
         return out
 
+    def _ctx_h1_dir(self) -> str:
+        f, s, c = self._ctx_h1_fast.value, self._ctx_h1_slow.value, self._ctx_h1_close
+        if f is None or s is None or c is None:
+            return "NEUTRAL"
+        if f > s and c > s:
+            return "LONG"
+        if f < s and c < s:
+            return "SHORT"
+        return "NEUTRAL"
+
+    def _ctx_h4_dir(self) -> str:
+        f, s, c = self._ctx_h4_fast.value, self._ctx_h4_slow.value, self._ctx_h4_close
+        if f is None or s is None or c is None:
+            return "NEUTRAL"
+        if f > s and c > s:
+            return "LONG"
+        if f < s and c < s:
+            return "SHORT"
+        return "NEUTRAL"
+
+    def get_market_dna_context(self) -> dict[str, Any]:
+        """Return live market fingerprint (H4/H1 bias, ADX, RSI, ATR) for Trade DNA & Chart HUD."""
+        h1_b = self._ctx_h1_dir()
+        h4_b = self._ctx_h4_dir()
+        return {
+            "symbol": self.symbol,
+            "strategy": self.strategy,
+            "h1_bias": h1_b,
+            "h4_bias": h4_b,
+            "h4_h1_aligned": (h1_b != "NEUTRAL" and h1_b == h4_b),
+            "adx": round(self._ctx_h4_adx.value, 2) if self._ctx_h4_adx.value is not None else None,
+            "rsi": round(self._ctx_m15_rsi.value, 2) if self._ctx_m15_rsi.value is not None else None,
+            "atr": round(self._ctx_m15_atr.value, 5) if self._ctx_m15_atr.value is not None else None,
+        }
+
+    def get_recent_m5_dicts(self, limit: int = 200) -> list[dict[str, Any]]:
+        """Return live in-memory recent M5 candles (including currently forming live bar)."""
+        bars = list(self._recent_m5)
+        if self._current_forming is not None:
+            if not bars or bars[-1].epoch != self._current_forming.epoch:
+                bars.append(self._current_forming)
+            else:
+                bars[-1] = self._current_forming
+        tail = bars[-max(20, min(limit, 300)):]
+        return [
+            {
+                "epoch": c.epoch,
+                "open": c.open,
+                "high": c.high,
+                "low": c.low,
+                "close": c.close,
+            }
+            for c in tail
+        ]
+
     def get_analysis_snapshot(self) -> dict[str, Any]:
         """Return full internal engine state for live chart overlays and step-by-step trace."""
         tl_lines = self._trendlines_payload()
-        if isinstance(self.engine, (MT5TrendlineEngine, MT5MeanReversionEngine, MT5SqueezeMACDEngine)):
+        dna_ctx = self.get_market_dna_context()
+        if isinstance(self.engine, (MT5TrendlineEngine, MT5MeanReversionEngine, MT5SqueezeMACDEngine, MT5SuperTrendEngine)):
             pools: list[dict[str, Any]] = []
             for ln in tl_lines:
                 pools.append({
@@ -175,10 +259,12 @@ class LiveLSFScanner:
             if isinstance(self.engine, MT5MeanReversionEngine) and self.engine._bb.mid is not None:
                 pools.append({"kind": "BB_UP", "label": "BB Upper", "price": round(self.engine._bb.upper or 0.0, 5), "touches": 1, "epoch": self.status.last_m5_epoch or 0})
                 pools.append({"kind": "BB_LO", "label": "BB Lower", "price": round(self.engine._bb.lower or 0.0, 5), "touches": 1, "epoch": self.status.last_m5_epoch or 0})
+            if isinstance(self.engine, MT5SuperTrendEngine) and self.engine._st.value is not None:
+                pools.append({"kind": "ST", "label": "SuperTrend", "price": round(self.engine._st.value, 5), "touches": 1, "epoch": self.status.last_m5_epoch or 0})
             bias = (
-                self.engine.h1_trend.value
-                if isinstance(self.engine, (MT5TrendlineEngine, MT5SqueezeMACDEngine))
-                else "NEUTRAL"
+                self.engine.active_trend.value
+                if isinstance(self.engine, (MT5TrendlineEngine, MT5SqueezeMACDEngine, MT5SuperTrendEngine))
+                else dna_ctx["h1_bias"]
             )
             atr_val = (
                 self.engine._m15_atr.value
@@ -189,7 +275,10 @@ class LiveLSFScanner:
                 "symbol": self.symbol,
                 "strategy": self.strategy,
                 "warmed_up": self.status.warmed_up,
-                "h1_bias": bias,
+                "h1_bias": dna_ctx["h1_bias"] if dna_ctx["h1_bias"] != "NEUTRAL" else bias,
+                "h4_bias": dna_ctx["h4_bias"],
+                "h4_adx": dna_ctx["adx"],
+                "m15_rsi": dna_ctx["rsi"],
                 "h1_ema_fast": None,
                 "h1_ema_slow": None,
                 "h1_ema_trend": bias,
@@ -197,7 +286,7 @@ class LiveLSFScanner:
                 "h1_swing_low": None,
                 "m5_bos_high": None,
                 "m5_bos_low": None,
-                "m5_atr": round(atr_val, 5) if atr_val else None,
+                "m5_atr": round(atr_val, 5) if atr_val else dna_ctx["atr"],
                 "liquidity_pools": pools,
                 "trendlines": tl_lines,
                 "pending_sweep": None,
@@ -362,16 +451,29 @@ class LiveLSFScanner:
         m15_i = 0
         h1_i = 0
         for bar in m5_list:
+            self._recent_m5.append(bar)
             ce = bar.close_epoch or (bar.epoch + 300)
             while h1_i < len(h1_list) and (h1_list[h1_i].close_epoch or 0) <= ce:
-                self.engine.on_h1_close(h1_list[h1_i])
+                h1_c = h1_list[h1_i]
+                self.engine.on_h1_close(h1_c)
                 if self._tl_overlay is not self.engine:
-                    self._tl_overlay.on_h1_close(h1_list[h1_i])
+                    self._tl_overlay.on_h1_close(h1_c)
+                self._ctx_h1_fast.update(h1_c.close)
+                self._ctx_h1_slow.update(h1_c.close)
+                self._ctx_h1_close = h1_c.close
+                for h4_c in self._ctx_h4_agg.update(h1_c):
+                    self._ctx_h4_fast.update(h4_c.close)
+                    self._ctx_h4_slow.update(h4_c.close)
+                    self._ctx_h4_adx.update(h4_c)
+                    self._ctx_h4_close = h4_c.close
                 h1_i += 1
             while m15_i < len(m15_list) and (m15_list[m15_i].close_epoch or 0) <= ce:
-                self.engine.on_m15_close(m15_list[m15_i])
+                m15_c = m15_list[m15_i]
+                self.engine.on_m15_close(m15_c)
                 if self._tl_overlay is not self.engine:
-                    self._tl_overlay.on_m15_close(m15_list[m15_i])
+                    self._tl_overlay.on_m15_close(m15_c)
+                self._ctx_m15_rsi.update(m15_c.close)
+                self._ctx_m15_atr.update(m15_c)
                 m15_i += 1
             # Warm up indicators/swings without firing historical trades
             self.engine.on_m5_close(bar)
@@ -468,6 +570,7 @@ class LiveLSFScanner:
             self.on_signal(sig)
 
     def _on_closed_m5(self, closed_m5: Candle) -> TradeSignal | None:
+        self._recent_m5.append(closed_m5)
         self.status.m5_bars_closed += 1
         self.status.last_m5_epoch = closed_m5.epoch
         ce = closed_m5.close_epoch or (closed_m5.epoch + 300)
@@ -499,6 +602,8 @@ class LiveLSFScanner:
             sweeps = self.engine.on_m15_close(m15_bar)
             if self._tl_overlay is not self.engine:
                 self._tl_overlay.on_m15_close(m15_bar)
+            self._ctx_m15_rsi.update(m15_bar.close)
+            self._ctx_m15_atr.update(m15_bar)
             for sw in sweeps:
                 move_txt = "dipped below a key floor and bounced back" if sw.direction.value == "LONG" else "spiked above a key ceiling and dropped back"
                 watch_txt = "BUY (Up)" if sw.direction.value == "LONG" else "SELL (Down)"
@@ -514,15 +619,23 @@ class LiveLSFScanner:
             self._h1_bucket.clear()
             if self._tl_overlay is not self.engine:
                 self._tl_overlay.on_h1_close(h1_bar)
+            self._ctx_h1_fast.update(h1_bar.close)
+            self._ctx_h1_slow.update(h1_bar.close)
+            self._ctx_h1_close = h1_bar.close
+            for h4_c in self._ctx_h4_agg.update(h1_bar):
+                self._ctx_h4_fast.update(h4_c.close)
+                self._ctx_h4_slow.update(h4_c.close)
+                self._ctx_h4_adx.update(h4_c)
+                self._ctx_h4_close = h4_c.close
             if isinstance(self.engine, ForexAsianBreakoutEngine):
                 prev_bias = self.engine.h4_bias
                 tf_lbl = "4-Hour"
             elif isinstance(self.engine, ForexTrendPullbackEngine):
                 prev_bias = self.engine.h4_trend
                 tf_lbl = "4-Hour"
-            elif isinstance(self.engine, (MT5TrendlineEngine, MT5SqueezeMACDEngine)):
-                prev_bias = self.engine.h1_trend
-                tf_lbl = "1-Hour"
+            elif isinstance(self.engine, (MT5TrendlineEngine, MT5SqueezeMACDEngine, MT5SuperTrendEngine)):
+                prev_bias = self.engine.active_trend
+                tf_lbl = "4-Hour" if self.engine.cfg.trend_tf.upper() == "H4" else "1-Hour"
             elif isinstance(self.engine, MT5MeanReversionEngine):
                 prev_bias = Direction.NEUTRAL
                 tf_lbl = "4-Hour"
@@ -548,7 +661,7 @@ class LiveLSFScanner:
                 self.engine._pending_signal is not None
                 if isinstance(
                     self.engine,
-                    (ForexTrendPullbackEngine, MT5TrendlineEngine, MT5MeanReversionEngine, MT5SqueezeMACDEngine),
+                    (ForexTrendPullbackEngine, MT5TrendlineEngine, MT5MeanReversionEngine, MT5SqueezeMACDEngine, MT5SuperTrendEngine),
                 )
                 else bool(self.engine._pending_sweep)
             )
@@ -586,9 +699,12 @@ class LiveLSFScanner:
         )
 
     def _sync_telemetry(self) -> None:
-        if isinstance(self.engine, (MT5TrendlineEngine, MT5SqueezeMACDEngine)):
-            self.status.h1_bias = self.engine.h1_trend.value
-            self.status.h1_ema_trend = self.engine.h1_trend.value
+        self.status.h4_bias = self._ctx_h4_dir()
+        self.status.h4_adx = round(self._ctx_h4_adx.value, 2) if self._ctx_h4_adx.value is not None else None
+        self.status.m15_rsi = round(self._ctx_m15_rsi.value, 2) if self._ctx_m15_rsi.value is not None else None
+        if isinstance(self.engine, (MT5TrendlineEngine, MT5SqueezeMACDEngine, MT5SuperTrendEngine)):
+            self.status.h1_bias = self.engine.active_trend.value
+            self.status.h1_ema_trend = self.engine.active_trend.value
             self.status.active_m15_pools = int(self._tl_overlay.support_line is not None) + int(self._tl_overlay.resistance_line is not None)
             return
         if isinstance(self.engine, MT5MeanReversionEngine):

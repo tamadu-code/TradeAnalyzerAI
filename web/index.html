@@ -26,6 +26,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
+  <script src="/static/indicators.js"></script>
 </head>
 <body>
   <!-- Auth & 1-Click Friend Onboarding Overlay -->
@@ -307,8 +308,25 @@
             </div>
             <div class="chart-toolbar-group">
               <span class="live-badge" id="liveBadge"><span class="dot"></span>CONNECTING</span>
+              <span class="badge cyan mono" id="chartH4Badge" title="4-Hour Macro Direction">4H: —</span>
+              <span class="badge cyan mono" id="chartH1Badge" title="1-Hour Direction">1H: —</span>
               <label class="leg-toggle" style="font-size:11.5px;">
-                <input type="checkbox" id="toggleTrendlines" checked /> Trendlines
+                <input type="checkbox" id="toggleTrendlines" checked /> TL
+              </label>
+              <label class="leg-toggle" style="font-size:11.5px;">
+                <input type="checkbox" id="toggleEma" checked /> EMA
+              </label>
+              <label class="leg-toggle" style="font-size:11.5px;">
+                <input type="checkbox" id="toggleBB" /> BB
+              </label>
+              <label class="leg-toggle" style="font-size:11.5px;">
+                <input type="checkbox" id="toggleSuperTrend" /> SuperTrend
+              </label>
+              <label class="leg-toggle" style="font-size:11.5px;">
+                <input type="checkbox" id="toggleRsi" /> RSI
+              </label>
+              <label class="leg-toggle" style="font-size:11.5px;">
+                <input type="checkbox" id="toggleMacd" /> MACD
               </label>
               <label class="leg-toggle" style="font-size:11.5px;">
                 <input type="checkbox" id="toggleOverlays" /> Zones
@@ -325,6 +343,7 @@
               <div class="hud-ohlc mono" id="chartOhlcText">O — &nbsp; H — &nbsp; L — &nbsp; C —</div>
             </div>
             <div class="chart-wrap" id="tvChartContainer"></div>
+            <div id="oscChartContainer" style="display:none;height:125px;width:100%;border-top:1px solid var(--border);"></div>
           </div>
 
           <div class="chart-footer-bar">
@@ -589,6 +608,7 @@
                     <option value="forex_trend_pullback">MT5 Trend Pullback (EMA+ADX)</option>
                     <option value="mt5_mean_reversion">MT5 Bollinger + RSI</option>
                     <option value="mt5_squeeze_macd">MT5 Squeeze + MACD</option>
+                    <option value="mt5_supertrend">FreeChart SuperTrend (H4/H1)</option>
                     <option value="forex_asian_breakout">MT5 Asian Breakout</option>
                     <option value="lsf">L.S.F. Smart Money</option>
                   </select>
@@ -693,6 +713,21 @@
             <button class="kill-btn full" id="killSwitchBtn2">EMERGENCY STOP ALL TRADING</button>
           </div>
 
+          <div id="ownerTradingModeCard">
+            <div class="mt5-section-bar">
+              <span>Live Trading Account (Practice vs Real Money)</span>
+              <span class="badge long" id="tradingModeBadge">PRACTICE DEMO</span>
+            </div>
+            <div style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+              <div class="card-sub" id="tradingModeDesc">Currently trading safely on your Deriv Practice (Demo) account with automatic TP1 Profit-Lock active.</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn-primary sm" id="btnModeDemo">Practice (Demo)</button>
+                <button type="button" class="pill danger" id="btnModeReal">Switch to Real Money ($100+)</button>
+              </div>
+              <div class="card-sub" id="tradingModeFeedback"></div>
+            </div>
+          </div>
+
           <div class="mt5-section-bar">
             <span>My Personal Risk, Alerts &amp; Deriv Broker</span>
             <span class="badge cyan" id="myBrokerBadge">ACCOUNT</span>
@@ -704,7 +739,9 @@
                   <option value="0.25">Safe · 0.25%</option>
                   <option value="0.5" selected>Balanced · 0.50%</option>
                   <option value="0.75">Moderate · 0.75%</option>
-                  <option value="1.0">Standard · 1.00% max</option>
+                  <option value="1.0">Standard · 1.00% ($1 on $100)</option>
+                  <option value="1.5">Growth · 1.50%</option>
+                  <option value="2.0">Split TP1+TP2 · 2.00% ($2 on $100)</option>
                 </select>
               </label>
               <label>Telegram Chat ID

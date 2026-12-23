@@ -189,6 +189,19 @@ class TradeApiClient(
             Triple(stop, mode, members to invites)
         }
 
+    suspend fun getTradingAccountMode(): String = withContext(Dispatchers.IO) {
+        val j = getJson("/api/state")
+        j.optString("trading_account_mode", "demo")
+    }
+
+    suspend fun setTradingAccountMode(mode: String, confirmReal: Boolean): String = withContext(Dispatchers.IO) {
+        val j = postJson(
+            "/api/trading/account-mode",
+            JSONObject().put("mode", mode).put("confirm_real", confirmReal)
+        )
+        j.optString("trading_account_mode", mode)
+    }
+
     suspend fun getMyAccount(refresh: Boolean = false): AccountSummary = withContext(Dispatchers.IO) {
         val j = getJson("/api/me/deriv/account${if (refresh) "?refresh=true" else ""}")
         AccountSummary(

@@ -18,6 +18,8 @@ from src.engine.mt5_strategies import (
     MT5MeanReversionEngine,
     MT5SqueezeMACDConfig,
     MT5SqueezeMACDEngine,
+    MT5SuperTrendConfig,
+    MT5SuperTrendEngine,
     MT5TrendlineConfig,
     MT5TrendlineEngine,
 )
@@ -65,6 +67,7 @@ class BacktestSimulator:
         mt5_trendline_config: MT5TrendlineConfig | None = None,
         mt5_mean_rev_config: MT5MeanReversionConfig | None = None,
         mt5_squeeze_config: MT5SqueezeMACDConfig | None = None,
+        mt5_supertrend_config: MT5SuperTrendConfig | None = None,
     ) -> None:
         self.config = config
         self.symbol = symbol
@@ -77,6 +80,7 @@ class BacktestSimulator:
         self.mt5_trendline_config = mt5_trendline_config
         self.mt5_mean_rev_config = mt5_mean_rev_config
         self.mt5_squeeze_config = mt5_squeeze_config
+        self.mt5_supertrend_config = mt5_supertrend_config
 
     def run(
         self,
@@ -122,6 +126,12 @@ class BacktestSimulator:
             engine = MT5SqueezeMACDEngine(
                 symbol=self.symbol,
                 config=self.mt5_squeeze_config,
+                tm_config=self.config.trade_management,
+            )
+        elif self.strategy == "mt5_supertrend":
+            engine = MT5SuperTrendEngine(
+                symbol=self.symbol,
+                config=self.mt5_supertrend_config,
                 tm_config=self.config.trade_management,
             )
         else:

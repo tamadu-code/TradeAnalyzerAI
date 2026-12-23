@@ -3,10 +3,14 @@ let currentSymbol = "R_10";
 let currentTf = "M5";
 let currentView = "quotes";
 let tvChart = null;
+let oscChart = null;
 let candleSeries = null;
 let liveWs = null;
 let priceLines = [];
 let trendlineSeries = [];
+let indicatorSeries = [];
+let oscSeries = [];
+let chartBars = [];
 let latestState = null;
 let latestAnalysis = null;
 let latestOpenTrades = [];
@@ -16,6 +20,11 @@ let latestScanners = {};
 let lastPrices = {};
 let showAnalysisLevels = false;
 let showTrendlines = true;
+let showEma = true;
+let showBB = false;
+let showSuperTrend = false;
+let showRsi = false;
+let showMacd = false;
 let currentUser = null;
 let currentThemePref = localStorage.getItem("tta_theme") || "auto";
 
@@ -84,7 +93,7 @@ function applyChartTheme() {
   const eff = resolveEffectiveTheme();
   const isLight = eff === "light";
   if (tvChart) {
-    tvChart.applyOptions({
+    const themeOpts = {
       layout: {
         background: { color: isLight ? "#FFFFFF" : "#0B0E11" },
         textColor: isLight ? "#6B7280" : "#848E9C",
@@ -95,7 +104,9 @@ function applyChartTheme() {
       },
       rightPriceScale: { borderColor: isLight ? "#E1E5EC" : "#232A38" },
       timeScale: { borderColor: isLight ? "#E1E5EC" : "#232A38" },
-    });
+    };
+    tvChart.applyOptions(themeOpts);
+    if (oscChart) oscChart.applyOptions(themeOpts);
   }
   if (allReports.length) {
     const sel = document.getElementById("reportSelect");
@@ -357,6 +368,91 @@ function ensureTvChart() {
     wickUpColor: "#26A69A",
     wickDownColor: "#F23645",
   });
+  const oscEl = document.getElementById("oscChartContainer");
+  if (oscEl && !oscChart) {
+    oscChart = LightweightCharts.createChart(oscEl, {
+      autoSize: true,
+      layout: {
+        background: { color: isLight ? "#FFFFFF" : "#0B0E11" },
+        textColor: isLight ? "#6B7280" : "#848E9C",
+      },
+      grid: {
+        vertLines: { color: isLight ? "rgba(15,23,42,0.06)" : "rgba(255,255,255,0.06)", style: 3 },
+        horzLines: { color: isLight ? "rgba(15,23,42,0.06)" : "rgba(255,255,255,0.06)", style: 3 },
+      },
+      rightPriceScale: { borderColor: isLight ? "#E1E5EC" : "#232A38" },
+      timeScale: { visible: false },
+    });
+    tvChart.timeScale().subscribeVisibleLogicalRangeChange(r => {
+      if (r && oscChart && (showRsi || showMacd)) {
+        try { oscChart.timeScale().setVisibleLogicalRange(r); } catch { /* ignore */ }
+      }
+    });
+  }
+}
+
+function updateIndicatorOverlays() {
+  if (!tvChart || !window.TTAIndicators) return;
+  indicatorSeries.forEach(s => { try { tvChart.removeSeries(s); } catch { /* ignore */ } });
+  indicatorSeries = [];
+  if (oscChart) {
+    oscSeries.forEach(s => { try { oscChart.removeSeries(s); } catch { /* ignore */ } });
+    oscSeries = [];
+  }
+  const oscEl = document.getElementById("oscChartContainer");
+  if (oscEl) oscEl.style.display = (showRsi || showMacd) ? "block" : "none";
+  if (!chartBars.length) return;
+
+  const I = window.TTAIndicators;
+  if (showEma) {
+    [[20, "#2979FF"], [50, "#F59E0B"], [200, "#A855F7"]].forEach(([p, col]) => {
+      const d = I.calcEMA(chartBars, p);
+      if (d.length) {
+        const s = tvChart.addLineSeries({ color: col, lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+        s.setData(d);
+        indicatorSeries.push(s);
+      }
+    });
+  }
+  if (showBB) {
+    const bb = I.calcBollinger(chartBars, 20, 2.0);
+    [[bb.upper, "rgba(41,121,255,0.65)"], [bb.mid, "rgba(132,142,156,0.5)"], [bb.lower, "rgba(41,121,255,0.65)"]].forEach(([d, col]) => {
+      if (d.length) {
+        const s = tvChart.addLineSeries({ color: col, lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+        s.setData(d);
+        indicatorSeries.push(s);
+      }
+    });
+  }
+  if (showSuperTrend) {
+    const st = I.calcSuperTrend(chartBars, 10, 3.0);
+    if (st.length) {
+      const s = tvChart.addLineSeries({ lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+      s.setData(st);
+      indicatorSeries.push(s);
+    }
+  }
+  if (oscChart && (showRsi || showMacd)) {
+    if (showRsi) {
+      const rsi = I.calcRSI(chartBars, 14);
+      const s = oscChart.addLineSeries({ color: "#A855F7", lineWidth: 1.5, priceLineVisible: false });
+      s.setData(rsi);
+      s.createPriceLine({ price: 70, color: "rgba(242,54,69,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+      s.createPriceLine({ price: 30, color: "rgba(38,166,154,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+      oscSeries.push(s);
+    } else if (showMacd) {
+      const m = I.calcMACD(chartBars, 12, 26, 9);
+      const hs = oscChart.addHistogramSeries({ priceLineVisible: false });
+      hs.setData(m.hist);
+      const ms = oscChart.addLineSeries({ color: "#2979FF", lineWidth: 1.5, priceLineVisible: false });
+      ms.setData(m.macd);
+      const ss = oscChart.addLineSeries({ color: "#F59E0B", lineWidth: 1.5, priceLineVisible: false });
+      ss.setData(m.signal);
+      oscSeries.push(hs, ms, ss);
+    }
+    const rng = tvChart.timeScale().getVisibleLogicalRange();
+    if (rng) { try { oscChart.timeScale().setVisibleLogicalRange(rng); } catch { /* ignore */ } }
+  }
 }
 
 function updateOhlcHud(candle, precision) {
@@ -513,15 +609,17 @@ function connectLiveChart(symbol, timeframe) {
   liveWs.onmessage = evt => {
     const msg = JSON.parse(evt.data);
     if (msg.type === "history" && candleSeries) {
-      candleSeries.setData(msg.candles);
-      const n = msg.candles.length;
+      chartBars = msg.candles || [];
+      candleSeries.setData(chartBars);
+      const n = chartBars.length;
       if (n > 90) {
         tvChart.timeScale().setVisibleLogicalRange({ from: n - 90, to: n + 6 });
       } else {
         tvChart.timeScale().fitContent();
       }
       updateSignalPriceLines();
-      const last = msg.candles[msg.candles.length - 1];
+      updateIndicatorOverlays();
+      const last = chartBars[chartBars.length - 1];
       if (last) {
         lastPrices[symbol] = last.close;
         if (priceEl) priceEl.textContent = last.close.toFixed(precision);
@@ -535,6 +633,11 @@ function connectLiveChart(symbol, timeframe) {
       renderQuotesList();
     } else if (msg.type === "ohlc" && candleSeries) {
       candleSeries.update(msg.candle);
+      if (chartBars.length && chartBars[chartBars.length - 1].time === msg.candle.time) {
+        chartBars[chartBars.length - 1] = msg.candle;
+      } else {
+        chartBars.push(msg.candle);
+      }
       lastPrices[symbol] = msg.candle.close;
       if (priceEl) priceEl.textContent = msg.candle.close.toFixed(precision);
       updateOhlcHud(msg.candle, precision);
@@ -594,6 +697,20 @@ function renderState(state) {
   document.querySelectorAll(".mode-btn").forEach(b => {
     b.classList.toggle("active", b.dataset.mode === state.execution_mode);
   });
+
+  // Practice (Demo) vs Real Money account badge
+  const tmBadge = document.getElementById("tradingModeBadge");
+  const tmDesc = document.getElementById("tradingModeDesc");
+  const isRealTrading = state.trading_account_mode === "real";
+  if (tmBadge) {
+    tmBadge.textContent = isRealTrading ? "REAL MONEY LIVE" : "PRACTICE DEMO";
+    tmBadge.className = `badge ${isRealTrading ? "short" : "long"}`;
+  }
+  if (tmDesc) {
+    tmDesc.textContent = isRealTrading
+      ? `LIVE REAL MONEY ACTIVE (${state.owner_risk_pct || 1}% risk/trade · Automatic TP1 Profit-Lock ON).`
+      : `Currently trading safely on your Deriv Practice (Demo) account (${state.owner_risk_pct || 1}% risk/trade · Automatic TP1 Profit-Lock ON).`;
+  }
 
   const s = state.pending_signal;
   const btnApprove = document.getElementById("btnApprove");
@@ -1617,6 +1734,36 @@ async function init() {
   ]);
   renderState(state);
 
+  const switchTradingAccount = async mode => {
+    const fb = document.getElementById("tradingModeFeedback");
+    if (mode === "real") {
+      const ok = confirm(
+        "Switch bot to your REAL Deriv account?\n\nYour Layer 3 Risk Shields (max 2% per trade, -6% daily pause, -20% emergency stop, and TP1 Profit-Lock) remain strictly enforced. Make sure you tested on Practice Demo first!"
+      );
+      if (!ok) return;
+    }
+    if (fb) fb.textContent = `Switching to ${mode.toUpperCase()} account...`;
+    try {
+      const res = await api("/api/trading/account-mode", {
+        method: "POST",
+        body: JSON.stringify({ mode, confirm_real: mode === "real" }),
+      });
+      if (fb) {
+        fb.className = "card-sub mt5-pos";
+        fb.textContent = `Switched to ${mode.toUpperCase()} account ${res.account.account_id} ($${Number(res.account.balance).toFixed(2)} ${res.account.currency}).`;
+      }
+      renderState(await api("/api/state"));
+      await refreshAll();
+    } catch (err) {
+      if (fb) {
+        fb.className = "card-sub mt5-neg";
+        fb.textContent = "Could not switch account: " + extractApiError(err);
+      }
+    }
+  };
+  document.getElementById("btnModeDemo").addEventListener("click", () => switchTradingAccount("demo"));
+  document.getElementById("btnModeReal").addEventListener("click", () => switchTradingAccount("real"));
+
   document.getElementById("toggleOverlays").addEventListener("change", e => {
     showAnalysisLevels = e.target.checked;
     updateSignalPriceLines();
@@ -1624,6 +1771,28 @@ async function init() {
   document.getElementById("toggleTrendlines").addEventListener("change", e => {
     showTrendlines = e.target.checked;
     updateTrendlineOverlays();
+  });
+  document.getElementById("toggleEma").addEventListener("change", e => {
+    showEma = e.target.checked;
+    updateIndicatorOverlays();
+  });
+  document.getElementById("toggleBB").addEventListener("change", e => {
+    showBB = e.target.checked;
+    updateIndicatorOverlays();
+  });
+  document.getElementById("toggleSuperTrend").addEventListener("change", e => {
+    showSuperTrend = e.target.checked;
+    updateIndicatorOverlays();
+  });
+  document.getElementById("toggleRsi").addEventListener("change", e => {
+    showRsi = e.target.checked;
+    if (showRsi) { showMacd = false; document.getElementById("toggleMacd").checked = false; }
+    updateIndicatorOverlays();
+  });
+  document.getElementById("toggleMacd").addEventListener("change", e => {
+    showMacd = e.target.checked;
+    if (showMacd) { showRsi = false; document.getElementById("toggleRsi").checked = false; }
+    updateIndicatorOverlays();
   });
 
   const refreshLiveTelemetry = async () => {
@@ -1634,6 +1803,15 @@ async function init() {
         api(`/api/live/analysis?symbol=${sym}`),
       ]);
       latestAnalysis = analysis;
+      const setBias = (elId, label, b) => {
+        const el = document.getElementById(elId);
+        if (!el) return;
+        const u = String(b || "NEUTRAL").toUpperCase();
+        el.textContent = `${label}: ${u === "LONG" ? "UP" : u === "SHORT" ? "DOWN" : "FLAT"}`;
+        el.className = `badge mono ${u === "LONG" ? "long" : u === "SHORT" ? "short" : "cyan"}`;
+      };
+      setBias("chartH4Badge", "4H", analysis.h4_bias);
+      setBias("chartH1Badge", "1H", analysis.h1_bias);
       if (live && live.scanners) {
         latestScanners = live.scanners;
         renderQuotesList();

@@ -38,11 +38,25 @@ class DerivDemoExecutor:
     dropping order & close latency to ~150ms. Hard-locked to `account_type == "demo"`.
     """
 
-    def __init__(self, demo_client: DerivDemoClient | None = None) -> None:
+    def __init__(
+        self,
+        demo_client: DerivDemoClient | None = None,
+        account_mode: str = "demo",
+        allow_real: bool = False,
+    ) -> None:
         self.client = demo_client or DerivDemoClient()
+        self.account_mode = "real" if (account_mode.lower() == "real" and allow_real) else "demo"
+        self.allow_real = bool(allow_real)
         self._ws: websockets.ClientConnection | None = None
         self._lock = asyncio.Lock()
         self._demo_account: dict[str, Any] | None = None
+
+    def set_account_mode(self, mode: str, allow_real: bool = False) -> None:
+        """Switch between Demo (default) and Real account (closes existing WS cleanly)."""
+        target = "real" if (mode.lower() == "real" and allow_real) else "demo"
+        self.account_mode = target
+        self.allow_real = bool(allow_real)
+        self._demo_account = None
 
     def _extract_ws_url(self, otp_payload: dict[str, Any]) -> str:
         data = otp_payload.get("data", otp_payload)
@@ -51,15 +65,19 @@ class DerivDemoExecutor:
                 if data.get(key):
                     return str(data[key])
             if data.get("otp"):
-                return f"wss://api.derivws.com/trading/v1/options/ws/demo?otp={data['otp']}"
+                segment = "real" if self.account_mode == "real" else "demo"
+                return f"wss://api.derivws.com/trading/v1/options/ws/{segment}?otp={data['otp']}"
         raise RuntimeError(f"Unexpected Deriv OTP response format: {otp_payload}")
 
     def _get_cached_demo(self, force_refresh: bool = False) -> dict[str, Any]:
         if force_refresh or self._demo_account is None:
-            demo = self.client.get_demo_account()
-            if demo.get("account_type") != "demo":
+            acc = self.client.get_active_account(
+                account_mode=self.account_mode,
+                allow_real=self.allow_real,
+            )
+            if self.account_mode == "demo" and acc.get("account_type") != "demo":
                 raise PermissionError("STAGE_2_DEMO_LOCK: Refusing non-demo execution.")
-            self._demo_account = demo
+            self._demo_account = acc
         return self._demo_account
 
     async def _ensure_ws(self) -> websockets.ClientConnection:
@@ -78,23 +96,31 @@ class DerivDemoExecutor:
             auth = resp.get("authorize") or {}
             loginid = str(auth.get("loginid", ""))
             is_virtual = bool(auth.get("is_virtual")) or loginid.upper().startswith("VRT")
-            if not is_virtual:
+            if self.account_mode == "demo" and not is_virtual:
                 await ws.close()
                 raise PermissionError("STAGE_2_DEMO_LOCK: Refusing non-demo OAuth execution.")
+            if self.account_mode == "real" and not self.allow_real:
+                await ws.close()
+                raise PermissionError("STAGE_2_DEMO_LOCK: Real execution not explicitly enabled.")
             self._demo_account = {
                 "connected": True,
                 "account_id": loginid,
                 "balance": float(auth.get("balance", 0.0)),
                 "currency": str(auth.get("currency", "USD")).upper(),
                 "status": "active",
-                "account_type": "demo",
+                "account_type": "demo" if is_virtual else "real",
                 "auth_kind": "oauth",
-                "demo_lock_enforced": True,
+                "demo_lock_enforced": is_virtual,
             }
             self._ws = ws
             return self._ws
-        demo = self._get_cached_demo()
-        otp_resp = await asyncio.to_thread(self.client.create_demo_ws_otp, demo["account_id"])
+        acc = self._get_cached_demo()
+        otp_resp = await asyncio.to_thread(
+            self.client.create_ws_otp,
+            acc["account_id"],
+            self.account_mode,
+            self.allow_real,
+        )
         ws_url = self._extract_ws_url(otp_resp)
         self._ws = await websockets.connect(ws_url, ping_interval=20, ping_timeout=20)
         return self._ws
@@ -189,7 +215,7 @@ class DerivDemoExecutor:
         record = {
             "utc": datetime.now(tz=timezone.utc).isoformat(),
             "account_id": demo["account_id"],
-            "account_type": "demo",
+            "account_type": self.account_mode,
             "symbol": symbol,
             "direction": direction.upper(),
             "contract_type": contract_type,
@@ -203,6 +229,51 @@ class DerivDemoExecutor:
         }
         self._append_log(record)
         return record
+
+    async def execute_split_trade(
+        self,
+        symbol: str,
+        direction: str,
+        total_risk_usd: float,
+        tp1_r: float = 1.0,
+        tp2_r: float = 2.0,
+        multiplier: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Execute true Split TP1 + TP2 tickets when `total_risk_usd >= $2.00`, else 1 ticket."""
+        total = round(max(1.0, float(total_risk_usd)), 2)
+        if total >= 2.0:
+            stake_tp1 = round(total / 2.0, 2)
+            stake_tp2 = round(total - stake_tp1, 2)
+            rec_a = await self.execute_demo_trade(
+                symbol=symbol,
+                direction=direction,
+                stake_usd=stake_tp1,
+                stop_loss_usd=stake_tp1,
+                take_profit_usd=round(stake_tp1 * max(1.0, float(tp1_r)), 2),
+                multiplier=multiplier,
+            )
+            rec_a["ticket_role"] = "TP1_BANK"
+            rec_b = await self.execute_demo_trade(
+                symbol=symbol,
+                direction=direction,
+                stake_usd=stake_tp2,
+                stop_loss_usd=stake_tp2,
+                take_profit_usd=round(stake_tp2 * max(1.5, float(tp2_r)), 2),
+                multiplier=multiplier,
+            )
+            rec_b["ticket_role"] = "TP2_RUNNER"
+            return [rec_a, rec_b]
+
+        rec = await self.execute_demo_trade(
+            symbol=symbol,
+            direction=direction,
+            stake_usd=total,
+            stop_loss_usd=total,
+            take_profit_usd=round(total * max(1.5, float(tp2_r)), 2),
+            multiplier=multiplier,
+        )
+        rec["ticket_role"] = "SINGLE_PROFIT_LOCK"
+        return [rec]
 
     async def get_demo_trades(self, limit: int = 25) -> dict[str, Any]:
         demo = self._get_cached_demo()
