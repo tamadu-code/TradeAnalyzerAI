@@ -65,8 +65,8 @@
     const indState = { tl: true, ema: true, bb: false, st: false, rsi: false, macd: false, zones: false };
 
     let chart = null, candleSeries = null, oscChart = null;
-    let bars = [], overlaySeries = [], oscSeries = [], priceLines = [];
-    let latestAnalysis = null, liveWs = null, pollTimer = null;
+    let bars = [], overlaySeries = [], tlSeries = [], oscSeries = [], priceLines = [];
+    let latestAnalysis = null, lastTlSig = "", liveWs = null, pollTimer = null;
 
     function decOf(sym) {
       if (sym.endsWith("JPY")) return 3;
@@ -74,6 +74,20 @@
       if (sym === "frxXAUUSD" || sym.startsWith("cry") || sym === "R_100" || sym === "R_75") return 2;
       if (sym.startsWith("frx")) return 5;
       return 3;
+    }
+
+    function snapBarTime(epoch) {
+      if (!bars.length) return null;
+      const first = bars[0].time, last = bars[bars.length - 1].time;
+      if (epoch < first || epoch > last) return null;
+      let lo = 0, hi = bars.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (bars[mid].time < epoch) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo > 0 && Math.abs(bars[lo - 1].time - epoch) < Math.abs(bars[lo].time - epoch)) return bars[lo - 1].time;
+      return bars[lo].time;
     }
 
     function applyTheme(theme) {
@@ -139,91 +153,124 @@
       arr.length = 0;
     }
 
-    function redrawIndicators() {
+    function redrawTrendlines(force = false) {
       if (!chart || !bars.length) return;
-      clearSeries(chart, overlaySeries);
-      priceLines.forEach(pl => { try { candleSeries.removePriceLine(pl); } catch {} });
-      priceLines = [];
+      const lines = (indState.tl && latestAnalysis && latestAnalysis.symbol === curSym) ? (latestAnalysis.trendlines || []) : [];
+      const sig = indState.tl ? JSON.stringify(lines) + "|" + bars[bars.length - 1].time : "OFF";
+      if (!force && sig === lastTlSig) return;
+      lastTlSig = sig;
 
-      const I = window.TTAIndicators;
-      if (indState.ema) {
-        [[20, "#2979FF", 1.5], [50, "#F59E0B", 1.5], [200, "#A855F7", 1.5]].forEach(([p, col, w]) => {
-          const d = I.calcEMA(bars, p);
-          if (d.length) {
-            const s = chart.addLineSeries({ color: col, lineWidth: w, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-            s.setData(d);
-            overlaySeries.push(s);
-          }
-        });
-      }
-      if (indState.bb) {
-        const bb = I.calcBollinger(bars, 20, 2.0);
-        [[bb.upper, "rgba(41,121,255,0.65)", 1], [bb.mid, "rgba(132,142,156,0.5)", 1], [bb.lower, "rgba(41,121,255,0.65)", 1]].forEach(([d, col, w]) => {
-          if (d.length) {
-            const s = chart.addLineSeries({ color: col, lineWidth: w, lineStyle: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-            s.setData(d);
-            overlaySeries.push(s);
-          }
-        });
-      }
-      if (indState.st) {
-        const st = I.calcSuperTrend(bars, 10, 3.0);
-        if (st.length) {
-          const s = chart.addLineSeries({ lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-          s.setData(st);
-          overlaySeries.push(s);
-        }
-      }
-      if (indState.tl && latestAnalysis && latestAnalysis.symbol === curSym) {
-        (latestAnalysis.trendlines || []).forEach(tl => {
-          const t1 = Number(tl.p1_epoch), p1 = Number(tl.p1_price);
-          const t2 = Number(tl.p2_epoch), p2 = Number(tl.p2_price);
-          const te = Number(tl.end_epoch), pe = Number(tl.end_price);
-          if (!Number.isFinite(t1) || !Number.isFinite(te) || te <= t1) return;
+      const prevRange = chart.timeScale().getVisibleLogicalRange();
+      clearSeries(chart, tlSeries);
+      lines.forEach(tl => {
+        try {
+          const t1 = snapBarTime(Number(tl.p1_epoch));
+          const tEnd = snapBarTime(Number(tl.end_epoch));
+          const p1 = Number(tl.p1_price), pEnd = Number(tl.end_price);
+          if (t1 === null || tEnd === null || tEnd <= t1 || !Number.isFinite(p1) || !Number.isFinite(pEnd)) return;
           const pts = [{ time: t1, value: p1 }];
-          if (Number.isFinite(t2) && t2 > t1 && t2 < te) pts.push({ time: t2, value: p2 });
-          pts.push({ time: te, value: pe });
+          const t2 = snapBarTime(Number(tl.p2_epoch));
+          const p2 = Number(tl.p2_price);
+          if (t2 !== null && t2 > t1 && t2 < tEnd && Number.isFinite(p2)) pts.push({ time: t2, value: p2 });
+          pts.push({ time: tEnd, value: pEnd });
           const s = chart.addLineSeries({
             color: tl.kind === "SUPPORT" ? "#26A69A" : "#F23645",
             lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
+            autoscaleInfoProvider: () => null,
           });
           s.setData(pts);
-          overlaySeries.push(s);
-        });
-      }
+          tlSeries.push(s);
+        } catch {}
+      });
+      if (prevRange) { try { chart.timeScale().setVisibleLogicalRange(prevRange); } catch {} }
+    }
+
+    function redrawZones() {
+      if (!candleSeries) return;
+      priceLines.forEach(pl => { try { candleSeries.removePriceLine(pl); } catch {} });
+      priceLines = [];
       if (indState.zones && latestAnalysis && latestAnalysis.symbol === curSym) {
         (latestAnalysis.liquidity_pools || []).forEach(p => {
-          priceLines.push(candleSeries.createPriceLine({
-            price: p.price, color: "rgba(245,158,11,0.8)", lineWidth: 1, lineStyle: 2, title: p.label,
-          }));
+          try {
+            priceLines.push(candleSeries.createPriceLine({
+              price: Number(p.price), color: "rgba(245,158,11,0.8)", lineWidth: 1, lineStyle: 2, title: p.label,
+            }));
+          } catch {}
         });
       }
+    }
 
-      // Sub-pane (RSI or MACD)
+    function redrawIndicators() {
+      if (!chart || !bars.length || !window.TTAIndicators) return;
+      const prevRange = chart.timeScale().getVisibleLogicalRange();
+      clearSeries(chart, overlaySeries);
+
+      const I = window.TTAIndicators;
+      if (indState.ema) {
+        [[20, "#2979FF"], [50, "#F59E0B"], [200, "#A855F7"]].forEach(([p, col]) => {
+          try {
+            const d = I.calcEMA(bars, p);
+            if (d.length) {
+              const s = chart.addLineSeries({ color: col, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+              s.setData(d);
+              overlaySeries.push(s);
+            }
+          } catch {}
+        });
+      }
+      if (indState.bb) {
+        try {
+          const bb = I.calcBollinger(bars, 20, 2.0);
+          [[bb.upper, "rgba(41,121,255,0.65)"], [bb.mid, "rgba(132,142,156,0.5)"], [bb.lower, "rgba(41,121,255,0.65)"]].forEach(([d, col]) => {
+            if (d.length) {
+              const s = chart.addLineSeries({ color: col, lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+              s.setData(d);
+              overlaySeries.push(s);
+            }
+          });
+        } catch {}
+      }
+      if (indState.st) {
+        try {
+          const st = I.calcSuperTrend(bars, 10, 3.0);
+          if (st.length) {
+            const s = chart.addLineSeries({ lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+            s.setData(st);
+            overlaySeries.push(s);
+          }
+        } catch {}
+      }
+      redrawTrendlines(true);
+      redrawZones();
+
       const oscEl = document.getElementById("oscChart");
       const showOsc = indState.rsi || indState.macd;
       oscEl.style.display = showOsc ? "block" : "none";
       clearSeries(oscChart, oscSeries);
       if (showOsc) {
-        if (indState.rsi) {
-          const rsi = I.calcRSI(bars, 14);
-          const s = oscChart.addLineSeries({ color: "#A855F7", lineWidth: 1.5, title: "RSI 14", priceLineVisible: false });
-          s.setData(rsi);
-          s.createPriceLine({ price: 70, color: "rgba(242,54,69,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
-          s.createPriceLine({ price: 30, color: "rgba(38,166,154,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
-          oscSeries.push(s);
-        } else if (indState.macd) {
-          const m = I.calcMACD(bars, 12, 26, 9);
-          const hs = oscChart.addHistogramSeries({ priceLineVisible: false });
-          hs.setData(m.hist);
-          const ms = oscChart.addLineSeries({ color: "#2979FF", lineWidth: 1.5, priceLineVisible: false });
-          ms.setData(m.macd);
-          const ss = oscChart.addLineSeries({ color: "#F59E0B", lineWidth: 1.5, priceLineVisible: false });
-          ss.setData(m.signal);
-          oscSeries.push(hs, ms, ss);
-        }
-        const rng = chart.timeScale().getVisibleLogicalRange();
-        if (rng) { try { oscChart.timeScale().setVisibleLogicalRange(rng); } catch {} }
+        try {
+          if (indState.rsi) {
+            const rsi = I.calcRSI(bars, 14);
+            const s = oscChart.addLineSeries({ color: "#A855F7", lineWidth: 2, title: "RSI 14", priceLineVisible: false });
+            s.setData(rsi);
+            s.createPriceLine({ price: 70, color: "rgba(242,54,69,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+            s.createPriceLine({ price: 30, color: "rgba(38,166,154,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+            oscSeries.push(s);
+          } else if (indState.macd) {
+            const m = I.calcMACD(bars, 12, 26, 9);
+            const hs = oscChart.addHistogramSeries({ priceLineVisible: false });
+            hs.setData(m.hist);
+            const ms = oscChart.addLineSeries({ color: "#2979FF", lineWidth: 1, priceLineVisible: false });
+            ms.setData(m.macd);
+            const ss = oscChart.addLineSeries({ color: "#F59E0B", lineWidth: 1, priceLineVisible: false });
+            ss.setData(m.signal);
+            oscSeries.push(hs, ms, ss);
+          }
+        } catch {}
+      }
+      if (prevRange) {
+        try { chart.timeScale().setVisibleLogicalRange(prevRange); } catch {}
+        if (showOsc) { try { oscChart.timeScale().setVisibleLogicalRange(prevRange); } catch {} }
       }
     }
 
@@ -242,12 +289,25 @@
         latestAnalysis = await resp.json();
         setBiasBadge("bH4", "4H", latestAnalysis.h4_bias);
         setBiasBadge("bH1", "1H", latestAnalysis.h1_bias);
-        redrawIndicators();
+        redrawTrendlines(false);
+        redrawZones();
       } catch {}
+    }
+
+    function sanitizeBars(raw) {
+      const seen = new Map();
+      (raw || []).forEach(c => {
+        const t = Number(c.time);
+        if (Number.isFinite(t)) {
+          seen.set(t, { time: t, open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close) });
+        }
+      });
+      return Array.from(seen.values()).sort((a, b) => a.time - b.time);
     }
 
     function connectStream(symbol, tf) {
       if (liveWs) { liveWs.onclose = null; liveWs.close(); liveWs = null; }
+      lastTlSig = "";
       const dec = decOf(symbol);
       candleSeries.applyOptions({ priceFormat: { type: "price", precision: dec, minMove: Math.pow(10, -dec) } });
 
@@ -256,7 +316,8 @@
       liveWs.onmessage = ev => {
         const msg = JSON.parse(ev.data);
         if (msg.type === "history" && msg.candles) {
-          bars = msg.candles;
+          bars = sanitizeBars(msg.candles);
+          if (!bars.length) return;
           candleSeries.setData(bars);
           const n = bars.length;
           if (n > 85) chart.timeScale().setVisibleLogicalRange({ from: n - 85, to: n + 5 });
@@ -265,12 +326,22 @@
           redrawIndicators();
           document.getElementById("liveDot").style.background = "#26A69A";
         } else if (msg.type === "ohlc" && msg.candle) {
-          const c = msg.candle;
-          candleSeries.update(c);
-          if (bars.length && bars[bars.length - 1].time === c.time) bars[bars.length - 1] = c;
-          else bars.push(c);
+          const c = {
+            time: Number(msg.candle.time),
+            open: Number(msg.candle.open),
+            high: Number(msg.candle.high),
+            low: Number(msg.candle.low),
+            close: Number(msg.candle.close),
+          };
+          if (!bars.length) return;
+          const last = bars[bars.length - 1];
+          if (c.time < last.time) return;
+          const isNewBar = c.time > last.time;
+          try { candleSeries.update(c); } catch {}
+          if (isNewBar) bars.push(c);
+          else bars[bars.length - 1] = c;
           updateHud(c);
-          if (bars.length % 5 === 0) redrawIndicators();
+          if (isNewBar) redrawIndicators();
           document.getElementById("liveDot").style.background = "#26A69A";
         }
       };
@@ -281,7 +352,7 @@
     }
 
     window.setChartParams = function (sym, tf, theme) {
-      if (theme) applyTheme(theme);
+      if (theme && theme !== curTheme) applyTheme(theme);
       const changed = (sym && sym !== curSym) || (tf && tf !== curTf);
       if (sym) curSym = sym;
       if (tf) curTf = tf;
@@ -305,7 +376,7 @@
     initCharts();
     connectStream(curSym, curTf);
     pollAnalysis();
-    pollTimer = setInterval(pollAnalysis, 10000);
+    pollTimer = setInterval(pollAnalysis, 15000);
   </script>
 </body>
 </html>

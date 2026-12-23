@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -38,6 +39,8 @@ import com.tradeanalyzer.app.data.LearningReport
 import com.tradeanalyzer.app.data.MarketRuleItem
 import com.tradeanalyzer.app.data.PatternInsight
 import com.tradeanalyzer.app.data.PlainEnglish
+import com.tradeanalyzer.app.data.TradeDnaItem
+import com.tradeanalyzer.app.data.TradeDnaSummary
 import com.tradeanalyzer.app.ui.AppUiState
 import com.tradeanalyzer.app.ui.theme.LocalBrandColors
 import com.tradeanalyzer.app.ui.theme.ThemeMode
@@ -54,7 +57,7 @@ fun LearningScreen(
     val isOwner = state.user?.isOwner == true
 
     LaunchedEffect(Unit) {
-        if (report == null) onLoadLearning()
+        onLoadLearning()
     }
 
     LazyColumn(
@@ -140,6 +143,152 @@ fun LearningScreen(
                 }
             }
             HorizontalDivider(color = c.border, thickness = 1.dp)
+        }
+
+        // 1b. Trade DNA Flight Recorder & Auto-Tweaks
+        item {
+            val dna = report?.dna ?: TradeDnaSummary()
+            Mt5SectionBar(title = "Trade DNA Flight Recorder & Self-Tweaks")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.bg)
+                    .padding(vertical = 6.dp),
+            ) {
+                Mt5KvRow(
+                    label = "Live Trades Captured",
+                    value = "${dna.totalRecorded}",
+                    valueColor = c.mt5Blue,
+                )
+                Mt5KvRow(
+                    label = "Closed Post-Mortems",
+                    value = "${dna.totalClosedDiagnosed}",
+                    valueColor = c.mt5Green,
+                )
+                Mt5KvRow(
+                    label = "Active DNA Auto-Tweaks",
+                    value = "${dna.dnaLessons.size}",
+                    valueColor = if (dna.dnaLessons.isNotEmpty()) c.mt5Green else c.textMuted,
+                )
+            }
+            if (dna.dnaLessons.isNotEmpty()) {
+                dna.dnaLessons.forEach { lesson ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = c.mt5Green,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(16.dp),
+                        )
+                        Text(
+                            text = lesson,
+                            color = c.textPrimary,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                        )
+                    }
+                    HorizontalDivider(color = c.border, thickness = 0.8.dp)
+                }
+            } else {
+                Text(
+                    text = "Every live trade records 4H/1H trend, ADX, RSI, and Peak Profit (MFE). Auto-tweaks unlock per market after ${dna.minTradesForTweak} closed live trades with DNA.",
+                    color = c.textMuted,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+                HorizontalDivider(color = c.border, thickness = 0.8.dp)
+            }
+
+            if (dna.recentTrades.isNotEmpty()) {
+                dna.recentTrades.take(8).forEach { t ->
+                    val statusTag = when {
+                        t.closed -> t.diagnosisTags.firstOrNull()?.replace("_", " ")
+                            ?: if (t.won == true) "WIN" else "LOSS"
+                        t.profitLocked -> "PROFIT LOCK"
+                        else -> "TRACKING LIVE"
+                    }
+                    val tagColor = when {
+                        t.closed && t.won == true -> c.mt5Green
+                        t.closed -> c.mt5Red
+                        t.profitLocked -> c.mt5Green
+                        else -> c.mt5Blue
+                    }
+                    val stratLabel = when (t.strategy) {
+                        "mt5_supertrend" -> "SuperTrend"
+                        "mt5_trendline" -> "Trendline"
+                        "mt5_mean_reversion" -> "BB+RSI"
+                        "mt5_squeeze_macd" -> "Squeeze+MACD"
+                        "forex_trend_pullback" -> "Trend Pullback"
+                        "forex_asian_breakout" -> "Asian Breakout"
+                        "lsf" -> "L.S.F."
+                        else -> t.strategy
+                    }
+                    val adxStr = t.adx?.let { "ADX ${"%.0f".format(it)}" } ?: "ADX --"
+                    val rsiStr = t.rsi?.let { "RSI ${"%.0f".format(it)}" } ?: "RSI --"
+                    val pnlText = if (t.closed && t.pnlUsd != null) {
+                        val sign = if (t.pnlUsd >= 0) "+" else ""
+                        "$sign$${"%.2f".format(t.pnlUsd)}"
+                    } else {
+                        "Peak +$${"%.2f".format(t.mfeUsd)}"
+                    }
+                    val pnlColor = if (t.closed && t.pnlUsd != null) {
+                        if (t.pnlUsd >= 0) c.mt5Blue else c.mt5Red
+                    } else {
+                        c.mt5Green
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${PlainEnglish.marketName(t.symbol)} · ${PlainEnglish.directionLabel(t.direction)}",
+                                color = c.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = pnlText,
+                                color = pnlColor,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "$stratLabel · 4H ${t.h4Bias} · $adxStr · $rsiStr",
+                                color = c.textMuted,
+                                fontSize = 11.5.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Mt5TagPill(text = statusTag, color = tagColor)
+                        }
+                    }
+                    HorizontalDivider(color = c.border, thickness = 0.8.dp)
+                }
+            }
         }
 
         // 2. Plain-English 5-Step Strategy Rules

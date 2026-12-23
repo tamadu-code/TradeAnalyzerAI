@@ -522,6 +522,8 @@ def test_supertrend_h4_dna_self_tweaking_and_2pct_risk_scaling(tmp_path: Path) -
     tw = rec.compute_dna_tweaks(min_trades_per_symbol=8)
     assert "frxGBPJPY" in tw["symbol_tweaks"]
     assert tw["symbol_tweaks"]["frxGBPJPY"]["tp_delta_r"] == -0.5
+    assert tw["min_trades_for_tweak"] == 8
+    assert len(tw["recent_dna_trades"]) == 8
 
     learner = AutonomousLearner(state_path=tmp_path / "learned.json", memory_path=tmp_path / "mem.jsonl")
     learner.profiles["frxGBPJPY"] = {"symbol": "frxGBPJPY", "strategy": "mt5_trendline", "tp2_r": 3.0, "active": True}

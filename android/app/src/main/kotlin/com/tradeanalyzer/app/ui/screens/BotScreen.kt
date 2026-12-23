@@ -9,7 +9,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,7 +31,7 @@ import com.tradeanalyzer.app.ui.AppUiState
 import com.tradeanalyzer.app.ui.theme.LocalBrandColors
 
 private enum class BotSubTab(val label: String) {
-    LEARNING("LEARNING"),
+    LEARNING("LEARNING & DNA"),
     SIMULATOR("SIMULATOR"),
 }
 
@@ -47,8 +52,20 @@ fun BotScreen(
             .background(c.bg),
     ) {
         Mt5TopBar(
-            title = "Bot & Lab",
+            title = "Bot · Self-Learning & DNA",
             onOpenDrawer = onOpenDrawer,
+            actions = {
+                if (subTab == BotSubTab.LEARNING) {
+                    IconButton(onClick = onLoadLearning) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh Learning & DNA",
+                            tint = c.textPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            },
         )
 
         // MT5 Flat Underline Sub-Tabs

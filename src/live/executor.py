@@ -50,6 +50,7 @@ class DerivDemoExecutor:
         self._ws: websockets.ClientConnection | None = None
         self._lock = asyncio.Lock()
         self._demo_account: dict[str, Any] | None = None
+        self._req_seq: int = 0
 
     def set_account_mode(self, mode: str, allow_real: bool = False) -> None:
         """Switch between Demo (default) and Real account (closes existing WS cleanly)."""
@@ -126,14 +127,26 @@ class DerivDemoExecutor:
         return self._ws
 
     async def _rpc(self, payload: dict[str, Any], timeout: float = 12.0) -> dict[str, Any]:
-        """Send one JSON-RPC request over the warm persistent Demo WebSocket (auto-reconnects once)."""
+        """Send one JSON-RPC request with strict `req_id` matching so responses never mix across calls."""
         async with self._lock:
             for attempt in range(2):
                 try:
                     ws = await self._ensure_ws()
-                    await ws.send(json.dumps(payload))
-                    raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
-                    return json.loads(raw)
+                    self._req_seq += 1
+                    req_id = self._req_seq
+                    wire = {**payload, "req_id": req_id}
+                    await ws.send(json.dumps(wire))
+                    deadline = asyncio.get_running_loop().time() + timeout
+                    while True:
+                        remaining = deadline - asyncio.get_running_loop().time()
+                        if remaining <= 0:
+                            raise TimeoutError(f"Deriv WS RPC timed out waiting for req_id={req_id}")
+                        raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
+                        msg = json.loads(raw)
+                        got_id = msg.get("req_id")
+                        if got_id is None or int(got_id) == req_id:
+                            return msg
+                        # Discard stale/out-of-order frame from a prior timed-out request
                 except Exception:
                     if self._ws is not None:
                         try:
@@ -278,6 +291,8 @@ class DerivDemoExecutor:
     async def get_demo_trades(self, limit: int = 25) -> dict[str, Any]:
         demo = self._get_cached_demo()
         port_resp = await self._rpc({"portfolio": 1})
+        if "error" in port_resp:
+            raise RuntimeError(f"Deriv Portfolio Error: {port_resp['error'].get('message')}")
         contracts = port_resp.get("portfolio", {}).get("contracts", [])
 
         open_trades: list[dict[str, Any]] = []
@@ -314,6 +329,8 @@ class DerivDemoExecutor:
         pt_resp = await self._rpc(
             {"profit_table": 1, "description": 1, "limit": limit, "sort": "DESC"}
         )
+        if "error" in pt_resp:
+            raise RuntimeError(f"Deriv Profit Table Error: {pt_resp['error'].get('message')}")
         txs = pt_resp.get("profit_table", {}).get("transactions", [])
         closed_trades = [
             {

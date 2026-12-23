@@ -85,7 +85,7 @@ private enum class Mt5Tab(val label: String, val icon: ImageVector) {
     CHART("Chart", Icons.Rounded.CandlestickChart),
     TRADE("Trade", Icons.AutoMirrored.Rounded.TrendingUp),
     HISTORY("History", Icons.Rounded.History),
-    BOT("Bot", Icons.Rounded.SmartToy),
+    BOT("AI Bot", Icons.Rounded.SmartToy),
 }
 
 class MainActivity : ComponentActivity() {

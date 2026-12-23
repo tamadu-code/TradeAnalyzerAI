@@ -241,7 +241,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { it.copy(tradingAccountMode = tm) }
             }
             runCatching { api.getMyAccount(forceRefresh) }.onSuccess { acc ->
-                _ui.update { it.copy(account = acc) }
+                _ui.update { prev ->
+                    if (!acc.connected && prev.account.connected && !forceRefresh && acc.reason != null) {
+                        prev
+                    } else {
+                        prev.copy(account = acc)
+                    }
+                }
             }
             runCatching { api.getMyTrades(forceRefresh) }.onSuccess { (open, closed) ->
                 _ui.update { it.copy(openTrades = open, closedTrades = closed) }
@@ -251,6 +257,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             runCatching { api.getCandles(sym, 200) }.onSuccess { bars ->
                 _ui.update { it.copy(candles = bars) }
+            }
+            if (_ui.value.learning == null || forceRefresh) {
+                runCatching { api.getLearningReport() }.onSuccess { rep ->
+                    _ui.update { it.copy(learning = rep, learningBusy = rep.running) }
+                    if (rep.running) startLearningPolling()
+                }
             }
         }
     }

@@ -90,6 +90,32 @@ data class PatternInsight(
     val summary: String,
 )
 
+data class TradeDnaItem(
+    val contractId: String,
+    val symbol: String,
+    val direction: String,
+    val strategy: String,
+    val h4Bias: String,
+    val h1Bias: String,
+    val adx: Double?,
+    val rsi: Double?,
+    val mfeUsd: Double,
+    val maeUsd: Double,
+    val profitLocked: Boolean,
+    val closed: Boolean,
+    val won: Boolean?,
+    val pnlUsd: Double?,
+    val diagnosisTags: List<String>,
+)
+
+data class TradeDnaSummary(
+    val totalRecorded: Int = 0,
+    val totalClosedDiagnosed: Int = 0,
+    val minTradesForTweak: Int = 8,
+    val dnaLessons: List<String> = emptyList(),
+    val recentTrades: List<TradeDnaItem> = emptyList(),
+)
+
 data class LearningReport(
     val enabled: Boolean,
     val lastRunUtc: String?,
@@ -103,6 +129,7 @@ data class LearningReport(
     val running: Boolean = false,
     val progressPct: Float = 0f,
     val progressMessage: String = "",
+    val dna: TradeDnaSummary = TradeDnaSummary(),
 )
 
 data class InviteItem(

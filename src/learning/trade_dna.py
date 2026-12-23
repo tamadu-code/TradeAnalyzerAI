@@ -260,10 +260,17 @@ class TradeDNARecorder:
                 for r_txt in reasons:
                     lessons.append(f"{sym}: {r_txt}")
 
+        recent = sorted(
+            self.records.values(),
+            key=lambda r: int(r.get("entry_epoch", 0)),
+            reverse=True,
+        )[:12]
         return {
             "total_recorded": len(self.records),
             "total_closed_diagnosed": len(closed_all),
+            "min_trades_for_tweak": min_trades_per_symbol,
             "diagnosis_counts": dict(tag_counts),
             "symbol_tweaks": symbol_tweaks,
             "dna_lessons": lessons,
+            "recent_dna_trades": recent,
         }

@@ -692,13 +692,17 @@ async def _periodic_autonomous_learning() -> None:
 
 
 async def _profit_lock_watcher() -> None:
-    """Active 6s watcher: protects TP1 winners via Breakeven/Trailing Profit-Lock + tracks Trade DNA MFE/MAE."""
+    """Active 8s watcher: protects TP1 winners via Breakeven/Trailing Profit-Lock + tracks Trade DNA MFE/MAE."""
     while True:
         try:
-            await asyncio.sleep(6)
+            await asyncio.sleep(8)
             if STATE.emergency_stop:
                 continue
             book = await EXECUTOR.get_demo_trades(limit=25)
+            # Share fresh verified snapshot with REST endpoint so UI never competes on WS
+            _DERIV_TRADES_CACHE["ts"] = time.time()
+            _DERIV_TRADES_CACHE["data"] = book
+
             closed_trades = book.get("closed_trades", [])
             sync_closed_demo_trades(closed_trades)
             if LEARNER.dna_recorder.finalize_closed_trades(closed_trades) > 0:
@@ -714,6 +718,24 @@ async def _profit_lock_watcher() -> None:
                 active_cids.add(cid_int)
                 stake = max(0.01, float(tr.get("buy_price", 1.0)))
                 profit = float(tr.get("profit", 0.0))
+
+                # Auto-backfill pre-existing open contracts so Trade DNA always tracks every open position
+                if str(cid_int) not in LEARNER.dna_recorder.records:
+                    sym = str(tr.get("symbol", ""))
+                    sc = SCANNERS.get(sym)
+                    dna_ctx = sc.get_market_dna_context() if sc is not None else {"symbol": sym, "strategy": "live"}
+                    direction = "LONG" if str(tr.get("contract_type", "")).upper() == "MULTUP" else "SHORT"
+                    tp_val = float(tr.get("take_profit_usd") or (stake * 2.0))
+                    LEARNER.dna_recorder.record_entry(
+                        contract_id=cid_int,
+                        symbol=sym,
+                        direction=direction,
+                        stake_usd=stake,
+                        tp_usd=abs(tp_val),
+                        ticket_role="LIVE_TRACKED",
+                        dna_context=dna_ctx,
+                    )
+
                 cur_r = profit / stake
                 peak_r = max(_PROFIT_LOCK_PEAKS.get(cid_int, 0.0), cur_r)
                 _PROFIT_LOCK_PEAKS[cid_int] = peak_r
@@ -1538,6 +1560,8 @@ async def get_deriv_demo_trades(refresh: bool = False) -> dict[str, Any]:
         _DERIV_TRADES_CACHE["data"] = data
         return data
     except Exception as exc:
+        if _DERIV_TRADES_CACHE["data"] is not None:
+            return {**_DERIV_TRADES_CACHE["data"], "stale": True}
         return {"account_id": None, "open_trades": [], "closed_trades": [], "error": str(exc)}
 
 
@@ -1890,6 +1914,8 @@ def get_learning_report() -> dict[str, Any]:
     cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
     trades = collect_trade_history()
     attribution = analyze_trades(trades)
+    live_dna = LEARNER.dna_recorder.compute_dna_tweaks()
+    LEARNER.dna_tweaks = live_dna
     return {
         "enabled": LEARNER.enabled,
         "running": LEARNER.running,
@@ -1899,7 +1925,7 @@ def get_learning_report() -> dict[str, Any]:
         "last_run_utc": LEARNER.last_run_utc,
         "attribution": attribution,
         "live_guardrails": LEARNER.live_guardrails,
-        "dna_tweaks": LEARNER.dna_tweaks,
+        "dna_tweaks": live_dna,
         "profiles": LEARNER.profiles,
         "playbook": _build_plain_english_playbook(attribution, LEARNER.profiles, cfg),
         "history": LEARNER.history[:20],

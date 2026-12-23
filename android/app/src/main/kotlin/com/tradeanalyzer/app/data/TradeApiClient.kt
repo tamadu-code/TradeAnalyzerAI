@@ -218,6 +218,11 @@ class TradeApiClient(
         withContext(Dispatchers.IO) {
             val j = getJson("/api/me/deriv/trades${if (refresh) "?refresh=true" else ""}")
             val oArr = j.optJSONArray("open_trades") ?: JSONArray()
+            val cArr = j.optJSONArray("closed_trades") ?: JSONArray()
+            val errMsg = j.optString("error").ifBlank { j.optString("reason") }
+            if (errMsg.isNotBlank() && oArr.length() == 0 && cArr.length() == 0) {
+                throw IOException(errMsg)
+            }
             val open = (0 until oArr.length()).mapNotNull { i ->
                 val t = oArr.optJSONObject(i) ?: return@mapNotNull null
                 OpenTrade(
@@ -231,7 +236,6 @@ class TradeApiClient(
                     profitPct = t.optDouble("profit_percentage"),
                 )
             }
-            val cArr = j.optJSONArray("closed_trades") ?: JSONArray()
             val closed = (0 until cArr.length()).mapNotNull { i ->
                 val t = cArr.optJSONObject(i) ?: return@mapNotNull null
                 ClosedTrade(
@@ -372,6 +376,36 @@ class TradeApiClient(
             )
         }
 
+        val dnaObj = j.optJSONObject("dna_tweaks") ?: JSONObject()
+        val dnaRecentArr = dnaObj.optJSONArray("recent_dna_trades")
+        val dnaRecent = if (dnaRecentArr == null) emptyList() else (0 until dnaRecentArr.length()).mapNotNull { i ->
+            val o = dnaRecentArr.optJSONObject(i) ?: return@mapNotNull null
+            TradeDnaItem(
+                contractId = o.optString("contract_id"),
+                symbol = o.optString("symbol"),
+                direction = o.optString("direction"),
+                strategy = o.optString("strategy", "unknown"),
+                h4Bias = o.optString("h4_bias", "NEUTRAL"),
+                h1Bias = o.optString("h1_bias", "NEUTRAL"),
+                adx = if (o.isNull("adx")) null else o.optDouble("adx"),
+                rsi = if (o.isNull("rsi")) null else o.optDouble("rsi"),
+                mfeUsd = o.optDouble("mfe_usd", 0.0),
+                maeUsd = o.optDouble("mae_usd", 0.0),
+                profitLocked = o.optBoolean("profit_locked", false),
+                closed = o.optBoolean("closed", false),
+                won = if (o.isNull("won")) null else o.optBoolean("won"),
+                pnlUsd = if (o.isNull("pnl_usd")) null else o.optDouble("pnl_usd"),
+                diagnosisTags = strList(o.optJSONArray("diagnosis_tags")),
+            )
+        }
+        val dnaSummary = TradeDnaSummary(
+            totalRecorded = dnaObj.optInt("total_recorded", 0),
+            totalClosedDiagnosed = dnaObj.optInt("total_closed_diagnosed", 0),
+            minTradesForTweak = dnaObj.optInt("min_trades_for_tweak", 8),
+            dnaLessons = strList(dnaObj.optJSONArray("dna_lessons")),
+            recentTrades = dnaRecent,
+        )
+
         LearningReport(
             enabled = j.optBoolean("enabled", true),
             lastRunUtc = j.optString("last_run_utc").ifBlank { null },
@@ -385,6 +419,7 @@ class TradeApiClient(
             running = j.optBoolean("running", false),
             progressPct = j.optDouble("progress_pct", 0.0).toFloat(),
             progressMessage = j.optString("progress_message"),
+            dna = dnaSummary,
         )
     }
 

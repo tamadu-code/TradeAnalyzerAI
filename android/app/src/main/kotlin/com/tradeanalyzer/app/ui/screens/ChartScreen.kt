@@ -202,6 +202,7 @@ fun ChartScreen(
                 val bgArgb = c.bg.toArgb()
                 val sym = state.selectedSymbol
                 val tf = state.selectedTimeframe
+                val paramKey = "$sym|$tf|$themeStr"
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
@@ -217,23 +218,27 @@ fun ChartScreen(
                                 useWideViewPort = true
                                 loadWithOverviewMode = true
                             }
-                            tag = -1
+                            tag = Pair(0, paramKey)
                             loadUrl("$CHART_EMBED_BASE?symbol=$sym&tf=$tf&theme=$themeStr")
                         }
                     },
                     update = { wv ->
                         wv.setBackgroundColor(if (c.isDark) AndroidColor.parseColor("#0B0E11") else AndroidColor.WHITE)
-                        if (wv.tag != reloadNonce) {
-                            wv.tag = reloadNonce
-                            if (reloadNonce > 0) {
-                                wv.loadUrl("$CHART_EMBED_BASE?symbol=$sym&tf=$tf&theme=$themeStr")
-                                return@AndroidView
-                            }
+                        val prev = wv.tag as? Pair<*, *>
+                        val lastNonce = (prev?.first as? Int) ?: 0
+                        val lastKey = (prev?.second as? String) ?: ""
+                        if (lastNonce != reloadNonce && reloadNonce > 0) {
+                            wv.tag = Pair(reloadNonce, paramKey)
+                            wv.loadUrl("$CHART_EMBED_BASE?symbol=$sym&tf=$tf&theme=$themeStr")
+                            return@AndroidView
                         }
-                        wv.evaluateJavascript(
-                            "window.setChartParams && window.setChartParams('$sym','$tf','$themeStr');",
-                            null,
-                        )
+                        if (lastKey != paramKey) {
+                            wv.tag = Pair(reloadNonce, paramKey)
+                            wv.evaluateJavascript(
+                                "window.setChartParams && window.setChartParams('$sym','$tf','$themeStr');",
+                                null,
+                            )
+                        }
                     },
                 )
             }

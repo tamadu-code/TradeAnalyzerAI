@@ -8,6 +8,7 @@ let candleSeries = null;
 let liveWs = null;
 let priceLines = [];
 let trendlineSeries = [];
+let lastTrendlineSig = "";
 let indicatorSeries = [];
 let oscSeries = [];
 let chartBars = [];
@@ -391,8 +392,25 @@ function ensureTvChart() {
   }
 }
 
+function snapChartBarTime(epoch) {
+  if (!chartBars.length) return null;
+  const first = chartBars[0].time, last = chartBars[chartBars.length - 1].time;
+  if (epoch < first || epoch > last) return null;
+  let lo = 0, hi = chartBars.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (chartBars[mid].time < epoch) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo > 0 && Math.abs(chartBars[lo - 1].time - epoch) < Math.abs(chartBars[lo].time - epoch)) {
+    return chartBars[lo - 1].time;
+  }
+  return chartBars[lo].time;
+}
+
 function updateIndicatorOverlays() {
   if (!tvChart || !window.TTAIndicators) return;
+  const prevRange = tvChart.timeScale().getVisibleLogicalRange();
   indicatorSeries.forEach(s => { try { tvChart.removeSeries(s); } catch { /* ignore */ } });
   indicatorSeries = [];
   if (oscChart) {
@@ -406,52 +424,62 @@ function updateIndicatorOverlays() {
   const I = window.TTAIndicators;
   if (showEma) {
     [[20, "#2979FF"], [50, "#F59E0B"], [200, "#A855F7"]].forEach(([p, col]) => {
-      const d = I.calcEMA(chartBars, p);
-      if (d.length) {
-        const s = tvChart.addLineSeries({ color: col, lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-        s.setData(d);
-        indicatorSeries.push(s);
-      }
+      try {
+        const d = I.calcEMA(chartBars, p);
+        if (d.length) {
+          const s = tvChart.addLineSeries({ color: col, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+          s.setData(d);
+          indicatorSeries.push(s);
+        }
+      } catch { /* ignore */ }
     });
   }
   if (showBB) {
-    const bb = I.calcBollinger(chartBars, 20, 2.0);
-    [[bb.upper, "rgba(41,121,255,0.65)"], [bb.mid, "rgba(132,142,156,0.5)"], [bb.lower, "rgba(41,121,255,0.65)"]].forEach(([d, col]) => {
-      if (d.length) {
-        const s = tvChart.addLineSeries({ color: col, lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-        s.setData(d);
-        indicatorSeries.push(s);
-      }
-    });
+    try {
+      const bb = I.calcBollinger(chartBars, 20, 2.0);
+      [[bb.upper, "rgba(41,121,255,0.65)"], [bb.mid, "rgba(132,142,156,0.5)"], [bb.lower, "rgba(41,121,255,0.65)"]].forEach(([d, col]) => {
+        if (d.length) {
+          const s = tvChart.addLineSeries({ color: col, lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+          s.setData(d);
+          indicatorSeries.push(s);
+        }
+      });
+    } catch { /* ignore */ }
   }
   if (showSuperTrend) {
-    const st = I.calcSuperTrend(chartBars, 10, 3.0);
-    if (st.length) {
-      const s = tvChart.addLineSeries({ lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-      s.setData(st);
-      indicatorSeries.push(s);
-    }
+    try {
+      const st = I.calcSuperTrend(chartBars, 10, 3.0);
+      if (st.length) {
+        const s = tvChart.addLineSeries({ lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+        s.setData(st);
+        indicatorSeries.push(s);
+      }
+    } catch { /* ignore */ }
   }
   if (oscChart && (showRsi || showMacd)) {
-    if (showRsi) {
-      const rsi = I.calcRSI(chartBars, 14);
-      const s = oscChart.addLineSeries({ color: "#A855F7", lineWidth: 1.5, priceLineVisible: false });
-      s.setData(rsi);
-      s.createPriceLine({ price: 70, color: "rgba(242,54,69,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
-      s.createPriceLine({ price: 30, color: "rgba(38,166,154,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
-      oscSeries.push(s);
-    } else if (showMacd) {
-      const m = I.calcMACD(chartBars, 12, 26, 9);
-      const hs = oscChart.addHistogramSeries({ priceLineVisible: false });
-      hs.setData(m.hist);
-      const ms = oscChart.addLineSeries({ color: "#2979FF", lineWidth: 1.5, priceLineVisible: false });
-      ms.setData(m.macd);
-      const ss = oscChart.addLineSeries({ color: "#F59E0B", lineWidth: 1.5, priceLineVisible: false });
-      ss.setData(m.signal);
-      oscSeries.push(hs, ms, ss);
-    }
-    const rng = tvChart.timeScale().getVisibleLogicalRange();
-    if (rng) { try { oscChart.timeScale().setVisibleLogicalRange(rng); } catch { /* ignore */ } }
+    try {
+      if (showRsi) {
+        const rsi = I.calcRSI(chartBars, 14);
+        const s = oscChart.addLineSeries({ color: "#A855F7", lineWidth: 2, priceLineVisible: false });
+        s.setData(rsi);
+        s.createPriceLine({ price: 70, color: "rgba(242,54,69,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+        s.createPriceLine({ price: 30, color: "rgba(38,166,154,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+        oscSeries.push(s);
+      } else if (showMacd) {
+        const m = I.calcMACD(chartBars, 12, 26, 9);
+        const hs = oscChart.addHistogramSeries({ priceLineVisible: false });
+        hs.setData(m.hist);
+        const ms = oscChart.addLineSeries({ color: "#2979FF", lineWidth: 1, priceLineVisible: false });
+        ms.setData(m.macd);
+        const ss = oscChart.addLineSeries({ color: "#F59E0B", lineWidth: 1, priceLineVisible: false });
+        ss.setData(m.signal);
+        oscSeries.push(hs, ms, ss);
+      }
+    } catch { /* ignore */ }
+  }
+  if (prevRange) {
+    try { tvChart.timeScale().setVisibleLogicalRange(prevRange); } catch { /* ignore */ }
+    if (oscChart && (showRsi || showMacd)) { try { oscChart.timeScale().setVisibleLogicalRange(prevRange); } catch { /* ignore */ } }
   }
 }
 
@@ -461,43 +489,52 @@ function updateOhlcHud(candle, precision) {
   hud.textContent = `O ${Number(candle.open).toFixed(precision)}   H ${Number(candle.high).toFixed(precision)}   L ${Number(candle.low).toFixed(precision)}   C ${Number(candle.close).toFixed(precision)}`;
 }
 
-function updateTrendlineOverlays() {
-  if (!tvChart) return;
+function updateTrendlineOverlays(force = false) {
+  if (!tvChart || !chartBars.length) return;
+  const lines = (showTrendlines && latestAnalysis && latestAnalysis.symbol === currentSymbol) ? (latestAnalysis.trendlines || []) : [];
+  const sig = showTrendlines ? `${currentSymbol}|${currentTf}|${JSON.stringify(lines)}` : "OFF";
+  if (!force && sig === lastTrendlineSig) return;
+  lastTrendlineSig = sig;
+
+  const prevRange = tvChart.timeScale().getVisibleLogicalRange();
   trendlineSeries.forEach(s => {
     try { tvChart.removeSeries(s); } catch { /* ignore */ }
   });
   trendlineSeries = [];
 
-  if (!showTrendlines || !latestAnalysis || latestAnalysis.symbol !== currentSymbol) return;
-  const lines = latestAnalysis.trendlines || [];
   lines.forEach(tl => {
-    const t1 = Number(tl.p1_epoch);
-    const p1 = Number(tl.p1_price);
-    const t2 = Number(tl.p2_epoch);
-    const p2 = Number(tl.p2_price);
-    const tEnd = Number(tl.end_epoch);
-    const pEnd = Number(tl.end_price);
-    if (!Number.isFinite(t1) || !Number.isFinite(p1) || !Number.isFinite(tEnd) || !Number.isFinite(pEnd)) return;
-    if (tEnd <= t1) return;
+    try {
+      const t1 = snapChartBarTime(Number(tl.p1_epoch));
+      const tEnd = snapChartBarTime(Number(tl.end_epoch));
+      const p1 = Number(tl.p1_price);
+      const pEnd = Number(tl.end_price);
+      if (t1 === null || tEnd === null || tEnd <= t1 || !Number.isFinite(p1) || !Number.isFinite(pEnd)) return;
 
-    const pts = [{ time: t1, value: p1 }];
-    if (Number.isFinite(t2) && Number.isFinite(p2) && t2 > t1 && t2 < tEnd) {
-      pts.push({ time: t2, value: p2 });
-    }
-    pts.push({ time: tEnd, value: pEnd });
+      const pts = [{ time: t1, value: p1 }];
+      const t2 = snapChartBarTime(Number(tl.p2_epoch));
+      const p2 = Number(tl.p2_price);
+      if (t2 !== null && t2 > t1 && t2 < tEnd && Number.isFinite(p2)) {
+        pts.push({ time: t2, value: p2 });
+      }
+      pts.push({ time: tEnd, value: pEnd });
 
-    const color = tl.kind === "SUPPORT" ? "#26A69A" : "#F23645";
-    const series = tvChart.addLineSeries({
-      color,
-      lineWidth: 2,
-      lineStyle: 0,
-      priceLineVisible: false,
-      lastValueVisible: false,
-      crosshairMarkerVisible: false,
-    });
-    series.setData(pts);
-    trendlineSeries.push(series);
+      const color = tl.kind === "SUPPORT" ? "#26A69A" : "#F23645";
+      const series = tvChart.addLineSeries({
+        color,
+        lineWidth: 2,
+        lineStyle: 0,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+        autoscaleInfoProvider: () => null,
+      });
+      series.setData(pts);
+      trendlineSeries.push(series);
+    } catch { /* ignore */ }
   });
+  if (prevRange) {
+    try { tvChart.timeScale().setVisibleLogicalRange(prevRange); } catch { /* ignore */ }
+  }
 }
 
 function updateSignalPriceLines() {
@@ -609,7 +646,13 @@ function connectLiveChart(symbol, timeframe) {
   liveWs.onmessage = evt => {
     const msg = JSON.parse(evt.data);
     if (msg.type === "history" && candleSeries) {
-      chartBars = msg.candles || [];
+      const seen = new Map();
+      (msg.candles || []).forEach(c => {
+        const t = Number(c.time);
+        if (Number.isFinite(t)) seen.set(t, { time: t, open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close) });
+      });
+      chartBars = Array.from(seen.values()).sort((a, b) => a.time - b.time);
+      lastTrendlineSig = "";
       candleSeries.setData(chartBars);
       const n = chartBars.length;
       if (n > 90) {
@@ -632,13 +675,20 @@ function connectLiveChart(symbol, timeframe) {
       if (wsPill) wsPill.innerHTML = `<span class="dot"></span><span>Live · ${friendlySymbol(symbol)}</span>`;
       renderQuotesList();
     } else if (msg.type === "ohlc" && candleSeries) {
-      candleSeries.update(msg.candle);
-      if (chartBars.length && chartBars[chartBars.length - 1].time === msg.candle.time) {
-        chartBars[chartBars.length - 1] = msg.candle;
-      } else {
-        chartBars.push(msg.candle);
-      }
-      lastPrices[symbol] = msg.candle.close;
+      const c = {
+        time: Number(msg.candle.time),
+        open: Number(msg.candle.open),
+        high: Number(msg.candle.high),
+        low: Number(msg.candle.low),
+        close: Number(msg.candle.close),
+      };
+      if (chartBars.length && c.time < chartBars[chartBars.length - 1].time) return;
+      const isNewBar = chartBars.length > 0 && c.time > chartBars[chartBars.length - 1].time;
+      try { candleSeries.update(c); } catch { /* ignore */ }
+      if (!chartBars.length || isNewBar) chartBars.push(c);
+      else chartBars[chartBars.length - 1] = c;
+      if (isNewBar) updateIndicatorOverlays();
+      lastPrices[symbol] = c.close;
       if (priceEl) priceEl.textContent = msg.candle.close.toFixed(precision);
       updateOhlcHud(msg.candle, precision);
       if (badge) {
@@ -910,6 +960,9 @@ function fmtEpochUtc(ep) {
 async function loadDerivTrades(forceRefresh = false) {
   try {
     const data = await api(`/api/me/deriv/trades${forceRefresh ? "?refresh=true" : ""}`);
+    if (data.error && !data.open_trades?.length && (latestOpenTrades.length || latestClosedTrades.length)) {
+      return; // Preserve last known good positions on transient broker hiccup
+    }
     const open = data.open_trades || [];
     const closed = data.closed_trades || [];
     latestOpenTrades = open;
@@ -1035,6 +1088,38 @@ async function loadLearningReport() {
       runBtn.textContent = isRunning ? `Running (${pct}%)...` : "Run Learning Cycle";
     }
     scheduleLearningPoll(isRunning);
+
+    const dna = data.dna_tweaks || {};
+    const dnaRec = Number(dna.total_recorded || 0);
+    const dnaDiag = Number(dna.total_closed_diagnosed || 0);
+    const dnaBadge = document.getElementById("dnaStatusBadge");
+    if (dnaBadge) dnaBadge.textContent = `${dnaRec} RECORDED · ${dnaDiag} DIAGNOSED`;
+    const dnaListEl = document.getElementById("dnaSummaryList");
+    if (dnaListEl) {
+      const twKeys = Object.keys(dna.symbol_tweaks || {});
+      const recentDna = dna.recent_dna_trades || [];
+      let dnaHtml = `<div class="risk-row"><span>Flight Recorder Status</span><strong>${dnaRec} live trades captured · ${dnaDiag} closed post-mortems</strong></div>`;
+      if (twKeys.length) {
+        twKeys.forEach(sym => {
+          const r = (dna.symbol_tweaks[sym].reasons || []).join(" ");
+          dnaHtml += `<div class="risk-row" style="flex-direction:column;align-items:flex-start;gap:3px;"><strong class="mt5-pos">${friendlySymbol(sym)} Auto-Tweaked</strong><span class="muted" style="font-size:12px;">${r}</span></div>`;
+        });
+      } else {
+        dnaHtml += `<div class="risk-row"><span class="muted">Auto-Tweaks unlock automatically per market after ${dna.min_trades_for_tweak || 8} closed live trades with DNA (currently ${dnaDiag}).</span></div>`;
+      }
+      recentDna.slice(0, 6).forEach(t => {
+        const stTxt = t.closed ? `${t.won ? "WIN" : "LOSS"} $${Number(t.pnl_usd || 0).toFixed(2)}` : `LIVE · Peak +$${Number(t.mfe_usd || 0).toFixed(2)}`;
+        const tags = (t.diagnosis_tags || []).join(", ") || (t.profit_locked ? "PROFIT LOCK ARMED" : "TRACKING LIVE");
+        dnaHtml += `<div class="risk-row" style="flex-direction:column;align-items:flex-start;gap:2px;">
+          <div style="display:flex;justify-content:space-between;width:100%;">
+            <strong>${friendlySymbol(t.symbol)} · ${t.direction === "LONG" ? "BUY" : "SELL"} (${t.strategy})</strong>
+            <span class="mono ${t.closed ? (t.won ? "mt5-pos" : "mt5-neg") : "muted"}">${stTxt}</span>
+          </div>
+          <span class="muted mono" style="font-size:11px;">4H: ${t.h4_bias} · 1H: ${t.h1_bias}${t.adx != null ? ` · ADX ${t.adx}` : ""}${t.rsi != null ? ` · RSI ${t.rsi}` : ""} · ${tags}</span>
+        </div>`;
+      });
+      dnaListEl.innerHTML = dnaHtml;
+    }
 
     const pb = data.playbook || {};
     const coreRules = pb.core_rules || [];
@@ -1770,7 +1855,7 @@ async function init() {
   });
   document.getElementById("toggleTrendlines").addEventListener("change", e => {
     showTrendlines = e.target.checked;
-    updateTrendlineOverlays();
+    updateTrendlineOverlays(true);
   });
   document.getElementById("toggleEma").addEventListener("change", e => {
     showEma = e.target.checked;
