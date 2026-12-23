@@ -62,7 +62,7 @@ import com.tradeanalyzer.app.ui.theme.TradeAnalyzerTheme
 fun SafetyScreen(
     state: AppUiState,
     onSetTheme: (ThemeMode) -> Unit,
-    onSaveSettings: (riskPct: Double, riskMode: String, riskUsd: Double, telegramChatId: String) -> Unit,
+    onSaveSettings: (riskPct: Double, riskMode: String, riskUsd: Double, targetRr: Double, telegramChatId: String) -> Unit,
     onSwitchTradingAccountMode: (mode: String, confirmReal: Boolean) -> Unit,
     onStartDerivOAuth: (mode: String, onLaunchUrl: (String) -> Unit) -> Unit,
     onConnectBroker: (pat: String, appId: String, mode: String) -> Unit,
@@ -82,6 +82,10 @@ fun SafetyScreen(
         mutableStateOf(
             if ((user?.riskUsd ?: 0.0) > 0.0) "%.2f".format(user!!.riskUsd).trimEnd('0').trimEnd('.') else "2"
         )
+    }
+    var targetRrText by remember(user?.targetRr) {
+        val rr = (user?.targetRr ?: 2.0).coerceIn(1.5, 4.0)
+        mutableStateOf("%.2f".format(rr).trimEnd('0').trimEnd('.'))
     }
     var telegramId by remember(user?.telegramChatId) { mutableStateOf(user?.telegramChatId ?: "") }
     var brokerMode by remember(user?.accountMode) { mutableStateOf(if (user?.accountMode == "real") "real" else "demo") }
@@ -203,13 +207,16 @@ fun SafetyScreen(
                     (user?.derivBalance ?: 100.0).coerceAtLeast(100.0)
                 }
                 val parsedUsd = riskUsdText.toDoubleOrNull() ?: 2.0
+                val parsedRr = (targetRrText.toDoubleOrNull() ?: 2.0).coerceIn(1.5, 4.0)
                 val shield = PlainEnglish.computeLocalRiskShield(
                     balance = liveBal,
                     riskPct = riskPct,
                     riskMode = riskMode,
                     riskUsd = parsedUsd,
                     isOwner = isOwner,
+                    targetRr = parsedRr,
                 )
+                val rrLabel = "1:${"%.2f".format(shield.targetRr).trimEnd('0').trimEnd('.')}"
                 Mt5SectionBar(
                     title = "Auto-Calculated Safety Shield",
                     trailing = { Mt5TagPill(text = "LOCKED ON", color = c.mt5Green) },
@@ -225,7 +232,7 @@ fun SafetyScreen(
                         c.mt5Blue,
                     )
                     Mt5KvRow(
-                        "1:2 Profit Goal",
+                        "$rrLabel Profit Goal",
                         "+$${"%.2f".format(shield.defaultTargetUsd)} (Guard @ +$${"%.2f".format(shield.momentumWatchUsd)})",
                         c.mt5Green,
                     )
@@ -305,12 +312,14 @@ fun SafetyScreen(
                     (user?.derivBalance ?: 100.0).coerceAtLeast(100.0)
                 }
                 val parsedUsd = riskUsdText.toDoubleOrNull() ?: 2.0
+                val parsedRr = (targetRrText.toDoubleOrNull() ?: 2.0).coerceIn(1.5, 4.0)
                 val previewShield = PlainEnglish.computeLocalRiskShield(
                     balance = liveBal,
                     riskPct = riskPct,
                     riskMode = riskMode,
                     riskUsd = parsedUsd,
                     isOwner = isOwner,
+                    targetRr = parsedRr,
                 )
                 Mt5SectionBar(title = "Personal Risk & Alerts")
                 Column(
@@ -429,6 +438,41 @@ fun SafetyScreen(
                         }
                     }
 
+                    Text(
+                        text = "Profit Goal (Risk : Reward)",
+                        color = c.textMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf("1.5" to "1:1.5", "2" to "1:2", "2.5" to "1:2.5", "3" to "1:3").forEach { (valStr, lbl) ->
+                            val active = (targetRrText.toDoubleOrNull() ?: 2.0) == valStr.toDouble()
+                            Button(
+                                onClick = { targetRrText = valStr },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (active) c.mt5Blue else c.surfaceElevated,
+                                    contentColor = if (active) Color.White else c.textPrimary,
+                                ),
+                                shape = RoundedCornerShape(4.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) { Text(lbl, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = targetRrText,
+                        onValueChange = { targetRrText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                        label = { Text("Custom Reward Ratio (1.5 – 4.0) · Target +$${"%.2f".format(previewShield.defaultTargetUsd)}") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        colors = fieldColors,
+                        shape = RoundedCornerShape(5.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
                     OutlinedTextField(
                         value = telegramId,
                         onValueChange = { telegramId = it },
@@ -442,7 +486,8 @@ fun SafetyScreen(
                     Button(
                         onClick = {
                             val usdVal = (riskUsdText.toDoubleOrNull() ?: 2.0).coerceAtLeast(1.0)
-                            onSaveSettings(riskPct, riskMode, usdVal, telegramId)
+                            val rrVal = (targetRrText.toDoubleOrNull() ?: 2.0).coerceIn(1.5, 4.0)
+                            onSaveSettings(riskPct, riskMode, usdVal, rrVal, telegramId)
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = c.mt5Blue,
@@ -734,7 +779,7 @@ private fun SafetyPreviewDark() {
                 ),
             ),
             onSetTheme = {},
-            onSaveSettings = { _, _, _, _ -> },
+            onSaveSettings = { _, _, _, _, _ -> },
             onSwitchTradingAccountMode = { _, _ -> },
             onStartDerivOAuth = { _, _ -> },
             onConnectBroker = { _, _, _ -> },

@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS users (
     risk_pct DOUBLE PRECISION NOT NULL DEFAULT 0.5 CHECK (risk_pct >= 0.25 AND risk_pct <= 2.0),
     risk_mode TEXT NOT NULL DEFAULT 'pct',
     risk_usd DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    target_rr DOUBLE PRECISION NOT NULL DEFAULT 2.0,
     execution_mode TEXT NOT NULL DEFAULT 'Demo Autonomous',
     account_mode TEXT NOT NULL DEFAULT 'demo',
     deriv_account_id TEXT,
@@ -133,6 +134,7 @@ CREATE TABLE IF NOT EXISTS users (
     risk_pct REAL NOT NULL DEFAULT 0.5 CHECK (risk_pct >= 0.25 AND risk_pct <= 2.0),
     risk_mode TEXT NOT NULL DEFAULT 'pct',
     risk_usd REAL NOT NULL DEFAULT 0.0,
+    target_rr REAL NOT NULL DEFAULT 2.0,
     execution_mode TEXT NOT NULL DEFAULT 'Demo Autonomous',
     account_mode TEXT NOT NULL DEFAULT 'demo',
     deriv_account_id TEXT,
@@ -206,10 +208,11 @@ class AuthStore:
                         cur.execute("ALTER TABLE users ADD CONSTRAINT users_risk_pct_check CHECK (risk_pct >= 0.25 AND risk_pct <= 2.0)")
                     except Exception:
                         pass
-                    # Non-destructive column upgrades for personalized Fixed-$ Risk Shield
+                    # Non-destructive column upgrades for personalized Fixed-$ Risk Shield & Custom R:R
                     try:
                         cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS risk_mode TEXT NOT NULL DEFAULT 'pct'")
                         cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS risk_usd DOUBLE PRECISION NOT NULL DEFAULT 0.0")
+                        cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS target_rr DOUBLE PRECISION NOT NULL DEFAULT 2.0")
                     except Exception:
                         pass
             else:
@@ -219,6 +222,8 @@ class AuthStore:
                     conn.execute("ALTER TABLE users ADD COLUMN risk_mode TEXT NOT NULL DEFAULT 'pct'")
                 if "risk_usd" not in cols:
                     conn.execute("ALTER TABLE users ADD COLUMN risk_usd REAL NOT NULL DEFAULT 0.0")
+                if "target_rr" not in cols:
+                    conn.execute("ALTER TABLE users ADD COLUMN target_rr REAL NOT NULL DEFAULT 2.0")
                 conn.commit()
 
     def _row_to_public_user(self, row: Any) -> dict[str, Any]:
@@ -238,6 +243,7 @@ class AuthStore:
             "risk_pct": float(d["risk_pct"]),
             "risk_mode": str(d.get("risk_mode") or "pct"),
             "risk_usd": round(float(d.get("risk_usd") or 0.0), 2),
+            "target_rr": round(max(1.5, min(4.0, float(d.get("target_rr") or 2.0))), 2),
             "execution_mode": d["execution_mode"],
             "account_mode": d["account_mode"] or "demo",
             "deriv_account_id": d.get("deriv_account_id"),
@@ -395,6 +401,7 @@ class AuthStore:
         risk_pct: float | None = None,
         risk_mode: str | None = None,
         risk_usd: float | None = None,
+        target_rr: float | None = None,
         execution_mode: str | None = None,
         telegram_chat_id: str | None = None,
     ) -> dict[str, Any] | None:
@@ -416,6 +423,9 @@ class AuthStore:
         if risk_usd is not None:
             fields.append(f"risk_usd = {p}")
             values.append(round(max(0.0, min(500.0, float(risk_usd))), 2))
+        if target_rr is not None:
+            fields.append(f"target_rr = {p}")
+            values.append(round(max(1.5, min(4.0, float(target_rr))), 2))
         if execution_mode is not None:
             fields.append(f"execution_mode = {p}")
             values.append(execution_mode)

@@ -75,6 +75,7 @@ fun TradeScreen(
         riskMode = user?.riskMode ?: "pct",
         riskUsd = user?.riskUsd ?: 0.0,
         isOwner = isOwner,
+        targetRr = user?.targetRr ?: 2.0,
     )
     val openPnl = state.openTrades.sumOf { it.profit }
     val liveEquity = acc.balance + openPnl
@@ -327,8 +328,9 @@ fun TradeScreen(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
+                    val rrTxt = "1:${"%.2f".format(shield.targetRr).trimEnd('0').trimEnd('.')}"
                     Text(
-                        text = "Auto-Shield: Risk $${"%.2f".format(shield.riskPerTradeUsd)} -> Target +$${"%.2f".format(shield.defaultTargetUsd)} (1:2) · Momentum Guard arms at +$${"%.2f".format(shield.momentumWatchUsd)} · Max ${shield.maxOpenTrades} open · Daily Cap -$${"%.2f".format(shield.dailyLossLockUsd)}.",
+                        text = "Auto-Shield: Risk $${"%.2f".format(shield.riskPerTradeUsd)} -> Target +$${"%.2f".format(shield.defaultTargetUsd)} ($rrTxt) · Momentum Guard arms at +$${"%.2f".format(shield.momentumWatchUsd)} · Max ${shield.maxOpenTrades} open · Daily Cap -$${"%.2f".format(shield.dailyLossLockUsd)}.",
                         color = c.textMuted,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
@@ -525,7 +527,7 @@ private fun Mt5OpenPositionRow(
                 )
             } else {
                 Text(
-                    text = "Trailing arms +$${"%.2f".format(trade.buyPrice)} · Momentum Guard +$${"%.2f".format(trade.buyPrice * 1.5)}",
+                    text = "Trailing arms +$${"%.2f".format(trade.buyPrice)} · Momentum Guard +$${"%.2f".format(trade.buyPrice * trade.momentumGuardR)}",
                     color = c.textMuted,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,

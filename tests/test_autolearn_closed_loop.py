@@ -767,7 +767,42 @@ def test_auth_store_persists_risk_mode_and_fixed_usd(tmp_path: Path) -> None:
     assert u["risk_mode"] == "pct"
     assert u["risk_usd"] == 0.0
 
-    updated = store.update_user_settings(u["id"], risk_mode="fixed_usd", risk_usd=3.0)
+    updated = store.update_user_settings(u["id"], risk_mode="fixed_usd", risk_usd=3.0, target_rr=3.0)
     assert updated is not None
     assert updated["risk_mode"] == "fixed_usd"
     assert updated["risk_usd"] == 3.0
+    assert updated["target_rr"] == 3.0
+
+    # Clamp out-of-range target_rr safely into [1.5, 4.0]
+    clamped_low = store.update_user_settings(u["id"], target_rr=0.5)
+    assert clamped_low is not None and clamped_low["target_rr"] == 1.5
+    clamped_high = store.update_user_settings(u["id"], target_rr=9.0)
+    assert clamped_high is not None and clamped_high["target_rr"] == 4.0
+
+
+def test_custom_target_rr_scales_shield_and_momentum_guard() -> None:
+    from src.api.server import compute_auto_risk_shield, should_close_failing_momentum
+
+    # Custom 1:3 on $100 risking $2 -> $6 target, Momentum Guard arms at 75% = +2.25R ($4.50)
+    s3 = compute_auto_risk_shield(balance=100.0, risk_pct=2.0, risk_mode="pct", role="owner", target_rr=3.0)
+    assert s3["target_rr"] == 3.0
+    assert s3["default_target_usd"] == 6.0
+    assert s3["momentum_watch_r"] == 2.25
+    assert s3["momentum_watch_usd"] == 4.5
+
+    # Custom 1:1.5 on $100 risking $2 -> $3 target, Momentum Guard arms at +1.15R ($2.30)
+    s15 = compute_auto_risk_shield(balance=100.0, risk_pct=2.0, risk_mode="pct", role="owner", target_rr=1.5)
+    assert s15["target_rr"] == 1.5
+    assert s15["default_target_usd"] == 3.0
+    assert s15["momentum_watch_r"] == 1.15
+
+    bearish_ind = {"total_votes": 5, "bull_votes": 1, "bear_votes": 4, "supertrend": "DOWN"}
+    # On 1:3, peak +1.80R is BELOW +2.25R -> does NOT close early
+    c_early, _ = should_close_failing_momentum(cur_r=1.70, peak_r=1.80, direction="LONG", ind_summary=bearish_ind, target_rr=3.0)
+    assert c_early is False
+    # On 1:3, peak +2.35R / cur +2.10R with 4/5 flipped -> closes in profit!
+    c_hit, _ = should_close_failing_momentum(cur_r=2.10, peak_r=2.35, direction="LONG", ind_summary=bearish_ind, target_rr=3.0)
+    assert c_hit is True
+    # On 1:1.5, peak +1.25R / cur +1.05R with 4/5 flipped -> closes in profit!
+    c_fast, _ = should_close_failing_momentum(cur_r=1.05, peak_r=1.25, direction="LONG", ind_summary=bearish_ind, target_rr=1.5)
+    assert c_fast is True

@@ -16,6 +16,7 @@ data class UserProfile(
     val telegramChatId: String?,
     val riskMode: String = "pct",
     val riskUsd: Double = 0.0,
+    val targetRr: Double = 2.0,
 ) {
     val isOwner: Boolean get() = role == "owner"
     val initials: String
@@ -42,7 +43,9 @@ data class RiskShieldSummary(
     val maxDrawdownKillPct: Double = 10.0,
     val maxDrawdownKillUsd: Double = 10.0,
     val maxOpenTrades: Int = 3,
+    val targetRr: Double = 2.0,
     val defaultTargetUsd: Double = 2.0,
+    val momentumWatchR: Double = 1.5,
     val momentumWatchUsd: Double = 1.5,
     val highRiskWarning: String? = null,
 )
@@ -68,6 +71,7 @@ data class OpenTrade(
     val profitPct: Double,
     val trailingActive: Boolean = false,
     val momentumGuardActive: Boolean = false,
+    val momentumGuardR: Double = 1.5,
     val trailingFloorUsd: Double? = null,
     val trailingPeakUsd: Double? = null,
 )
@@ -303,12 +307,15 @@ object PlainEnglish {
         riskMode: String,
         riskUsd: Double,
         isOwner: Boolean,
+        targetRr: Double = 2.0,
     ): RiskShieldSummary {
         val bal = balance.coerceAtLeast(0.0)
         val mode = if (riskMode.equals("fixed_usd", ignoreCase = true)) "fixed_usd" else "pct"
         val maxPct = if (isOwner) 2.0 else 1.0
         val clampedPct = riskPct.coerceIn(0.25, maxPct)
         val reqUsd = riskUsd.coerceAtLeast(0.0)
+        val rr = targetRr.coerceIn(1.5, 4.0)
+        val watchR = (rr * 0.75).coerceAtLeast(1.15)
         val maxFixed = if (bal > 0.0) (bal * 0.06).coerceAtLeast(1.0) else reqUsd.coerceAtLeast(1.0)
 
         var actualUsd: Double
@@ -354,8 +361,10 @@ object PlainEnglish {
             maxDrawdownKillPct = ddPct,
             maxDrawdownKillUsd = ddUsd,
             maxOpenTrades = maxOpen,
-            defaultTargetUsd = actualUsd * 2.0,
-            momentumWatchUsd = actualUsd * 1.5,
+            targetRr = rr,
+            defaultTargetUsd = actualUsd * rr,
+            momentumWatchR = watchR,
+            momentumWatchUsd = actualUsd * watchR,
             highRiskWarning = warn,
         )
     }

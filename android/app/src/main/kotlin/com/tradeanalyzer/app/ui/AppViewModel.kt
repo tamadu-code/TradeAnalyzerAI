@@ -439,19 +439,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveMySettings(riskPct: Double, riskMode: String, riskUsd: Double, telegramId: String) {
+    fun saveMySettings(riskPct: Double, riskMode: String, riskUsd: Double, targetRr: Double, telegramId: String) {
         viewModelScope.launch {
             try {
+                val cleanRr = targetRr.coerceIn(1.5, 4.0)
                 val updated = api.updateMySettings(
                     riskPct = riskPct,
                     riskMode = riskMode,
                     riskUsd = if (riskMode == "fixed_usd") riskUsd else 0.0,
+                    targetRr = cleanRr,
                     telegramChatId = telegramId,
                 )
+                val rrTxt = "1:${"%.1f".format(updated.targetRr).removeSuffix(".0")}"
                 val summary = if (updated.riskMode == "fixed_usd" && updated.riskUsd > 0.0) {
-                    "Saved! Fixed $${"%.2f".format(updated.riskUsd)}/trade (auto-shields updated)."
+                    "Saved! Fixed $${"%.2f".format(updated.riskUsd)}/trade · Target $rrTxt."
                 } else {
-                    "Saved! Risk set to ${updated.riskPct}% per trade (auto-shields updated)."
+                    "Saved! Risk ${updated.riskPct}%/trade · Target $rrTxt."
                 }
                 _ui.update { it.copy(user = updated, bannerMessage = summary) }
                 refreshDashboard(forceRefresh = true)

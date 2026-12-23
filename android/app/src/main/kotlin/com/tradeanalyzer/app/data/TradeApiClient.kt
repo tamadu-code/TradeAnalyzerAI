@@ -111,6 +111,7 @@ class TradeApiClient(
             telegramChatId = j.optString("telegram_chat_id").ifBlank { null },
             riskMode = j.optString("risk_mode", "pct").ifBlank { "pct" },
             riskUsd = j.optDouble("risk_usd", 0.0),
+            targetRr = j.optDouble("target_rr", 2.0).coerceIn(1.5, 4.0),
         )
     }
 
@@ -128,7 +129,9 @@ class TradeApiClient(
             maxDrawdownKillPct = s.optDouble("max_drawdown_kill_pct", 10.0),
             maxDrawdownKillUsd = s.optDouble("max_drawdown_kill_usd", 10.0),
             maxOpenTrades = s.optInt("max_open_trades", 3),
+            targetRr = s.optDouble("target_rr", s.optDouble("default_rr", 2.0)),
             defaultTargetUsd = s.optDouble("default_target_usd", 2.0),
+            momentumWatchR = s.optDouble("momentum_watch_r", 1.5),
             momentumWatchUsd = s.optDouble("momentum_watch_usd", 1.5),
             highRiskWarning = if (s.isNull("high_risk_warning")) null else s.optString("high_risk_warning").ifBlank { null },
         )
@@ -279,6 +282,7 @@ class TradeApiClient(
                     profitPct = t.optDouble("profit_percentage"),
                     trailingActive = t.optBoolean("trailing_active", false),
                     momentumGuardActive = t.optBoolean("momentum_guard_active", false),
+                    momentumGuardR = t.optDouble("momentum_guard_r", 1.5),
                     trailingFloorUsd = if (t.isNull("trailing_floor_usd")) null else t.optDouble("trailing_floor_usd"),
                     trailingPeakUsd = if (t.isNull("trailing_peak_usd")) null else t.optDouble("trailing_peak_usd"),
                 )
@@ -364,6 +368,7 @@ class TradeApiClient(
         riskPct: Double? = null,
         riskMode: String? = null,
         riskUsd: Double? = null,
+        targetRr: Double? = null,
         executionMode: String? = null,
         telegramChatId: String? = null,
     ): UserProfile = withContext(Dispatchers.IO) {
@@ -372,6 +377,7 @@ class TradeApiClient(
         if (riskPct != null) body.put("risk_pct", riskPct)
         if (riskMode != null) body.put("risk_mode", riskMode)
         if (riskUsd != null) body.put("risk_usd", riskUsd)
+        if (targetRr != null) body.put("target_rr", targetRr)
         if (executionMode != null) body.put("execution_mode", executionMode)
         if (telegramChatId != null) body.put("telegram_chat_id", telegramChatId)
         val j = postJson("/api/me/settings", body)
