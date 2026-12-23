@@ -51,6 +51,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tradeanalyzer.app.data.PlainEnglish
 import com.tradeanalyzer.app.data.UserProfile
 import com.tradeanalyzer.app.ui.AppUiState
 import com.tradeanalyzer.app.ui.theme.LocalBrandColors
@@ -61,7 +62,7 @@ import com.tradeanalyzer.app.ui.theme.TradeAnalyzerTheme
 fun SafetyScreen(
     state: AppUiState,
     onSetTheme: (ThemeMode) -> Unit,
-    onSaveSettings: (riskPct: Double, telegramChatId: String) -> Unit,
+    onSaveSettings: (riskPct: Double, riskMode: String, riskUsd: Double, telegramChatId: String) -> Unit,
     onSwitchTradingAccountMode: (mode: String, confirmReal: Boolean) -> Unit,
     onStartDerivOAuth: (mode: String, onLaunchUrl: (String) -> Unit) -> Unit,
     onConnectBroker: (pat: String, appId: String, mode: String) -> Unit,
@@ -75,7 +76,13 @@ fun SafetyScreen(
     val user = state.user
     val isOwner = user?.isOwner == true
 
+    var riskMode by remember(user?.riskMode) { mutableStateOf(if (user?.riskMode == "fixed_usd") "fixed_usd" else "pct") }
     var riskPct by remember(user?.riskPct) { mutableDoubleStateOf(user?.riskPct ?: 1.0) }
+    var riskUsdText by remember(user?.riskUsd) {
+        mutableStateOf(
+            if ((user?.riskUsd ?: 0.0) > 0.0) "%.2f".format(user!!.riskUsd).trimEnd('0').trimEnd('.') else "2"
+        )
+    }
     var telegramId by remember(user?.telegramChatId) { mutableStateOf(user?.telegramChatId ?: "") }
     var brokerMode by remember(user?.accountMode) { mutableStateOf(if (user?.accountMode == "real") "real" else "demo") }
     var showManualToken by remember { mutableStateOf(false) }
@@ -188,10 +195,23 @@ fun SafetyScreen(
                 HorizontalDivider(color = c.border, thickness = 1.dp)
             }
 
-            // 2. Permanent Safety Shield (Locked)
+            // 2. Auto-Calculated Safety Shield (Personalized to Balance & Risk)
             item {
+                val liveBal = if (state.account.connected && state.account.balance > 0.0) {
+                    state.account.balance
+                } else {
+                    (user?.derivBalance ?: 100.0).coerceAtLeast(100.0)
+                }
+                val parsedUsd = riskUsdText.toDoubleOrNull() ?: 2.0
+                val shield = PlainEnglish.computeLocalRiskShield(
+                    balance = liveBal,
+                    riskPct = riskPct,
+                    riskMode = riskMode,
+                    riskUsd = parsedUsd,
+                    isOwner = isOwner,
+                )
                 Mt5SectionBar(
-                    title = "Permanent Safety Shield",
+                    title = "Auto-Calculated Safety Shield",
                     trailing = { Mt5TagPill(text = "LOCKED ON", color = c.mt5Green) },
                 )
                 Column(
@@ -199,10 +219,27 @@ fun SafetyScreen(
                         .fillMaxWidth()
                         .padding(vertical = 6.dp),
                 ) {
-                    Mt5KvRow("Max Risk / Trade", "Up to 2.0% ($2 on $100)", c.mt5Blue)
-                    Mt5KvRow("Daily Loss Pause", "Auto-stops at 3x risk", c.mt5Red)
-                    Mt5KvRow("Total Kill-Switch", "Full stop at 10x risk", c.mt5Red)
-                    Mt5KvRow("TP1 Profit-Lock", "Breakeven + Split TP1/TP2", c.mt5Green)
+                    Mt5KvRow(
+                        "Risk / Trade",
+                        "$${"%.2f".format(shield.riskPerTradeUsd)} (${"%.1f".format(shield.effectiveRiskPct)}%)",
+                        c.mt5Blue,
+                    )
+                    Mt5KvRow(
+                        "1:2 Profit Goal",
+                        "+$${"%.2f".format(shield.defaultTargetUsd)} (Guard @ +$${"%.2f".format(shield.momentumWatchUsd)})",
+                        c.mt5Green,
+                    )
+                    Mt5KvRow(
+                        "Auto Daily Cap",
+                        "-$${"%.2f".format(shield.dailyLossLockUsd)} (-${"%.1f".format(shield.dailyLossLockPct)}%)",
+                        c.mt5Red,
+                    )
+                    Mt5KvRow(
+                        "Account Kill-Switch",
+                        "-$${"%.2f".format(shield.maxDrawdownKillUsd)} (-${"%.1f".format(shield.maxDrawdownKillPct)}%)",
+                        c.mt5Red,
+                    )
+                    Mt5KvRow("Max Open Trades", "${shield.maxOpenTrades} simultaneous", c.textPrimary)
                 }
                 HorizontalDivider(color = c.border, thickness = 1.dp)
             }
@@ -262,6 +299,19 @@ fun SafetyScreen(
 
             // 3. Personal Risk & Telegram Alerts
             item {
+                val liveBal = if (state.account.connected && state.account.balance > 0.0) {
+                    state.account.balance
+                } else {
+                    (user?.derivBalance ?: 100.0).coerceAtLeast(100.0)
+                }
+                val parsedUsd = riskUsdText.toDoubleOrNull() ?: 2.0
+                val previewShield = PlainEnglish.computeLocalRiskShield(
+                    balance = liveBal,
+                    riskPct = riskPct,
+                    riskMode = riskMode,
+                    riskUsd = parsedUsd,
+                    isOwner = isOwner,
+                )
                 Mt5SectionBar(title = "Personal Risk & Alerts")
                 Column(
                     modifier = Modifier
@@ -269,34 +319,114 @@ fun SafetyScreen(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        RiskOptionCard(
-                            title = "Balanced",
-                            pctText = "0.50%",
-                            subtitle = "Gentle",
-                            selected = riskPct == 0.5,
-                            onClick = { riskPct = 0.5 },
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { riskMode = "pct" },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (riskMode == "pct") c.mt5Blue else c.surfaceElevated,
+                                contentColor = if (riskMode == "pct") Color.White else c.textPrimary,
+                            ),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier.weight(1f),
-                        )
-                        RiskOptionCard(
-                            title = "Standard",
-                            pctText = "1.00%",
-                            subtitle = "$1 / $100",
-                            selected = riskPct == 1.0,
-                            onClick = { riskPct = 1.0 },
+                        ) { Text("% of Balance", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        Button(
+                            onClick = { riskMode = "fixed_usd" },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (riskMode == "fixed_usd") c.mt5Blue else c.surfaceElevated,
+                                contentColor = if (riskMode == "fixed_usd") Color.White else c.textPrimary,
+                            ),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier.weight(1f),
+                        ) { Text("Fixed $ / Trade", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    }
+
+                    if (riskMode == "pct") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            RiskOptionCard(
+                                title = "Balanced",
+                                pctText = "0.50%",
+                                subtitle = "Gentle",
+                                selected = riskPct == 0.5,
+                                onClick = { riskPct = 0.5 },
+                                modifier = Modifier.weight(1f),
+                            )
+                            RiskOptionCard(
+                                title = "Standard",
+                                pctText = "1.00%",
+                                subtitle = "$1 / $100",
+                                selected = riskPct == 1.0,
+                                onClick = { riskPct = 1.0 },
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isOwner) {
+                                RiskOptionCard(
+                                    title = "Active",
+                                    pctText = "2.00%",
+                                    subtitle = "$2 / $100",
+                                    selected = riskPct == 2.0,
+                                    onClick = { riskPct = 2.0 },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                RiskOptionCard(
+                                    title = "Safe",
+                                    pctText = "0.25%",
+                                    subtitle = "Ultra Safe",
+                                    selected = riskPct == 0.25,
+                                    onClick = { riskPct = 0.25 },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf("1", "2", "3", "5").forEach { preset ->
+                                val active = riskUsdText.trim() == preset
+                                Button(
+                                    onClick = { riskUsdText = preset },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (active) c.mt5Green else c.surfaceElevated,
+                                        contentColor = if (active) Color.White else c.textPrimary,
+                                    ),
+                                    shape = RoundedCornerShape(4.dp),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("$$preset", fontSize = 12.5.sp, fontWeight = FontWeight.Bold) }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = riskUsdText,
+                            onValueChange = { riskUsdText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                            label = { Text("Fixed Risk Per Trade ($) — max 6% ($${"%.2f".format(previewShield.maxFixedUsd)})") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            colors = fieldColors,
+                            shape = RoundedCornerShape(5.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         )
-                        RiskOptionCard(
-                            title = "Split TP1/2",
-                            pctText = "2.00%",
-                            subtitle = "$2 / $100",
-                            selected = riskPct == 2.0,
-                            onClick = { riskPct = 2.0 },
-                            modifier = Modifier.weight(1f),
-                        )
+                    }
+
+                    if (!previewShield.highRiskWarning.isNullOrBlank()) {
+                        Surface(
+                            color = c.amber.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(5.dp),
+                            border = BorderStroke(1.dp, c.amber.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = previewShield.highRiskWarning,
+                                color = c.amber,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
                     }
 
                     OutlinedTextField(
@@ -310,7 +440,10 @@ fun SafetyScreen(
                     )
 
                     Button(
-                        onClick = { onSaveSettings(riskPct, telegramId) },
+                        onClick = {
+                            val usdVal = (riskUsdText.toDoubleOrNull() ?: 2.0).coerceAtLeast(1.0)
+                            onSaveSettings(riskPct, riskMode, usdVal, telegramId)
+                        },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = c.mt5Blue,
                             contentColor = Color.White,
@@ -601,7 +734,7 @@ private fun SafetyPreviewDark() {
                 ),
             ),
             onSetTheme = {},
-            onSaveSettings = { _, _ -> },
+            onSaveSettings = { _, _, _, _ -> },
             onSwitchTradingAccountMode = { _, _ -> },
             onStartDerivOAuth = { _, _ -> },
             onConnectBroker = { _, _, _ -> },

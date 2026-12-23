@@ -698,3 +698,76 @@ def test_ask_me_first_expiry_and_price_drift_guard() -> None:
     # 4. Price crossed Stop Loss -> blocked!
     ok_sl, err_sl = validate_pending_approval(sig, current_price=89.5, now_epoch=1900)
     assert ok_sl is False and "INVALIDATED" in (err_sl or "")
+
+
+def test_auto_risk_shield_fixed_usd_and_pct_modes() -> None:
+    from src.api.server import compute_auto_risk_shield
+
+    # 1. $50 account risking $3 fixed (6%) -> daily cap 15% ($7.50), kill-switch 30% ($15), max 2 open
+    s50 = compute_auto_risk_shield(balance=50.0, risk_pct=1.0, risk_mode="fixed_usd", risk_usd=3.0, role="friend")
+    assert s50["risk_per_trade_usd"] == 3.0
+    assert s50["effective_risk_pct"] == 6.0
+    assert s50["was_capped"] is False
+    assert s50["daily_loss_lock_pct"] == 15.0
+    assert s50["daily_loss_lock_usd"] == 7.5
+    assert s50["max_drawdown_kill_pct"] == 30.0
+    assert s50["max_drawdown_kill_usd"] == 15.0
+    assert s50["max_open_trades"] == 2
+    assert s50["default_target_usd"] == 6.0
+    assert s50["momentum_watch_usd"] == 4.5
+    assert s50["high_risk_warning"] is not None
+
+    # 2. $50 account requesting $20 fixed -> dynamically capped at 6% ($3.00)
+    s50_cap = compute_auto_risk_shield(balance=50.0, risk_pct=1.0, risk_mode="fixed_usd", risk_usd=20.0, role="friend")
+    assert s50_cap["risk_per_trade_usd"] == 3.0
+    assert s50_cap["was_capped"] is True
+
+    # 3. $100 owner at 2% -> $2.00 risk, 6% ($6) daily cap, 20% ($20) kill-switch, max 3 open
+    s100 = compute_auto_risk_shield(balance=100.0, risk_pct=2.0, risk_mode="pct", risk_usd=0.0, role="owner")
+    assert s100["risk_per_trade_usd"] == 2.0
+    assert s100["daily_loss_lock_pct"] == 6.0
+    assert s100["daily_loss_lock_usd"] == 6.0
+    assert s100["max_drawdown_kill_pct"] == 20.0
+    assert s100["max_open_trades"] == 3
+    assert s100["high_risk_warning"] is None
+
+    # 4. $1,000 account at 1% -> $10 risk, 3% ($30) daily cap, 10% ($100) kill-switch, max 5 open
+    s1000 = compute_auto_risk_shield(balance=1000.0, risk_pct=1.0, risk_mode="pct", risk_usd=0.0, role="owner")
+    assert s1000["risk_per_trade_usd"] == 10.0
+    assert s1000["daily_loss_lock_pct"] == 3.0
+    assert s1000["max_drawdown_kill_pct"] == 10.0
+    assert s1000["max_open_trades"] == 5
+
+
+def test_failing_momentum_profit_exit_only_activates_above_1_5r() -> None:
+    from src.api.server import should_close_failing_momentum
+
+    bearish_ind = {"total_votes": 5, "bull_votes": 1, "bear_votes": 4, "supertrend": "DOWN"}
+    bullish_ind = {"total_votes": 5, "bull_votes": 4, "bear_votes": 1, "supertrend": "UP"}
+
+    # Below +1.50R -> NEVER panics even if 4/5 indicators flip
+    close_early, _ = should_close_failing_momentum(cur_r=1.20, peak_r=1.40, direction="LONG", ind_summary=bearish_ind)
+    assert close_early is False
+
+    # Above +1.50R with strong trend still intact -> let runner continue to 1:2!
+    close_ok, _ = should_close_failing_momentum(cur_r=1.60, peak_r=1.65, direction="LONG", ind_summary=bullish_ind)
+    assert close_ok is False
+
+    # Above +1.50R ($3+ on $2 risk) and 4/5 indicators collapse -> close in profit!
+    close_mom, reason = should_close_failing_momentum(cur_r=1.45, peak_r=1.60, direction="LONG", ind_summary=bearish_ind)
+    assert close_mom is True
+    assert reason is not None and "collapsed" in reason.lower()
+
+
+def test_auth_store_persists_risk_mode_and_fixed_usd(tmp_path: Path) -> None:
+    from src.auth.store import AuthStore
+
+    store = AuthStore(database_url="", sqlite_path=tmp_path / "risk_mode.db")
+    u = store.create_user("friend@demo.app", "Sam", "secret123", role="friend", risk_pct=1.0)
+    assert u["risk_mode"] == "pct"
+    assert u["risk_usd"] == 0.0
+
+    updated = store.update_user_settings(u["id"], risk_mode="fixed_usd", risk_usd=3.0)
+    assert updated is not None
+    assert updated["risk_mode"] == "fixed_usd"
+    assert updated["risk_usd"] == 3.0

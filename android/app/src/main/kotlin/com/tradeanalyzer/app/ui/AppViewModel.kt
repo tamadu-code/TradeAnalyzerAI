@@ -439,11 +439,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveMySettings(riskPct: Double, telegramId: String) {
+    fun saveMySettings(riskPct: Double, riskMode: String, riskUsd: Double, telegramId: String) {
         viewModelScope.launch {
             try {
-                val updated = api.updateMySettings(riskPct = riskPct, telegramChatId = telegramId)
-                _ui.update { it.copy(user = updated, bannerMessage = "Saved! Risk set to ${updated.riskPct}% per trade.") }
+                val updated = api.updateMySettings(
+                    riskPct = riskPct,
+                    riskMode = riskMode,
+                    riskUsd = if (riskMode == "fixed_usd") riskUsd else 0.0,
+                    telegramChatId = telegramId,
+                )
+                val summary = if (updated.riskMode == "fixed_usd" && updated.riskUsd > 0.0) {
+                    "Saved! Fixed $${"%.2f".format(updated.riskUsd)}/trade (auto-shields updated)."
+                } else {
+                    "Saved! Risk set to ${updated.riskPct}% per trade (auto-shields updated)."
+                }
+                _ui.update { it.copy(user = updated, bannerMessage = summary) }
+                refreshDashboard(forceRefresh = true)
             } catch (e: Exception) {
                 _ui.update { it.copy(bannerMessage = "Could not save: ${e.message}") }
             }

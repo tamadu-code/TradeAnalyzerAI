@@ -728,6 +728,125 @@ function updateLiveEquityReadout() {
   updateTopbarContext();
 }
 
+function computeLocalRiskShield(balance, riskPct, riskMode, riskUsd, role) {
+  const bal = Math.max(0, Number(balance || 0));
+  const mode = String(riskMode || "pct").toLowerCase() === "fixed_usd" ? "fixed_usd" : "pct";
+  const maxPct = String(role || "friend").toLowerCase() === "owner" ? 2.0 : 1.0;
+  const clampedPct = Math.round(Math.max(0.25, Math.min(maxPct, Number(riskPct || 0.5))) * 100) / 100;
+  const reqUsd = Math.round(Math.max(0, Number(riskUsd || 0)) * 100) / 100;
+  const maxFixedUsd = bal > 0 ? Math.round(Math.max(1, bal * 0.06) * 100) / 100 : Math.max(1, reqUsd || 1);
+
+  let actualUsd = 1.0;
+  let wasCapped = false;
+  let effPct = clampedPct;
+  if (mode === "fixed_usd" && reqUsd > 0) {
+    const desired = Math.max(1, reqUsd);
+    if (bal > 0 && desired > maxFixedUsd) {
+      actualUsd = maxFixedUsd;
+      wasCapped = true;
+    } else {
+      actualUsd = Math.round(desired * 100) / 100;
+    }
+    effPct = bal > 0 ? Math.round((actualUsd / bal) * 10000) / 100 : clampedPct;
+  } else {
+    actualUsd = bal > 0 ? Math.round(Math.max(1, bal * (clampedPct / 100)) * 100) / 100 : 1.0;
+    effPct = bal > 0 ? Math.round((actualUsd / bal) * 10000) / 100 : clampedPct;
+  }
+
+  const dailyPct = Math.round(Math.min(15.0, Math.max(3.0, effPct * 3.0)) * 10) / 10;
+  const ddPct = Math.round(Math.min(30.0, Math.max(10.0, effPct * 10.0)) * 10) / 10;
+  const dailyUsd = bal > 0 ? Math.round(bal * (dailyPct / 100) * 100) / 100 : Math.round(actualUsd * 3 * 100) / 100;
+  const ddUsd = bal > 0 ? Math.round(bal * (ddPct / 100) * 100) / 100 : Math.round(actualUsd * 10 * 100) / 100;
+  const maxOpen = bal < 100 ? 2 : (bal < 500 ? 3 : 5);
+
+  let warning = null;
+  if (effPct > 2.5) {
+    warning = `Aggressive risk (${effPct.toFixed(1)}% per trade). Auto-shields cap daily loss at -$${dailyUsd.toFixed(2)} (${dailyPct.toFixed(1)}%) and max ${maxOpen} open trades.`;
+  } else if (wasCapped) {
+    warning = `Requested $${reqUsd.toFixed(2)}/trade exceeded the 6% safety ceiling and was capped at $${actualUsd.toFixed(2)}/trade for your $${bal.toFixed(2)} balance.`;
+  }
+  return {
+    balance: Math.round(bal * 100) / 100,
+    risk_mode: mode,
+    risk_per_trade_usd: actualUsd,
+    effective_risk_pct: effPct,
+    max_fixed_usd: maxFixedUsd,
+    was_capped: wasCapped,
+    daily_loss_lock_pct: dailyPct,
+    daily_loss_lock_usd: dailyUsd,
+    max_drawdown_kill_pct: ddPct,
+    max_drawdown_kill_usd: ddUsd,
+    max_open_trades: maxOpen,
+    default_target_usd: Math.round(actualUsd * 2.0 * 100) / 100,
+    momentum_watch_usd: Math.round(actualUsd * 1.5 * 100) / 100,
+    high_risk_warning: warning,
+  };
+}
+
+function updateAutoShieldPreview() {
+  const box = document.getElementById("autoShieldPreview");
+  const modeEl = document.getElementById("myRiskMode");
+  const pctLbl = document.getElementById("myRiskPctLabel");
+  const usdLbl = document.getElementById("myRiskUsdLabel");
+  const pctEl = document.getElementById("myRiskSelect");
+  const usdEl = document.getElementById("myRiskUsdInput");
+  if (!box || !modeEl) return;
+
+  const isFixed = modeEl.value === "fixed_usd";
+  if (pctLbl) pctLbl.style.display = isFixed ? "none" : "";
+  if (usdLbl) usdLbl.style.display = isFixed ? "" : "none";
+
+  const bal = (latestAccount && latestAccount.connected && Number(latestAccount.balance) > 0)
+    ? Number(latestAccount.balance)
+    : Number((currentUser && currentUser.deriv_balance) || 100);
+  const role = (currentUser && currentUser.role) || "friend";
+  const sh = computeLocalRiskShield(bal, pctEl ? pctEl.value : 0.5, modeEl.value, usdEl ? usdEl.value : 2, role);
+
+  const warnHtml = sh.high_risk_warning
+    ? `<div style="margin-top:6px;padding:6px 8px;border-radius:4px;background:rgba(245,158,11,0.12);color:var(--amber);font-weight:600;">${sh.high_risk_warning}</div>`
+    : "";
+  box.innerHTML = `
+    <div style="font-weight:700;margin-bottom:6px;">Your Auto-Calculated Safety Shield (on $${sh.balance.toFixed(2)} balance)</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;" class="mono">
+      <div>Risk / Trade: <strong>$${sh.risk_per_trade_usd.toFixed(2)} (${sh.effective_risk_pct.toFixed(1)}%)</strong></div>
+      <div>1:2 Profit Goal: <strong class="mt5-pos">+$${sh.default_target_usd.toFixed(2)}</strong></div>
+      <div>Auto Daily Cap: <strong class="mt5-neg">-$${sh.daily_loss_lock_usd.toFixed(2)} (${sh.daily_loss_lock_pct.toFixed(1)}%)</strong></div>
+      <div>Momentum Guard: <strong class="mt5-pos">Arms at +$${sh.momentum_watch_usd.toFixed(2)}</strong></div>
+      <div>Account Kill-Switch: <strong class="mt5-neg">-$${sh.max_drawdown_kill_usd.toFixed(2)} (${sh.max_drawdown_kill_pct.toFixed(1)}%)</strong></div>
+      <div>Max Open Trades: <strong>${sh.max_open_trades} at once</strong></div>
+    </div>
+    ${warnHtml}
+  `;
+}
+
+function renderShieldBarsAndList(shield, liveRisk) {
+  if (!shield) return;
+  const dailyUsed = Number((liveRisk && liveRisk.daily_loss_pct) || 0);
+  const ddUsed = Number((liveRisk && liveRisk.drawdown_pct) || 0);
+  const dailyEl = document.getElementById("kpiDailyRisk");
+  if (dailyEl) {
+    dailyEl.textContent = `${dailyUsed.toFixed(1)}% / ${Number(shield.daily_loss_lock_pct).toFixed(1)}% ($${Number(shield.daily_loss_lock_usd).toFixed(2)})`;
+  }
+  const ddEl = document.getElementById("kpiDD");
+  if (ddEl && shield.max_drawdown_kill_pct) {
+    ddEl.textContent = `${ddUsed.toFixed(1)}% / ${Number(shield.max_drawdown_kill_pct).toFixed(1)}% ($${Number(shield.max_drawdown_kill_usd).toFixed(2)})`;
+  }
+  const riskListEl = document.getElementById("riskConfigList");
+  if (riskListEl) {
+    const modeLabel = shield.risk_mode === "fixed_usd"
+      ? `$${Number(shield.risk_per_trade_usd).toFixed(2)} Fixed (${Number(shield.effective_risk_pct).toFixed(1)}%)`
+      : `${Number(shield.effective_risk_pct).toFixed(2)}% ($${Number(shield.risk_per_trade_usd).toFixed(2)} / trade)`;
+    riskListEl.innerHTML = `
+      <div class="risk-row"><span>Your Risk Per Trade</span><strong>${modeLabel}</strong></div>
+      <div class="risk-row"><span>Default Profit Target (1:2)</span><strong class="mt5-pos">+$${Number(shield.default_target_usd).toFixed(2)} (Momentum Guard at +$${Number(shield.momentum_watch_usd).toFixed(2)})</strong></div>
+      <div class="risk-row"><span>Auto Daily Loss Cap</span><strong>Stops at -$${Number(shield.daily_loss_lock_usd).toFixed(2)} (-${Number(shield.daily_loss_lock_pct).toFixed(1)}%)</strong></div>
+      <div class="risk-row"><span>Account Kill-Switch</span><strong>Full stop at -$${Number(shield.max_drawdown_kill_usd).toFixed(2)} (-${Number(shield.max_drawdown_kill_pct).toFixed(1)}%)</strong></div>
+      <div class="risk-row"><span>Max Simultaneous Trades</span><strong>${shield.max_open_trades} open trades max</strong></div>
+      <div class="risk-row"><span>Currency Correlation Guard</span><strong>Max 1 trade per currency</strong></div>
+    `;
+  }
+}
+
 function renderState(state) {
   latestState = state;
   updateSignalPriceLines();
@@ -809,17 +928,22 @@ function renderState(state) {
   }
 
   const rc = state.risk_config;
-  const dailyEl = document.getElementById("kpiDailyRisk");
-  if (dailyEl) dailyEl.textContent = `0.0% / ${rc.daily_loss_lock_pct}%`;
+  const activeShield = (latestAccount && latestAccount.risk_shield) || state.risk_shield;
+  if (activeShield) {
+    renderShieldBarsAndList(activeShield, state.live_risk);
+  } else {
+    const dailyEl = document.getElementById("kpiDailyRisk");
+    if (dailyEl) dailyEl.textContent = `0.0% / ${rc.daily_loss_lock_pct}%`;
 
-  document.getElementById("riskConfigList").innerHTML = `
-    <div class="risk-row"><span>Max Risk Per Trade</span><strong>${rc.risk_per_trade_pct}% of Balance</strong></div>
-    <div class="risk-row"><span>Daily Loss Pause</span><strong>Stops at -${rc.daily_loss_lock_pct}%</strong></div>
-    <div class="risk-row"><span>Total Loss Kill-Switch</span><strong>Full stop at -${rc.max_drawdown_kill_pct}%</strong></div>
-    <div class="risk-row"><span>Minimum Reward vs Risk</span><strong>At least ${rc.min_rr_ratio}x profit</strong></div>
-    <div class="risk-row"><span>Max Positions Per Market</span><strong>${rc.max_open_trades_per_symbol} trade at a time</strong></div>
-    <div class="risk-row"><span>USD Correlation Guard</span><strong>Max 1 USD pair open</strong></div>
-  `;
+    document.getElementById("riskConfigList").innerHTML = `
+      <div class="risk-row"><span>Max Risk Per Trade</span><strong>${rc.risk_per_trade_pct}% of Balance</strong></div>
+      <div class="risk-row"><span>Daily Loss Pause</span><strong>Stops at -${rc.daily_loss_lock_pct}%</strong></div>
+      <div class="risk-row"><span>Total Loss Kill-Switch</span><strong>Full stop at -${rc.max_drawdown_kill_pct}%</strong></div>
+      <div class="risk-row"><span>Minimum Reward vs Risk</span><strong>At least ${rc.min_rr_ratio}x profit</strong></div>
+      <div class="risk-row"><span>Max Positions Per Market</span><strong>${rc.max_open_trades_per_symbol} trade at a time</strong></div>
+      <div class="risk-row"><span>USD Correlation Guard</span><strong>Max 1 USD pair open</strong></div>
+    `;
+  }
 
   document.getElementById("inviteCodesList").innerHTML = state.invite_codes.length
     ? state.invite_codes
@@ -985,8 +1109,8 @@ async function loadDerivTrades(forceRefresh = false) {
         const curStr = t.current_spot != null ? Number(t.current_spot).toFixed(dec) : "—";
         const pnlCls = t.profit >= 0 ? "mt5-pos" : "mt5-neg";
         const trailLine = t.trailing_active && t.trailing_floor_usd != null
-          ? `<div class="mt5-row-sub mono mt5-pos">Trailing Floor Locked: +$${Number(t.trailing_floor_usd).toFixed(2)} (Peak +$${Number(t.trailing_peak_usd || 0).toFixed(2)})</div>`
-          : `<div class="mt5-row-sub mono">Trailing Stop arms at +$${t.buy_price.toFixed(2)} (+1R)</div>`;
+          ? `<div class="mt5-row-sub mono mt5-pos">Trailing Floor Locked: +$${Number(t.trailing_floor_usd).toFixed(2)} (Peak +$${Number(t.trailing_peak_usd || 0).toFixed(2)})${t.momentum_guard_active ? " · Momentum Guard ON" : ""}</div>`
+          : `<div class="mt5-row-sub mono">Trailing arms at +$${t.buy_price.toFixed(2)} (+1R) · Momentum Guard at +$${(t.buy_price * 1.5).toFixed(2)} (+1.5R)</div>`;
         return `
           <div class="mt5-row">
             <div class="mt5-row-left">
@@ -1523,6 +1647,13 @@ async function init() {
     }
   });
 
+  const riskModeSel = document.getElementById("myRiskMode");
+  const riskPctSel = document.getElementById("myRiskSelect");
+  const riskUsdIn = document.getElementById("myRiskUsdInput");
+  if (riskModeSel) riskModeSel.addEventListener("change", updateAutoShieldPreview);
+  if (riskPctSel) riskPctSel.addEventListener("change", updateAutoShieldPreview);
+  if (riskUsdIn) riskUsdIn.addEventListener("input", updateAutoShieldPreview);
+
   document.getElementById("mySettingsForm").addEventListener("submit", async e => {
     e.preventDefault();
     const btn = document.getElementById("mySettingsBtn");
@@ -1530,16 +1661,29 @@ async function init() {
     btn.disabled = true;
     btn.textContent = "Saving...";
     try {
+      const rMode = document.getElementById("myRiskMode")?.value || "pct";
+      const rPct = Number(document.getElementById("myRiskSelect").value);
+      const rUsd = Number(document.getElementById("myRiskUsdInput")?.value || 0);
       const res = await api("/api/me/settings", {
         method: "POST",
         body: JSON.stringify({
-          risk_pct: Number(document.getElementById("myRiskSelect").value),
+          risk_mode: rMode,
+          risk_pct: rPct,
+          risk_usd: rMode === "fixed_usd" ? rUsd : 0,
           telegram_chat_id: document.getElementById("myTelegramId").value,
         }),
       });
       currentUser = res.user;
+      if (res.risk_shield) {
+        if (latestAccount) latestAccount.risk_shield = res.risk_shield;
+        renderShieldBarsAndList(res.risk_shield, latestState && latestState.live_risk);
+      }
+      updateAutoShieldPreview();
+      const sh = res.risk_shield;
       fb.className = "card-sub mt5-pos";
-      fb.textContent = `Saved! Your max risk is ${currentUser.risk_pct}% per trade.`;
+      fb.textContent = sh
+        ? `Saved! Risking $${sh.risk_per_trade_usd.toFixed(2)}/trade (${sh.effective_risk_pct.toFixed(1)}%) · Auto Daily Cap -$${sh.daily_loss_lock_usd.toFixed(2)} · Max ${sh.max_open_trades} open trades.`
+        : `Saved! Your max risk is ${currentUser.risk_pct}% per trade.`;
     } catch (err) {
       fb.className = "card-sub mt5-neg";
       fb.textContent = "Could not save settings: " + extractApiError(err);
@@ -1805,8 +1949,13 @@ async function init() {
     if (runLearnBtn) runLearnBtn.style.display = isOwner ? "inline-block" : "none";
     loadMyPendingSignals();
 
+    const riskModeEl = document.getElementById("myRiskMode");
+    if (riskModeEl) riskModeEl.value = user.risk_mode || "pct";
     const riskSel = document.getElementById("myRiskSelect");
     if (riskSel) riskSel.value = String(user.risk_pct || 0.5);
+    const riskUsdEl = document.getElementById("myRiskUsdInput");
+    if (riskUsdEl) riskUsdEl.value = String(user.risk_usd && user.risk_usd > 0 ? user.risk_usd : 2);
+    updateAutoShieldPreview();
     const tgInput = document.getElementById("myTelegramId");
     if (tgInput && user.telegram_chat_id) tgInput.value = user.telegram_chat_id;
     const brokerBadge = document.getElementById("myBrokerBadge");
@@ -1836,10 +1985,18 @@ async function init() {
         tag.className = `mt5-acc-tag${isReal ? " real" : ""}`;
       }
       updateLiveEquityReadout();
+      if (derivAcc.risk_shield) {
+        renderShieldBarsAndList(derivAcc.risk_shield, latestState && latestState.live_risk);
+      }
+      updateAutoShieldPreview();
     } else if (currentUser && currentUser.role === "friend") {
       document.getElementById("kpiEquity").textContent = "Not Connected";
       document.getElementById("drawerBalance").textContent = "—";
       document.getElementById("kpiReturn").textContent = "Link Deriv in Manage Accounts";
+      if (derivAcc && derivAcc.risk_shield) {
+        renderShieldBarsAndList(derivAcc.risk_shield, latestState && latestState.live_risk);
+      }
+      updateAutoShieldPreview();
     }
   };
 

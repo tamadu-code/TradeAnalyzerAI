@@ -741,22 +741,32 @@
             <span class="badge cyan" id="myBrokerBadge">ACCOUNT</span>
           </div>
           <div class="mt5-form-box">
-            <form class="bt-form" id="mySettingsForm" style="margin-bottom:14px;">
-              <label>My Risk Per Trade (%)
+            <form class="bt-form" id="mySettingsForm" style="margin-bottom:10px;">
+              <label>Risk Sizing Style
+                <select id="myRiskMode">
+                  <option value="pct">% of Balance (Auto-Scales)</option>
+                  <option value="fixed_usd">Fixed $ Per Trade (Auto-Capped at 6%)</option>
+                </select>
+              </label>
+              <label id="myRiskPctLabel">My Risk Per Trade (%)
                 <select id="myRiskSelect">
                   <option value="0.25">Safe · 0.25%</option>
                   <option value="0.5" selected>Balanced · 0.50%</option>
                   <option value="0.75">Moderate · 0.75%</option>
                   <option value="1.0">Standard · 1.00% ($1 on $100)</option>
                   <option value="1.5">Growth · 1.50%</option>
-                  <option value="2.0">Split TP1+TP2 · 2.00% ($2 on $100)</option>
+                  <option value="2.0">Active · 2.00% ($2 on $100)</option>
                 </select>
+              </label>
+              <label id="myRiskUsdLabel" style="display:none;">Fixed Risk Per Trade ($)
+                <input type="number" id="myRiskUsdInput" min="1" max="500" step="0.5" value="2" placeholder="e.g. 2 or 3" />
               </label>
               <label>Telegram Chat ID
                 <input type="text" id="myTelegramId" placeholder="Optional e.g. 123456789" />
               </label>
               <button type="submit" class="btn-primary" id="mySettingsBtn">Save My Settings</button>
             </form>
+            <div id="autoShieldPreview" style="background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:10px 12px;margin-bottom:10px;font-size:12px;"></div>
             <div id="mySettingsFeedback" class="card-sub" style="margin-bottom:14px;"></div>
 
             <!-- Official 1-Click Deriv OAuth Connect -->

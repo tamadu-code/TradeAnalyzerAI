@@ -97,24 +97,105 @@ def _fx_currencies(symbol: str) -> set[str]:
     return {pair[:3], pair[3:6]}
 
 
+def compute_auto_risk_shield(
+    balance: float,
+    risk_pct: float = 1.0,
+    risk_mode: str = "pct",
+    risk_usd: float = 0.0,
+    role: str = "friend",
+) -> dict[str, Any]:
+    """Auto-calculate personalized per-trade risk, daily cap, max open trades & kill-switch.
+
+    Supports both `% of balance` mode and `Fixed $ per trade` mode (hard-capped at <= 6.0% of live
+    balance with a $1.00 Deriv minimum floor).
+    """
+    bal = max(0.0, float(balance or 0.0))
+    mode = "fixed_usd" if str(risk_mode or "pct").strip().lower() == "fixed_usd" else "pct"
+    max_pct = 2.0 if str(role or "friend").lower() == "owner" else 1.0
+    clamped_pct = round(max(0.25, min(max_pct, float(risk_pct or 0.5))), 2)
+    req_usd = round(max(0.0, float(risk_usd or 0.0)), 2)
+
+    was_capped = False
+    max_fixed_usd = round(max(1.0, bal * 0.06), 2) if bal > 0 else max(1.0, req_usd or 1.0)
+    if mode == "fixed_usd" and req_usd > 0.0:
+        desired_usd = max(1.0, req_usd)
+        if bal > 0 and desired_usd > max_fixed_usd:
+            actual_risk_usd = max_fixed_usd
+            was_capped = True
+        else:
+            actual_risk_usd = round(desired_usd, 2)
+        eff_risk_pct = round((actual_risk_usd / bal) * 100.0, 2) if bal > 0 else clamped_pct
+    else:
+        mode = "pct"
+        actual_risk_usd = round(max(1.0, bal * (clamped_pct / 100.0)), 2) if bal > 0 else 1.0
+        eff_risk_pct = round((actual_risk_usd / bal) * 100.0, 2) if bal > 0 else clamped_pct
+
+    daily_loss_lock_pct = round(min(15.0, max(3.0, eff_risk_pct * 3.0)), 1)
+    max_drawdown_kill_pct = round(min(30.0, max(10.0, eff_risk_pct * 10.0)), 1)
+    daily_loss_lock_usd = round(bal * (daily_loss_lock_pct / 100.0), 2) if bal > 0 else round(actual_risk_usd * 3.0, 2)
+    max_drawdown_kill_usd = round(bal * (max_drawdown_kill_pct / 100.0), 2) if bal > 0 else round(actual_risk_usd * 10.0, 2)
+    max_open_trades = 2 if bal < 100.0 else (3 if bal < 500.0 else 5)
+
+    warning: str | None = None
+    if eff_risk_pct > 2.5:
+        warning = (
+            f"Aggressive risk ({eff_risk_pct:.1f}% per trade). Auto-shields cap daily loss at "
+            f"-${daily_loss_lock_usd:.2f} ({daily_loss_lock_pct:.1f}%) and max {max_open_trades} open trades."
+        )
+    elif was_capped:
+        warning = (
+            f"Requested ${req_usd:.2f}/trade exceeded the 6% safety ceiling and was capped at "
+            f"${actual_risk_usd:.2f}/trade for your ${bal:.2f} balance."
+        )
+
+    return {
+        "balance": round(bal, 2),
+        "risk_mode": mode,
+        "requested_risk_pct": clamped_pct,
+        "requested_risk_usd": req_usd,
+        "risk_per_trade_usd": round(actual_risk_usd, 2),
+        "effective_risk_pct": round(eff_risk_pct, 2),
+        "max_fixed_usd": round(max_fixed_usd, 2),
+        "was_capped": was_capped,
+        "daily_loss_lock_pct": daily_loss_lock_pct,
+        "daily_loss_lock_usd": daily_loss_lock_usd,
+        "max_drawdown_kill_pct": max_drawdown_kill_pct,
+        "max_drawdown_kill_usd": max_drawdown_kill_usd,
+        "max_open_trades": max_open_trades,
+        "default_rr": 2.0,
+        "default_target_usd": round(actual_risk_usd * 2.0, 2),
+        "momentum_watch_usd": round(actual_risk_usd * 1.5, 2),
+        "high_risk_warning": warning,
+    }
+
+
 def _check_live_risk_guardian(
     account_key: str,
     balance: float,
     open_trades: list[dict[str, Any]],
     symbol: str,
     risk_pct: float = 1.0,
+    risk_mode: str = "pct",
+    risk_usd: float = 0.0,
+    role: str = "owner",
 ) -> tuple[bool, str | None, RiskGuardian | None]:
-    """Enforce Layer 3 Daily Loss Lock (3x risk_pct), Max Drawdown Kill-Switch (10x risk_pct), and position caps."""
+    """Enforce auto-scaled Layer 3 Daily Loss Lock, Max Drawdown Kill-Switch, and open-trade caps."""
     cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
     if balance <= 0:
         return (False, "ZERO_OR_NEGATIVE_BALANCE", None)
-    eff_risk_pct = round(max(0.25, min(2.0, float(risk_pct))), 2)
-    scale = max(1.0, eff_risk_pct / max(0.25, float(cfg.risk.risk_per_trade_pct)))
+    shield = compute_auto_risk_shield(
+        balance=balance,
+        risk_pct=risk_pct,
+        risk_mode=risk_mode,
+        risk_usd=risk_usd,
+        role=role,
+    )
     eff_risk_cfg = replace(
         cfg.risk,
-        risk_per_trade_pct=eff_risk_pct,
-        daily_loss_lock_pct=round(cfg.risk.daily_loss_lock_pct * scale, 1),
-        max_drawdown_kill_pct=round(cfg.risk.max_drawdown_kill_pct * scale, 1),
+        risk_per_trade_pct=shield["effective_risk_pct"],
+        daily_loss_lock_pct=shield["daily_loss_lock_pct"],
+        max_drawdown_kill_pct=shield["max_drawdown_kill_pct"],
+        max_total_open_trades=shield["max_open_trades"],
     )
     guardian = _LIVE_GUARDIANS.get(account_key)
     if guardian is None:
@@ -170,8 +251,8 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "min_squeeze_bars": 4,
         "killzone_start_utc": 0,
         "killzone_end_utc": 24,
-        "tp1_r": 1.25,
-        "tp2_r": 2.5,
+        "tp1_r": 1.0,
+        "tp2_r": 2.0,
     },
     "R_50": {
         "strategy": "forex_trend_pullback",
@@ -179,8 +260,8 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "min_h4_adx": 0.0,
         "killzone_start_utc": 0,
         "killzone_end_utc": 24,
-        "tp1_r": 1.5,
-        "tp2_r": 3.0,
+        "tp1_r": 1.0,
+        "tp2_r": 2.0,
     },
     "R_75": {
         "strategy": "mt5_squeeze_macd",
@@ -197,8 +278,8 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "min_h4_adx": 0.0,
         "killzone_start_utc": 0,
         "killzone_end_utc": 24,
-        "tp1_r": 1.5,
-        "tp2_r": 3.0,
+        "tp1_r": 1.0,
+        "tp2_r": 2.0,
     },
     # Forex & Gold (London/NY killzone 07:00-17:00 UTC)
     "frxEURUSD": {
@@ -237,8 +318,8 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "use_h1_trend_filter": True,
         "killzone_start_utc": 7,
         "killzone_end_utc": 17,
-        "tp1_r": 1.5,
-        "tp2_r": 3.0,
+        "tp1_r": 1.0,
+        "tp2_r": 2.0,
     },
     "frxEURJPY": {
         "strategy": "mt5_trendline",
@@ -255,16 +336,16 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "min_squeeze_bars": 3,
         "killzone_start_utc": 7,
         "killzone_end_utc": 17,
-        "tp1_r": 1.25,
-        "tp2_r": 2.5,
+        "tp1_r": 1.0,
+        "tp2_r": 2.0,
     },
     # 24/7 Crypto (Bitcoin & Ethereum)
     "cryBTCUSD": {
         "strategy": "lsf",
         "entry_mode": "LIMIT_RETRACE",
         "min_confluence_score": 75,
-        "tp1_r": 1.5,
-        "tp2_r": 2.5,
+        "tp1_r": 1.0,
+        "tp2_r": 2.0,
     },
     "cryETHUSD": {
         "strategy": "forex_trend_pullback",
@@ -272,8 +353,8 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "min_h4_adx": 20.0,
         "killzone_start_utc": 0,
         "killzone_end_utc": 24,
-        "tp1_r": 1.5,
-        "tp2_r": 3.0,
+        "tp1_r": 1.0,
+        "tp2_r": 2.0,
     },
 }
 
@@ -366,15 +447,25 @@ def _on_live_signal(sig: TradeSignal) -> None:
         asyncio.create_task(_auto_execute_demo(sig, expires_epoch=expires_ep, ttl_sec=ttl_sec))
 
 
-def _get_owner_risk_pct() -> float:
-    """Return owner's configured risk % (up to 2.0%), falling back to 1.0%."""
+def _get_owner_risk_prefs() -> tuple[float, str, float]:
+    """Return owner's configured (risk_pct, risk_mode, risk_usd), falling back to (1.0, 'pct', 0.0)."""
     try:
         owners = AUTH_STORE.list_users(role="owner")
         if owners:
-            return round(max(0.25, min(2.0, float(owners[0].get("risk_pct", 1.0)))), 2)
+            o = owners[0]
+            return (
+                round(max(0.25, min(2.0, float(o.get("risk_pct", 1.0)))), 2),
+                str(o.get("risk_mode") or "pct"),
+                round(float(o.get("risk_usd") or 0.0), 2),
+            )
     except Exception:
         pass
-    return 1.0
+    return (1.0, "pct", 0.0)
+
+
+def _get_owner_risk_pct() -> float:
+    """Return owner's configured risk % (up to 2.0%), falling back to 1.0%."""
+    return _get_owner_risk_prefs()[0]
 
 
 def _get_owner_deriv_client() -> DerivDemoClient:
@@ -462,7 +553,7 @@ async def _auto_execute_demo(
         if STATE.execution_mode == "1-Tap Approval":
             _queue_user_pending_signal(owner_id, base_card)
         else:
-            owner_risk_pct = _get_owner_risk_pct()
+            owner_risk_pct, owner_risk_mode, owner_risk_usd = _get_owner_risk_prefs()
             live_book = await EXECUTOR.get_demo_trades(limit=25)
             closed_list = live_book.get("closed_trades", [])
             sync_closed_demo_trades(closed_list)
@@ -474,11 +565,26 @@ async def _auto_execute_demo(
             owner_acc = _get_owner_deriv_client().get_active_account(
                 account_mode=STATE.trading_account_mode, allow_real=allow_real
             )
+            owner_bal = float(owner_acc.get("balance", 0.0))
+            owner_shield = compute_auto_risk_shield(
+                balance=owner_bal,
+                risk_pct=owner_risk_pct,
+                risk_mode=owner_risk_mode,
+                risk_usd=owner_risk_usd,
+                role="owner",
+            )
             allowed, risk_reason, _ = _check_live_risk_guardian(
-                "owner", float(owner_acc.get("balance", 0.0)), open_trades, sig.symbol, risk_pct=owner_risk_pct
+                "owner",
+                owner_bal,
+                open_trades,
+                sig.symbol,
+                risk_pct=owner_risk_pct,
+                risk_mode=owner_risk_mode,
+                risk_usd=owner_risk_usd,
+                role="owner",
             )
             if allowed:
-                risk_usd = round(max(1.0, owner_acc["balance"] * (owner_risk_pct / 100.0) * risk_mult), 2)
+                risk_usd = round(max(1.0, owner_shield["risk_per_trade_usd"] * risk_mult), 2)
                 EXECUTOR.client = _get_owner_deriv_client()
                 EXECUTOR.set_account_mode(STATE.trading_account_mode, allow_real=allow_real)
                 recs = await EXECUTOR.execute_split_trade(
@@ -542,12 +648,28 @@ async def _auto_execute_demo(
                     f_bal = float(target_acc.get("balance", 0.0))
                     f_book = await f_exec.get_demo_trades(limit=10)
                     f_risk_pct = min(1.0, max(0.25, float(friend.get("risk_pct", 0.5))))
+                    f_risk_mode = str(friend.get("risk_mode") or "pct")
+                    f_risk_usd = float(friend.get("risk_usd") or 0.0)
+                    f_shield = compute_auto_risk_shield(
+                        balance=f_bal,
+                        risk_pct=f_risk_pct,
+                        risk_mode=f_risk_mode,
+                        risk_usd=f_risk_usd,
+                        role="friend",
+                    )
                     f_allowed, _, _ = _check_live_risk_guardian(
-                        f"friend:{friend['id']}", f_bal, f_book.get("open_trades", []), sig.symbol, risk_pct=f_risk_pct
+                        f"friend:{friend['id']}",
+                        f_bal,
+                        f_book.get("open_trades", []),
+                        sig.symbol,
+                        risk_pct=f_risk_pct,
+                        risk_mode=f_risk_mode,
+                        risk_usd=f_risk_usd,
+                        role="friend",
                     )
                     if not f_allowed:
                         continue
-                    f_risk = round(max(1.0, f_bal * (f_risk_pct / 100.0) * risk_mult), 2)
+                    f_risk = round(max(1.0, f_shield["risk_per_trade_usd"] * risk_mult), 2)
                     await f_exec.execute_split_trade(
                         symbol=sig.symbol,
                         direction=sig.direction.value,
@@ -875,8 +997,47 @@ def compute_trailing_floor_r(peak_r: float) -> float | None:
     return round(max(1.40, peak_r - 0.55), 2)
 
 
+def should_close_failing_momentum(
+    cur_r: float,
+    peak_r: float,
+    direction: str,
+    ind_summary: dict[str, Any] | None,
+) -> tuple[bool, str | None]:
+    """Detect dying momentum on a profitable trade and exit early in profit.
+
+    Strictly gated so it NEVER panics early:
+    - Only activates once the trade reaches at least +1.50R (e.g. +$3.00 on a $2 risk trade aiming for $4).
+    - Only closes while current profit is still >= +1.15R (locks solid profit above break-even).
+    - Requires clear live indicator reversal (4+/5 flipped, SuperTrend + 3/5 flipped, or -0.35R pullback with 2+ opposed).
+    """
+    if peak_r < 1.50 or cur_r < 1.15:
+        return (False, None)
+    if not ind_summary:
+        return (False, None)
+
+    total = int(ind_summary.get("total_votes", 0) or 0)
+    if total < 3:
+        return (False, None)
+
+    dir_u = str(direction or "").upper()
+    if dir_u not in ("LONG", "SHORT"):
+        return (False, None)
+
+    oppose = int(ind_summary.get("bear_votes", 0) or 0) if dir_u == "LONG" else int(ind_summary.get("bull_votes", 0) or 0)
+    st_dir = str(ind_summary.get("supertrend", "")).upper()
+    st_opposed = (dir_u == "LONG" and st_dir == "DOWN") or (dir_u == "SHORT" and st_dir == "UP")
+
+    if oppose >= 4:
+        return (True, f"Momentum collapsed ({oppose}/{total} live indicators flipped against {dir_u})")
+    if oppose >= 3 and st_opposed:
+        return (True, f"SuperTrend reversed + {oppose}/{total} indicators turned against {dir_u}")
+    if cur_r <= (peak_r - 0.35) and oppose >= 2:
+        return (True, f"Profit faded from +{peak_r:.2f}R to +{cur_r:.2f}R while {oppose}/{total} indicators rolled over")
+    return (False, None)
+
+
 def _enrich_open_trades_with_trailing(open_trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Attach live Trailing Stop peak and locked profit floor to every open position."""
+    """Attach live Trailing Stop peak, locked profit floor & Momentum Guard state to every open position."""
     out: list[dict[str, Any]] = []
     for tr in open_trades:
         item = dict(tr)
@@ -887,6 +1048,7 @@ def _enrich_open_trades_with_trailing(open_trades: list[dict[str, Any]]) -> list
         peak_r = max(_PROFIT_LOCK_PEAKS.get(int(cid), 0.0), cur_r) if cid is not None else max(0.0, cur_r)
         floor_r = compute_trailing_floor_r(peak_r)
         item["trailing_active"] = floor_r is not None
+        item["momentum_guard_active"] = peak_r >= 1.50
         item["trailing_peak_usd"] = round(peak_r * stake, 2)
         item["trailing_floor_r"] = floor_r
         item["trailing_floor_usd"] = round(floor_r * stake, 2) if floor_r is not None else None
@@ -942,6 +1104,12 @@ async def _profit_lock_watcher() -> None:
                 floor_r = compute_trailing_floor_r(peak_r)
                 LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=(floor_r is not None))
 
+                sym = str(tr.get("symbol", ""))
+                direction = "LONG" if str(tr.get("contract_type", "")).upper() == "MULTUP" else "SHORT"
+                sc = SCANNERS.get(sym)
+                ind_summary = sc.get_indicator_summary() if sc is not None else None
+                mom_close, mom_reason = should_close_failing_momentum(cur_r, peak_r, direction, ind_summary)
+
                 if floor_r is not None and cur_r <= floor_r and tr.get("is_valid_to_sell", True):
                     floor_usd = round(floor_r * stake, 2)
                     peak_usd = round(peak_r * stake, 2)
@@ -956,10 +1124,28 @@ async def _profit_lock_watcher() -> None:
                         _DERIV_ACC_CACHE["ts"] = 0.0
                         NOTIFIER.send(
                             f"<b>TradeAnalyzerAI Trailing Stop</b>\n"
-                            f"Protected #{cid_int} ({tr.get('symbol')}) · Closed ${profit:+.2f}\n{lock_reason}"
+                            f"Protected #{cid_int} ({sym}) · Closed ${profit:+.2f}\n{lock_reason}"
                         )
                     except Exception as close_exc:
                         logger.warning("Trailing-stop close failed for #%s: %s", cid_int, close_exc)
+                elif mom_close and tr.get("is_valid_to_sell", True):
+                    peak_usd = round(peak_r * stake, 2)
+                    exit_msg = (
+                        f"Secured +${profit:.2f} (+{cur_r:.2f}R after peaking +${peak_usd:.2f}): {mom_reason}"
+                    )
+                    try:
+                        await EXECUTOR.close_demo_contract(cid_int)
+                        LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=True)
+                        if sc is not None:
+                            sc._log_event("MOMENTUM EXIT", exit_msg)
+                        _DERIV_TRADES_CACHE["ts"] = 0.0
+                        _DERIV_ACC_CACHE["ts"] = 0.0
+                        NOTIFIER.send(
+                            f"<b>TradeAnalyzerAI Early Profit Lock</b>\n"
+                            f"Closed #{cid_int} ({sym}) in profit: <b>${profit:+.2f}</b>\n{exit_msg}"
+                        )
+                    except Exception as close_exc:
+                        logger.warning("Momentum-exit close failed for #%s: %s", cid_int, close_exc)
 
             # Share fresh verified snapshot (with live trailing floors) with REST endpoint
             book["open_trades"] = _enrich_open_trades_with_trailing(open_trades)
@@ -1130,6 +1316,8 @@ class FriendRegisterRequest(BaseModel):
 class UserSettingsUpdateRequest(BaseModel):
     active: bool | None = None
     risk_pct: float | None = Field(default=None, ge=0.25, le=2.0)
+    risk_mode: str | None = Field(default=None, pattern="^(pct|fixed_usd)$")
+    risk_usd: float | None = Field(default=None, ge=0.0, le=500.0)
     execution_mode: str | None = Field(default=None, pattern="^(Demo Autonomous|1-Tap Approval)$")
     telegram_chat_id: str | None = None
 
@@ -1632,12 +1820,46 @@ def update_my_settings(req: UserSettingsUpdateRequest, request: Request) -> dict
         user["id"],
         active=req.active,
         risk_pct=req.risk_pct,
+        risk_mode=req.risk_mode,
+        risk_usd=req.risk_usd,
         execution_mode=clean_mode,
         telegram_chat_id=req.telegram_chat_id,
     )
     if user.get("role") == "owner" and clean_mode is not None:
         STATE.execution_mode = clean_mode
-    return {"user": updated}
+    bal = float((updated or user).get("deriv_balance") or 0.0)
+    if user.get("role") == "owner":
+        acc = get_deriv_demo_account(refresh=False)
+        if acc.get("connected") and float(acc.get("balance", 0.0) or 0.0) > 0:
+            bal = float(acc["balance"])
+    shield = compute_auto_risk_shield(
+        balance=bal,
+        risk_pct=float((updated or user).get("risk_pct", 0.5)),
+        risk_mode=str((updated or user).get("risk_mode") or "pct"),
+        risk_usd=float((updated or user).get("risk_usd") or 0.0),
+        role=str((updated or user).get("role") or "friend"),
+    )
+    return {"user": updated, "risk_shield": shield}
+
+
+@app.get("/api/me/risk-shield")
+def get_my_risk_shield(request: Request, balance: float | None = None) -> dict[str, Any]:
+    """Return the signed-in user's live auto-calculated Risk Shield in dollars and percentages."""
+    user = _require_user(request)
+    bal = float(balance) if (balance is not None and balance > 0) else float(user.get("deriv_balance") or 0.0)
+    if balance is None and user.get("role") == "owner":
+        acc = get_deriv_demo_account(refresh=False)
+        if acc.get("connected") and float(acc.get("balance", 0.0) or 0.0) > 0:
+            bal = float(acc["balance"])
+    return {
+        "risk_shield": compute_auto_risk_shield(
+            balance=bal,
+            risk_pct=float(user.get("risk_pct", 0.5)),
+            risk_mode=str(user.get("risk_mode") or "pct"),
+            risk_usd=float(user.get("risk_usd") or 0.0),
+            role=str(user.get("role") or "friend"),
+        )
+    }
 
 
 @app.get("/api/me/pending-signals")
@@ -1713,18 +1935,33 @@ async def act_on_my_pending_signal(signal_id: str, req: SignalActionRequest, req
     tp2_r = float(sig.get("tp2_r", 2.0))
 
     if user.get("role") == "owner":
-        owner_risk_pct = _get_owner_risk_pct()
+        owner_risk_pct, owner_risk_mode, owner_risk_usd = _get_owner_risk_prefs()
         live_book = await EXECUTOR.get_demo_trades(limit=25)
         allow_real = STATE.trading_account_mode == "real"
         owner_acc = _get_owner_deriv_client().get_active_account(
             account_mode=STATE.trading_account_mode, allow_real=allow_real
         )
+        owner_bal = float(owner_acc.get("balance", 0.0))
+        owner_shield = compute_auto_risk_shield(
+            balance=owner_bal,
+            risk_pct=owner_risk_pct,
+            risk_mode=owner_risk_mode,
+            risk_usd=owner_risk_usd,
+            role="owner",
+        )
         allowed, risk_reason, _ = _check_live_risk_guardian(
-            "owner", float(owner_acc.get("balance", 0.0)), live_book.get("open_trades", []), str(sig["symbol"]), risk_pct=owner_risk_pct
+            "owner",
+            owner_bal,
+            live_book.get("open_trades", []),
+            str(sig["symbol"]),
+            risk_pct=owner_risk_pct,
+            risk_mode=owner_risk_mode,
+            risk_usd=owner_risk_usd,
+            role="owner",
         )
         if not allowed:
             raise HTTPException(status_code=409, detail=risk_reason)
-        risk_usd = round(max(1.0, float(owner_acc["balance"]) * (owner_risk_pct / 100.0) * risk_mult), 2)
+        risk_usd = round(max(1.0, owner_shield["risk_per_trade_usd"] * risk_mult), 2)
         EXECUTOR.client = _get_owner_deriv_client()
         EXECUTOR.set_account_mode(STATE.trading_account_mode, allow_real=allow_real)
         recs = await EXECUTOR.execute_split_trade(
@@ -1771,12 +2008,28 @@ async def act_on_my_pending_signal(signal_id: str, req: SignalActionRequest, req
         f_bal = float(target_acc.get("balance", 0.0))
         f_book = await f_exec.get_demo_trades(limit=10)
         f_risk_pct = min(1.0, max(0.25, float(user.get("risk_pct", 0.5))))
+        f_risk_mode = str(user.get("risk_mode") or "pct")
+        f_risk_usd = float(user.get("risk_usd") or 0.0)
+        f_shield = compute_auto_risk_shield(
+            balance=f_bal,
+            risk_pct=f_risk_pct,
+            risk_mode=f_risk_mode,
+            risk_usd=f_risk_usd,
+            role="friend",
+        )
         f_allowed, f_reason, _ = _check_live_risk_guardian(
-            f"friend:{uid}", f_bal, f_book.get("open_trades", []), str(sig["symbol"]), risk_pct=f_risk_pct
+            f"friend:{uid}",
+            f_bal,
+            f_book.get("open_trades", []),
+            str(sig["symbol"]),
+            risk_pct=f_risk_pct,
+            risk_mode=f_risk_mode,
+            risk_usd=f_risk_usd,
+            role="friend",
         )
         if not f_allowed:
             raise HTTPException(status_code=409, detail=f_reason)
-        f_risk = round(max(1.0, f_bal * (f_risk_pct / 100.0) * risk_mult), 2)
+        f_risk = round(max(1.0, f_shield["risk_per_trade_usd"] * risk_mult), 2)
         recs = await f_exec.execute_split_trade(
             symbol=str(sig["symbol"]),
             direction=str(sig["direction"]),
@@ -1810,10 +2063,29 @@ def connect_my_broker(req: UserBrokerConnectRequest, request: Request) -> dict[s
 def get_my_deriv_account(request: Request, refresh: bool = False) -> dict[str, Any]:
     user = _get_current_user(request)
     if user is None or user["role"] == "owner":
-        return get_deriv_demo_account(refresh=refresh)
+        acc = dict(get_deriv_demo_account(refresh=refresh))
+        o_pct, o_mode, o_usd = _get_owner_risk_prefs()
+        acc["risk_shield"] = compute_auto_risk_shield(
+            balance=float(acc.get("balance", 0.0) or 0.0),
+            risk_pct=o_pct,
+            risk_mode=o_mode,
+            risk_usd=o_usd,
+            role="owner",
+        )
+        return acc
     creds = AUTH_STORE.get_user_broker_credentials(user["id"])
     if not creds:
-        return {"connected": False, "reason": "Connect your Deriv account in My Safety & Broker."}
+        return {
+            "connected": False,
+            "reason": "Connect your Deriv account in My Safety & Broker.",
+            "risk_shield": compute_auto_risk_shield(
+                balance=float(user.get("deriv_balance") or 0.0),
+                risk_pct=float(user.get("risk_pct", 0.5)),
+                risk_mode=str(user.get("risk_mode") or "pct"),
+                risk_usd=float(user.get("risk_usd") or 0.0),
+                role="friend",
+            ),
+        }
     try:
         client = DerivDemoClient(
             env={
@@ -1823,7 +2095,15 @@ def get_my_deriv_account(request: Request, refresh: bool = False) -> dict[str, A
                 "DERIV_ACCOUNT_MODE": creds["account_mode"],
             }
         )
-        return client.get_demo_account()
+        acc = dict(client.get_demo_account())
+        acc["risk_shield"] = compute_auto_risk_shield(
+            balance=float(acc.get("balance", 0.0) or 0.0),
+            risk_pct=float(user.get("risk_pct", 0.5)),
+            risk_mode=str(user.get("risk_mode") or "pct"),
+            risk_usd=float(user.get("risk_usd") or 0.0),
+            role="friend",
+        )
+        return acc
     except Exception as exc:
         return {"connected": False, "reason": str(exc)}
 
@@ -2005,14 +2285,23 @@ def get_state(request: Request = None) -> dict[str, Any]:
     user = _get_current_user(request)
     is_owner = (not AUTH_STORE.has_owner()) or (user is not None and user["role"] == "owner")
     owner_g = _LIVE_GUARDIANS.get("owner")
-    owner_risk = _get_owner_risk_pct()
-    scale = max(1.0, owner_risk / max(0.25, float(cfg.risk.risk_per_trade_pct)))
+    owner_risk, owner_mode, owner_usd = _get_owner_risk_prefs()
+    owner_acc = _DERIV_ACC_CACHE.get("data") or {}
+    owner_bal = float(owner_acc.get("balance", 0.0) or 0.0)
+    active_user_shield = compute_auto_risk_shield(
+        balance=float(user.get("deriv_balance") or 0.0) if (user and user.get("role") != "owner") else owner_bal,
+        risk_pct=float(user.get("risk_pct", 0.5)) if (user and user.get("role") != "owner") else owner_risk,
+        risk_mode=str(user.get("risk_mode") or "pct") if (user and user.get("role") != "owner") else owner_mode,
+        risk_usd=float(user.get("risk_usd") or 0.0) if (user and user.get("role") != "owner") else owner_usd,
+        role=str(user.get("role") or "owner") if user else "owner",
+    )
     scaled_risk = asdict(
         replace(
             cfg.risk,
-            risk_per_trade_pct=owner_risk,
-            daily_loss_lock_pct=round(cfg.risk.daily_loss_lock_pct * scale, 1),
-            max_drawdown_kill_pct=round(cfg.risk.max_drawdown_kill_pct * scale, 1),
+            risk_per_trade_pct=active_user_shield["effective_risk_pct"],
+            daily_loss_lock_pct=active_user_shield["daily_loss_lock_pct"],
+            max_drawdown_kill_pct=active_user_shield["max_drawdown_kill_pct"],
+            max_total_open_trades=active_user_shield["max_open_trades"],
         )
     )
     return {
@@ -2022,6 +2311,7 @@ def get_state(request: Request = None) -> dict[str, Any]:
         "owner_risk_pct": owner_risk,
         "profit_lock_active": True,
         "risk_config": scaled_risk,
+        "risk_shield": active_user_shield,
         "live_risk": {
             "daily_loss_pct": round(owner_g.current_daily_loss_pct, 2) if owner_g else 0.0,
             "drawdown_pct": round(owner_g.current_drawdown_pct, 2) if owner_g else 0.0,
@@ -2135,17 +2425,35 @@ async def act_on_signal(req: SignalActionRequest, request: Request) -> dict[str,
         try:
             live_book = await EXECUTOR.get_demo_trades(limit=25)
             open_trades = live_book.get("open_trades", [])
-            demo = DerivDemoClient().get_demo_account()
+            owner_risk_pct, owner_risk_mode, owner_risk_usd = _get_owner_risk_prefs()
+            allow_real = STATE.trading_account_mode == "real"
+            demo = _get_owner_deriv_client().get_active_account(
+                account_mode=STATE.trading_account_mode, allow_real=allow_real
+            )
+            demo_bal = float(demo.get("balance", 0.0))
+            owner_shield = compute_auto_risk_shield(
+                balance=demo_bal,
+                risk_pct=owner_risk_pct,
+                risk_mode=owner_risk_mode,
+                risk_usd=owner_risk_usd,
+                role="owner",
+            )
             allowed, risk_reason, _ = _check_live_risk_guardian(
-                "owner", float(demo.get("balance", 0.0)), open_trades, sig["symbol"]
+                "owner",
+                demo_bal,
+                open_trades,
+                sig["symbol"],
+                risk_pct=owner_risk_pct,
+                risk_mode=owner_risk_mode,
+                risk_usd=owner_risk_usd,
+                role="owner",
             )
             if not allowed:
                 STATE.pending_signal["status"] = f"BLOCKED ({risk_reason})"
                 raise HTTPException(status_code=409, detail=risk_reason)
 
             risk_mult = LEARNER.risk_multiplier_for(sig["symbol"])
-            risk_pct = min(1.0, max(0.1, float(sig.get("risk_pct", 1.0))))
-            risk_usd = round(max(1.0, demo["balance"] * (risk_pct / 100.0) * risk_mult), 2)
+            risk_usd = round(max(1.0, owner_shield["risk_per_trade_usd"] * risk_mult), 2)
             profile = LEARNER.profiles.get(sig["symbol"]) or LIVE_SYMBOL_PROFILES.get(sig["symbol"], {"tp2_r": 2.0})
             tp_usd = round(risk_usd * float(profile.get("tp2_r", 2.0)), 2)
             rec = await EXECUTOR.execute_demo_trade(

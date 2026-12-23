@@ -109,6 +109,28 @@ class TradeApiClient(
             derivBalance = j.optDouble("deriv_balance", 0.0),
             brokerConnected = j.optBoolean("broker_connected", false),
             telegramChatId = j.optString("telegram_chat_id").ifBlank { null },
+            riskMode = j.optString("risk_mode", "pct").ifBlank { "pct" },
+            riskUsd = j.optDouble("risk_usd", 0.0),
+        )
+    }
+
+    private fun parseRiskShield(s: JSONObject?): RiskShieldSummary? {
+        if (s == null) return null
+        return RiskShieldSummary(
+            balance = s.optDouble("balance", 0.0),
+            riskMode = s.optString("risk_mode", "pct"),
+            riskPerTradeUsd = s.optDouble("risk_per_trade_usd", 1.0),
+            effectiveRiskPct = s.optDouble("effective_risk_pct", 1.0),
+            maxFixedUsd = s.optDouble("max_fixed_usd", 1.0),
+            wasCapped = s.optBoolean("was_capped", false),
+            dailyLossLockPct = s.optDouble("daily_loss_lock_pct", 3.0),
+            dailyLossLockUsd = s.optDouble("daily_loss_lock_usd", 3.0),
+            maxDrawdownKillPct = s.optDouble("max_drawdown_kill_pct", 10.0),
+            maxDrawdownKillUsd = s.optDouble("max_drawdown_kill_usd", 10.0),
+            maxOpenTrades = s.optInt("max_open_trades", 3),
+            defaultTargetUsd = s.optDouble("default_target_usd", 2.0),
+            momentumWatchUsd = s.optDouble("momentum_watch_usd", 1.5),
+            highRiskWarning = if (s.isNull("high_risk_warning")) null else s.optString("high_risk_warning").ifBlank { null },
         )
     }
 
@@ -211,6 +233,7 @@ class TradeApiClient(
             currency = j.optString("currency", "USD"),
             balance = j.optDouble("balance", 0.0),
             reason = j.optString("reason").ifBlank { null },
+            riskShield = parseRiskShield(j.optJSONObject("risk_shield")),
         )
     }
 
@@ -255,6 +278,7 @@ class TradeApiClient(
                     profit = t.optDouble("profit"),
                     profitPct = t.optDouble("profit_percentage"),
                     trailingActive = t.optBoolean("trailing_active", false),
+                    momentumGuardActive = t.optBoolean("momentum_guard_active", false),
                     trailingFloorUsd = if (t.isNull("trailing_floor_usd")) null else t.optDouble("trailing_floor_usd"),
                     trailingPeakUsd = if (t.isNull("trailing_peak_usd")) null else t.optDouble("trailing_peak_usd"),
                 )
@@ -338,12 +362,16 @@ class TradeApiClient(
     suspend fun updateMySettings(
         active: Boolean? = null,
         riskPct: Double? = null,
+        riskMode: String? = null,
+        riskUsd: Double? = null,
         executionMode: String? = null,
         telegramChatId: String? = null,
     ): UserProfile = withContext(Dispatchers.IO) {
         val body = JSONObject()
         if (active != null) body.put("active", active)
         if (riskPct != null) body.put("risk_pct", riskPct)
+        if (riskMode != null) body.put("risk_mode", riskMode)
+        if (riskUsd != null) body.put("risk_usd", riskUsd)
         if (executionMode != null) body.put("execution_mode", executionMode)
         if (telegramChatId != null) body.put("telegram_chat_id", telegramChatId)
         val j = postJson("/api/me/settings", body)

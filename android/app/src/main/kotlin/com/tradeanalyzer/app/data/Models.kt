@@ -14,6 +14,8 @@ data class UserProfile(
     val derivBalance: Double,
     val brokerConnected: Boolean,
     val telegramChatId: String?,
+    val riskMode: String = "pct",
+    val riskUsd: Double = 0.0,
 ) {
     val isOwner: Boolean get() = role == "owner"
     val initials: String
@@ -28,6 +30,23 @@ data class AuthStatus(
     val dbBackend: String,
 )
 
+data class RiskShieldSummary(
+    val balance: Double = 0.0,
+    val riskMode: String = "pct",
+    val riskPerTradeUsd: Double = 1.0,
+    val effectiveRiskPct: Double = 1.0,
+    val maxFixedUsd: Double = 1.0,
+    val wasCapped: Boolean = false,
+    val dailyLossLockPct: Double = 3.0,
+    val dailyLossLockUsd: Double = 3.0,
+    val maxDrawdownKillPct: Double = 10.0,
+    val maxDrawdownKillUsd: Double = 10.0,
+    val maxOpenTrades: Int = 3,
+    val defaultTargetUsd: Double = 2.0,
+    val momentumWatchUsd: Double = 1.5,
+    val highRiskWarning: String? = null,
+)
+
 data class AccountSummary(
     val connected: Boolean,
     val accountId: String = "",
@@ -35,6 +54,7 @@ data class AccountSummary(
     val currency: String = "USD",
     val balance: Double = 0.0,
     val reason: String? = null,
+    val riskShield: RiskShieldSummary? = null,
 )
 
 data class OpenTrade(
@@ -47,6 +67,7 @@ data class OpenTrade(
     val profit: Double,
     val profitPct: Double,
     val trailingActive: Boolean = false,
+    val momentumGuardActive: Boolean = false,
     val trailingFloorUsd: Double? = null,
     val trailingPeakUsd: Double? = null,
 )
@@ -274,5 +295,68 @@ object PlainEnglish {
             else -> raw.uppercase()
         }
         return "$dir · ${marketName(sym)}"
+    }
+
+    fun computeLocalRiskShield(
+        balance: Double,
+        riskPct: Double,
+        riskMode: String,
+        riskUsd: Double,
+        isOwner: Boolean,
+    ): RiskShieldSummary {
+        val bal = balance.coerceAtLeast(0.0)
+        val mode = if (riskMode.equals("fixed_usd", ignoreCase = true)) "fixed_usd" else "pct"
+        val maxPct = if (isOwner) 2.0 else 1.0
+        val clampedPct = riskPct.coerceIn(0.25, maxPct)
+        val reqUsd = riskUsd.coerceAtLeast(0.0)
+        val maxFixed = if (bal > 0.0) (bal * 0.06).coerceAtLeast(1.0) else reqUsd.coerceAtLeast(1.0)
+
+        var actualUsd: Double
+        var wasCapped = false
+        val effPct: Double
+        if (mode == "fixed_usd" && reqUsd > 0.0) {
+            val desired = reqUsd.coerceAtLeast(1.0)
+            if (bal > 0.0 && desired > maxFixed) {
+                actualUsd = maxFixed
+                wasCapped = true
+            } else {
+                actualUsd = desired
+            }
+            effPct = if (bal > 0.0) (actualUsd / bal) * 100.0 else clampedPct
+        } else {
+            actualUsd = if (bal > 0.0) (bal * (clampedPct / 100.0)).coerceAtLeast(1.0) else 1.0
+            effPct = if (bal > 0.0) (actualUsd / bal) * 100.0 else clampedPct
+        }
+
+        val dailyPct = (effPct * 3.0).coerceIn(3.0, 15.0)
+        val ddPct = (effPct * 10.0).coerceIn(10.0, 30.0)
+        val dailyUsd = if (bal > 0.0) bal * (dailyPct / 100.0) else actualUsd * 3.0
+        val ddUsd = if (bal > 0.0) bal * (ddPct / 100.0) else actualUsd * 10.0
+        val maxOpen = when {
+            bal < 100.0 -> 2
+            bal < 500.0 -> 3
+            else -> 5
+        }
+        val warn = when {
+            effPct > 2.5 -> "Aggressive risk (${"%.1f".format(effPct)}% / trade). Auto-shields cap daily loss at -$${"%.2f".format(dailyUsd)} (${"%.1f".format(dailyPct)}%) and max $maxOpen open trades."
+            wasCapped -> "Requested $${"%.2f".format(reqUsd)} exceeded the 6% safety ceiling and was capped at $${"%.2f".format(actualUsd)}/trade."
+            else -> null
+        }
+        return RiskShieldSummary(
+            balance = bal,
+            riskMode = if (mode == "fixed_usd" && reqUsd > 0.0) "fixed_usd" else "pct",
+            riskPerTradeUsd = actualUsd,
+            effectiveRiskPct = effPct,
+            maxFixedUsd = maxFixed,
+            wasCapped = wasCapped,
+            dailyLossLockPct = dailyPct,
+            dailyLossLockUsd = dailyUsd,
+            maxDrawdownKillPct = ddPct,
+            maxDrawdownKillUsd = ddUsd,
+            maxOpenTrades = maxOpen,
+            defaultTargetUsd = actualUsd * 2.0,
+            momentumWatchUsd = actualUsd * 1.5,
+            highRiskWarning = warn,
+        )
     }
 }

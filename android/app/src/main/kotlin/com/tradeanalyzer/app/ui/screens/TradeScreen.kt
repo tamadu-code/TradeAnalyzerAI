@@ -69,6 +69,13 @@ fun TradeScreen(
     val isOwner = user?.isOwner == true
     val isPaused = if (isOwner) state.emergencyStop else (user?.active == false)
     val acc = state.account
+    val shield = acc.riskShield ?: PlainEnglish.computeLocalRiskShield(
+        balance = if (acc.connected && acc.balance > 0.0) acc.balance else (user?.derivBalance ?: 100.0).coerceAtLeast(100.0),
+        riskPct = user?.riskPct ?: 0.5,
+        riskMode = user?.riskMode ?: "pct",
+        riskUsd = user?.riskUsd ?: 0.0,
+        isOwner = isOwner,
+    )
     val openPnl = state.openTrades.sumOf { it.profit }
     val liveEquity = acc.balance + openPnl
     val pnlColor = if (openPnl >= 0) c.mt5Blue else c.mt5Red
@@ -132,7 +139,7 @@ fun TradeScreen(
                     )
                     Mt5KvRow(
                         label = "Risk / Trade",
-                        value = "${user?.riskPct ?: 0.5}%",
+                        value = "$${"%.2f".format(shield.riskPerTradeUsd)} (${"%.1f".format(shield.effectiveRiskPct)}%)",
                     )
                 }
                 HorizontalDivider(color = c.border, thickness = 1.dp)
@@ -149,15 +156,15 @@ fun TradeScreen(
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     Mt5ShieldBar(
-                        label = "Daily Shield",
-                        value = "0.0% / 3%",
+                        label = "Daily Cap",
+                        value = "$${"%.2f".format(shield.dailyLossLockUsd)} (${"%.0f".format(shield.dailyLossLockPct)}%)",
                         progress = 0.04f,
                         color = c.mt5Blue,
                         modifier = Modifier.weight(1f),
                     )
                     Mt5ShieldBar(
-                        label = "Total Shield",
-                        value = "Safe / 10%",
+                        label = "Kill-Switch",
+                        value = "$${"%.2f".format(shield.maxDrawdownKillUsd)} (${"%.0f".format(shield.maxDrawdownKillPct)}%)",
                         progress = 0.10f,
                         color = c.mt5Green,
                         modifier = Modifier.weight(1f),
@@ -321,7 +328,7 @@ fun TradeScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Every position is automatically protected by a broker-side Stop Loss, Take Profit, -3% Daily Shield, and -10% Kill-Switch.",
+                        text = "Auto-Shield: Risk $${"%.2f".format(shield.riskPerTradeUsd)} -> Target +$${"%.2f".format(shield.defaultTargetUsd)} (1:2) · Momentum Guard arms at +$${"%.2f".format(shield.momentumWatchUsd)} · Max ${shield.maxOpenTrades} open · Daily Cap -$${"%.2f".format(shield.dailyLossLockUsd)}.",
                         color = c.textMuted,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
@@ -508,8 +515,9 @@ private fun Mt5OpenPositionRow(
                 fontFamily = FontFamily.Monospace,
             )
             if (trade.trailingActive && trade.trailingFloorUsd != null) {
+                val guardTag = if (trade.momentumGuardActive) " · Momentum Guard ON" else ""
                 Text(
-                    text = "Trailing Floor: +$${"%.2f".format(trade.trailingFloorUsd)} (Peak +$${"%.2f".format(trade.trailingPeakUsd ?: 0.0)})",
+                    text = "Trailing Floor: +$${"%.2f".format(trade.trailingFloorUsd)} (Peak +$${"%.2f".format(trade.trailingPeakUsd ?: 0.0)})$guardTag",
                     color = c.mt5Green,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -517,7 +525,7 @@ private fun Mt5OpenPositionRow(
                 )
             } else {
                 Text(
-                    text = "Trailing Stop arms at +$${"%.2f".format(trade.buyPrice)} (+1R)",
+                    text = "Trailing arms +$${"%.2f".format(trade.buyPrice)} · Momentum Guard +$${"%.2f".format(trade.buyPrice * 1.5)}",
                     color = c.textMuted,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
