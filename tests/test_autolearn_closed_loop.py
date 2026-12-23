@@ -596,3 +596,34 @@ def test_h4_breakout_retest_and_live_indicator_confluence_gate() -> None:
     long_gate = sc.evaluate_indicator_confluence("LONG")
     assert long_gate["allow_trade"] is False
     assert "OVERBOUGHT" in (long_gate["block_reason"] or "")
+
+
+def test_plain_english_trade_diagnosis_dna_and_fallback(tmp_path: Path) -> None:
+    from src.learning.trade_dna import TradeDNARecorder
+
+    rec = TradeDNARecorder(store_path=tmp_path / "diag.json")
+    rec.record_entry(
+        contract_id=9901,
+        symbol="cryBTCUSD",
+        direction="LONG",
+        stake_usd=10.0,
+        tp_usd=30.0,
+        dna_context={"strategy": "h4_breakout_retest", "h4_bias": "SHORT", "h1_bias": "LONG", "adx": 15.0, "rsi": 55.0},
+    )
+    rec.update_open_excursion(9901, 14.50)
+    rec.finalize_closed_trades([{"contract_id": 9901, "profit": -10.0, "buy_price": 10.0, "sell_time": 1750005000}])
+
+    enriched = rec.enrich_closed_trades([
+        {"contract_id": 9901, "shortcode": "MULTUP_CRYBTCUSD_10_100", "buy_price": 10.0, "sell_price": 0.0, "profit": -10.0},
+        {"contract_id": 8800, "shortcode": "MULTDOWN_R_10_10_100", "buy_price": 10.0, "sell_price": 18.5, "profit": 8.5},
+    ])
+    d1 = enriched[0]["diagnosis"]
+    assert d1["has_dna"] is True and d1["won"] is False
+    assert "Bitcoin" in d1["headline"]
+    assert "+$14.50" in d1["outcome_summary"]
+    assert len(d1["why_it_happened"]) >= 2
+
+    d2 = enriched[1]["diagnosis"]
+    assert d2["has_dna"] is False and d2["won"] is True
+    assert "Volatility 10" in d2["headline"]
+    assert len(d2["facts"]) >= 4

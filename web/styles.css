@@ -1267,3 +1267,117 @@ body { min-height: 100vh; }
   .auth-grid { grid-template-columns: 1fr; }
   .risk-cards { grid-template-columns: 1fr; }
 }
+
+
+/* Clickable Closed Trades & Plain-English Trade Diagnosis Modal */
+.mt5-row.clickable,
+.risk-row.clickable {
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.mt5-row.clickable:hover,
+.risk-row.clickable:hover {
+  background: rgba(41, 121, 255, 0.08);
+}
+.diag-tap-hint {
+  font-size: 11px;
+  color: var(--mt5-blue);
+  font-weight: 600;
+  margin-top: 2px;
+}
+.diag-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: rgba(5, 8, 14, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.diag-modal {
+  width: 100%;
+  max-width: 520px;
+  max-height: 86vh;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.48);
+}
+.diag-modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+.diag-close-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text);
+  width: 30px;
+  height: 30px;
+  border-radius: 5px;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.diag-modal-body {
+  padding: 14px 16px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.diag-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 5px;
+}
+.diag-summary {
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.diag-bullets {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.diag-learned-box {
+  background: rgba(41, 121, 255, 0.09);
+  border: 1px solid rgba(41, 121, 255, 0.3);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 12.8px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.diag-facts {
+  border-top: 1px solid var(--border);
+}
+.diag-fact-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px dotted var(--border);
+  font-size: 12.5px;
+}
+.diag-fact-row span { color: var(--muted); }
+.diag-fact-row strong { color: var(--text); text-align: right; }

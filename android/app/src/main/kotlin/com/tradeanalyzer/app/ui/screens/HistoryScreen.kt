@@ -1,22 +1,35 @@
 package com.tradeanalyzer.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -27,6 +40,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tradeanalyzer.app.data.ClosedTrade
 import com.tradeanalyzer.app.data.PlainEnglish
+import com.tradeanalyzer.app.data.TradeDiagnosis
+import com.tradeanalyzer.app.data.TradeDiagnosisFact
 import com.tradeanalyzer.app.ui.AppUiState
 import com.tradeanalyzer.app.ui.theme.LocalBrandColors
 import com.tradeanalyzer.app.ui.theme.ThemeMode
@@ -49,6 +64,14 @@ fun HistoryScreen(
     val losses = deals.size - wins
     val winRate = if (deals.isNotEmpty()) (wins * 100.0 / deals.size) else 0.0
     val profitColor = if (totalProfit >= 0) c.mt5Blue else c.mt5Red
+    var selectedDiagnosis by remember { mutableStateOf<TradeDiagnosis?>(null) }
+
+    selectedDiagnosis?.let { diag ->
+        TradeDiagnosisDialog(
+            diagnosis = diag,
+            onDismiss = { selectedDiagnosis = null },
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -131,7 +154,12 @@ fun HistoryScreen(
                 }
             } else {
                 items(deals, key = { it.contractId }) { deal ->
-                    Mt5ClosedDealRow(deal = deal)
+                    Mt5ClosedDealRow(
+                        deal = deal,
+                        onClick = {
+                            selectedDiagnosis = deal.diagnosis ?: fallbackDiagnosisFor(deal)
+                        },
+                    )
                     HorizontalDivider(color = c.border, thickness = 0.8.dp)
                 }
             }
@@ -139,8 +167,166 @@ fun HistoryScreen(
     }
 }
 
+private fun fallbackDiagnosisFor(deal: ClosedTrade): TradeDiagnosis {
+    val isWin = deal.profit >= 0.0
+    val label = PlainEnglish.shortcodeLabel(deal.shortcode)
+    val pnlStr = "${if (isWin) "+" else "-"}$${"%.2f".format(abs(deal.profit))}"
+    return TradeDiagnosis(
+        hasDna = false,
+        won = isWin,
+        headline = if (isWin) "Winning Trade · $label ($pnlStr)" else "Protected Loss · $label ($pnlStr)",
+        outcomeSummary = "You risked $${"%.2f".format(deal.buyPrice)} and received $${"%.2f".format(deal.sellPrice)} back ($pnlStr).",
+        whyItHappened = listOf(
+            if (isWin) "Price moved in the trade direction and closed in profit."
+            else "Price moved against this trade and the Safety Stop closed it automatically to protect your balance.",
+        ),
+        whatBotLearned = "Saved to your trade history. All new live trades capture full 4H/1H trend, ADX, RSI, and Peak Profit DNA automatically.",
+        facts = listOf(
+            TradeDiagnosisFact("Trade", label),
+            TradeDiagnosisFact("Amount Risked", "$${"%.2f".format(deal.buyPrice)}"),
+            TradeDiagnosisFact("Payout Returned", "$${"%.2f".format(deal.sellPrice)}"),
+            TradeDiagnosisFact("Result", pnlStr),
+        ),
+    )
+}
+
 @Composable
-private fun Mt5ClosedDealRow(deal: ClosedTrade) {
+fun TradeDiagnosisDialog(
+    diagnosis: TradeDiagnosis,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalBrandColors.current
+    val badgeColor = if (diagnosis.won) c.mt5Green else c.mt5Red
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surface,
+        titleContentColor = c.textPrimary,
+        textContentColor = c.textPrimary,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Mt5TagPill(
+                    text = if (diagnosis.won) "WINNING TRADE DIAGNOSIS" else "LOSS POST-MORTEM",
+                    color = badgeColor,
+                )
+                Text(
+                    text = diagnosis.headline,
+                    color = c.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 20.sp,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "WHAT HAPPENED",
+                        color = c.textMuted,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.7.sp,
+                    )
+                    Text(
+                        text = diagnosis.outcomeSummary,
+                        color = c.textPrimary,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        text = if (diagnosis.won) "WHY THIS TRADE WON" else "WHY THIS TRADE LOST",
+                        color = c.textMuted,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.7.sp,
+                    )
+                    diagnosis.whyItHappened.forEach { reason ->
+                        Text(
+                            text = "• $reason",
+                            color = c.textPrimary,
+                            fontSize = 12.8.sp,
+                            lineHeight = 18.sp,
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(c.mt5Blue.copy(alpha = 0.10f), RoundedCornerShape(6.dp))
+                        .border(1.dp, c.mt5Blue.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "WHAT YOUR BOT LEARNED",
+                        color = c.mt5Blue,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.7.sp,
+                    )
+                    Text(
+                        text = diagnosis.whatBotLearned,
+                        color = c.textPrimary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
+
+                if (diagnosis.facts.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "TRADE & MARKET SNAPSHOT",
+                            color = c.textMuted,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.7.sp,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        diagnosis.facts.forEach { f ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(text = f.label, color = c.textMuted, fontSize = 12.sp)
+                                Text(
+                                    text = f.value,
+                                    color = c.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                            HorizontalDivider(color = c.border, thickness = 0.6.dp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = c.mt5Blue, fontWeight = FontWeight.Bold)
+            }
+        },
+    )
+}
+
+@Composable
+private fun Mt5ClosedDealRow(
+    deal: ClosedTrade,
+    onClick: () -> Unit,
+) {
     val c = LocalBrandColors.current
     val isWin = deal.profit >= 0
     val isBuy = deal.shortcode.uppercase().startsWith("MULTUP")
@@ -156,6 +342,7 @@ private fun Mt5ClosedDealRow(deal: ClosedTrade) {
         modifier = Modifier
             .fillMaxWidth()
             .background(c.bg)
+            .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -191,6 +378,12 @@ private fun Mt5ClosedDealRow(deal: ClosedTrade) {
                 fontSize = 11.5.sp,
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
+            )
+            Text(
+                text = "Tap for plain-English diagnosis ›",
+                color = c.mt5Blue,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
             )
         }
 

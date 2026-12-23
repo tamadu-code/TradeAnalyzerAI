@@ -297,14 +297,14 @@
                 <option value="cryBTCUSD">BTCUSD</option>
                 <option value="cryETHUSD">ETHUSD</option>
               </select>
-              <div class="tf-strip" id="tfPills">
-                <button class="tf-btn" data-tf="M1">M1</button>
-                <button class="tf-btn active" data-tf="M5">M5</button>
-                <button class="tf-btn" data-tf="M15">M15</button>
-                <button class="tf-btn" data-tf="H1">H1</button>
-                <button class="tf-btn" data-tf="H4">H4</button>
-                <button class="tf-btn" data-tf="D1">D1</button>
-              </div>
+              <select class="mt5-select" id="chartTfSelect" aria-label="Select timeframe">
+                <option value="M1">M1 (1 Min)</option>
+                <option value="M5" selected>M5 (5 Min)</option>
+                <option value="M15">M15 (15 Min)</option>
+                <option value="H1">H1 (1 Hour)</option>
+                <option value="H4">H4 (4 Hour)</option>
+                <option value="D1">D1 (Daily)</option>
+              </select>
             </div>
             <div class="chart-toolbar-group">
               <span class="live-badge" id="liveBadge"><span class="dot"></span>CONNECTING</span>
@@ -837,6 +837,20 @@
       <span>Bot</span>
     </button>
   </nav>
+
+  <!-- Plain-English Trade Diagnosis Modal (opens on clicking any closed deal) -->
+  <div id="tradeDiagModal" class="diag-modal-backdrop" style="display:none;" onclick="if(event.target===this) window.closeTradeDiagnosis()">
+    <div class="diag-modal" role="dialog" aria-modal="true" aria-labelledby="diagHeadline">
+      <div class="diag-modal-head">
+        <div>
+          <span id="diagBadge" class="badge long">TRADE DIAGNOSIS</span>
+          <h3 id="diagHeadline" style="margin:6px 0 0;font-size:16px;">Trade Post-Mortem</h3>
+        </div>
+        <button type="button" class="diag-close-btn" onclick="window.closeTradeDiagnosis()" aria-label="Close">&times;</button>
+      </div>
+      <div class="diag-modal-body" id="diagBody"></div>
+    </div>
+  </div>
 
   <script src="/static/app.js"></script>
 </body>

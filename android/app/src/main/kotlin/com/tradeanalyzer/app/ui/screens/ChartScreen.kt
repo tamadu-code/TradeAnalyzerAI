@@ -13,7 +13,6 @@ import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,10 +23,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,7 +58,14 @@ import com.tradeanalyzer.app.ui.theme.LocalBrandColors
 import com.tradeanalyzer.app.ui.theme.ThemeMode
 import com.tradeanalyzer.app.ui.theme.TradeAnalyzerTheme
 
-private val CHART_TFS = listOf("M1", "M5", "M15", "H1", "H4", "D1")
+private val CHART_TFS = listOf(
+    "M1" to "1 Min",
+    "M5" to "5 Min",
+    "M15" to "15 Min",
+    "H1" to "1 Hour",
+    "H4" to "4 Hour",
+    "D1" to "Daily",
+)
 private const val CHART_EMBED_BASE = "https://trade-analyzer-ai-production.up.railway.app/chart-embed"
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -114,72 +123,128 @@ fun ChartScreen(
             },
         )
 
-        // 2. Symbol & Timeframe Compact Toolbar (Classic MT5)
+        // 2. Instrument & Timeframe Dropdown Boxes (Classic MT5)
+        var symMenuOpen by remember { mutableStateOf(false) }
+        var tfMenuOpen by remember { mutableStateOf(false) }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(c.surface)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                MT5_SYMBOLS.forEach { item ->
-                    val active = item.symbol == state.selectedSymbol
-                    Surface(
-                        color = if (active) c.mt5Blue else c.bg,
-                        shape = RoundedCornerShape(4.dp),
+            // Instrument Dropdown Box
+            Box(modifier = Modifier.weight(1f)) {
+                Surface(
+                    color = c.bg,
+                    shape = RoundedCornerShape(5.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, c.border, RoundedCornerShape(5.dp))
+                        .clickable { symMenuOpen = true },
+                ) {
+                    Row(
                         modifier = Modifier
-                            .border(
-                                1.dp,
-                                if (active) c.mt5Blue else c.border,
-                                RoundedCornerShape(4.dp),
-                            )
-                            .clickable { onSelectSymbol(item.symbol) },
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = item.code,
-                            color = if (active) Color.White else c.textPrimary,
-                            fontSize = 11.5.sp,
+                            text = "${spec.code} · ${spec.description}",
+                            color = c.textPrimary,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            maxLines = 1,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Choose instrument",
+                            tint = c.textMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = symMenuOpen,
+                    onDismissRequest = { symMenuOpen = false },
+                    modifier = Modifier.background(c.surface),
+                ) {
+                    MT5_SYMBOLS.forEach { item ->
+                        val active = item.symbol == state.selectedSymbol
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "${item.code} · ${item.description}",
+                                    color = if (active) c.mt5Blue else c.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                )
+                            },
+                            onClick = {
+                                symMenuOpen = false
+                                onSelectSymbol(item.symbol)
+                            },
                         )
                     }
                 }
             }
 
-            Spacer(Modifier.width(8.dp))
-
-            Row(
-                modifier = Modifier
-                    .background(c.bg, RoundedCornerShape(4.dp))
-                    .border(1.dp, c.border, RoundedCornerShape(4.dp))
-                    .padding(2.dp)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                CHART_TFS.forEach { tf ->
-                    val active = tf == state.selectedTimeframe
-                    Box(
+            // Timeframe Dropdown Box
+            Box(modifier = Modifier.width(106.dp)) {
+                Surface(
+                    color = c.bg,
+                    shape = RoundedCornerShape(5.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, c.border, RoundedCornerShape(5.dp))
+                        .clickable { tfMenuOpen = true },
+                ) {
+                    Row(
                         modifier = Modifier
-                            .background(
-                                if (active) c.mt5Blue else Color.Transparent,
-                                RoundedCornerShape(3.dp),
-                            )
-                            .clickable { onSelectTimeframe(tf) }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = tf,
-                            color = if (active) Color.White else c.textMuted,
-                            fontSize = 10.5.sp,
+                            text = state.selectedTimeframe,
+                            color = c.mt5Blue,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Choose timeframe",
+                            tint = c.textMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = tfMenuOpen,
+                    onDismissRequest = { tfMenuOpen = false },
+                    modifier = Modifier.background(c.surface),
+                ) {
+                    CHART_TFS.forEach { (tfCode, tfLabel) ->
+                        val active = tfCode == state.selectedTimeframe
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "$tfCode · $tfLabel",
+                                    color = if (active) c.mt5Blue else c.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            },
+                            onClick = {
+                                tfMenuOpen = false
+                                onSelectTimeframe(tfCode)
+                            },
                         )
                     }
                 }

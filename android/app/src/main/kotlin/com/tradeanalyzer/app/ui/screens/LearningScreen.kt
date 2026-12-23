@@ -1,6 +1,7 @@
 package com.tradeanalyzer.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,6 +28,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -39,6 +44,7 @@ import com.tradeanalyzer.app.data.LearningReport
 import com.tradeanalyzer.app.data.MarketRuleItem
 import com.tradeanalyzer.app.data.PatternInsight
 import com.tradeanalyzer.app.data.PlainEnglish
+import com.tradeanalyzer.app.data.TradeDiagnosis
 import com.tradeanalyzer.app.data.TradeDnaItem
 import com.tradeanalyzer.app.data.TradeDnaSummary
 import com.tradeanalyzer.app.ui.AppUiState
@@ -55,6 +61,14 @@ fun LearningScreen(
     val c = LocalBrandColors.current
     val report = state.learning
     val isOwner = state.user?.isOwner == true
+    var selectedDiagnosis by remember { mutableStateOf<TradeDiagnosis?>(null) }
+
+    selectedDiagnosis?.let { diag ->
+        TradeDiagnosisDialog(
+            diagnosis = diag,
+            onDismiss = { selectedDiagnosis = null },
+        )
+    }
 
     LaunchedEffect(Unit) {
         onLoadLearning()
@@ -250,6 +264,10 @@ fun LearningScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .let { m ->
+                                val d = t.diagnosis
+                                if (t.closed && d != null) m.clickable { selectedDiagnosis = d } else m
+                            }
                             .padding(horizontal = 16.dp, vertical = 9.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
@@ -285,6 +303,14 @@ fun LearningScreen(
                             )
                             Spacer(Modifier.width(8.dp))
                             Mt5TagPill(text = statusTag, color = tagColor)
+                        }
+                        if (t.closed && t.diagnosis != null) {
+                            Text(
+                                text = "Tap for plain-English diagnosis ›",
+                                color = c.mt5Blue,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     }
                     HorizontalDivider(color = c.border, thickness = 0.8.dp)

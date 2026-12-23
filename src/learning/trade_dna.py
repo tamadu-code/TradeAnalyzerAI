@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -10,6 +11,214 @@ from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DNA_STORE_PATH = PROJECT_ROOT / "data" / "trade_dna.json"
+
+_STRATEGY_LABELS = {
+    "mt5_trendline": "MT5 Trendlines",
+    "mt5_mean_reversion": "MT5 Bollinger + RSI",
+    "mt5_squeeze_macd": "MT5 Squeeze + MACD",
+    "mt5_supertrend": "SuperTrend",
+    "h4_breakout_retest": "H4 Breakout & Retest",
+    "forex_trend_pullback": "MT5 Trend Pullback",
+    "forex_asian_breakout": "Asian Breakout",
+    "lsf": "L.S.F. Smart Money",
+}
+
+_MARKET_LABELS = {
+    "R_10": "Volatility 10",
+    "R_25": "Volatility 25",
+    "R_50": "Volatility 50",
+    "R_75": "Volatility 75",
+    "R_100": "Volatility 100",
+    "frxEURUSD": "EUR / USD",
+    "frxGBPUSD": "GBP / USD",
+    "frxUSDJPY": "USD / JPY",
+    "frxGBPJPY": "GBP / JPY",
+    "frxEURJPY": "EUR / JPY",
+    "frxXAUUSD": "Gold / USD",
+    "cryBTCUSD": "Bitcoin / USD",
+    "cryETHUSD": "Ethereum / USD",
+}
+
+_TAG_EXPLANATIONS = {
+    "TP_TOO_GREEDY": "This trade actually moved nicely into profit (over +1.15x your risk) before turning around and closing at a loss. The profit goal was stretched too far for this move.",
+    "COUNTER_H4_TREND": "This trade was taken against the bigger 4-Hour market direction. Fighting the main 4-Hour trend makes follow-through much harder.",
+    "CHOPPY_LOW_ADX": "The market was moving sideways with weak strength (ADX below 18), which often causes whipsaws and stop-outs.",
+    "CHASED_RSI": "Price had already moved very far before entry (stretched RSI), leaving little room left before a pullback.",
+    "FAST_STOPOUT": "Price moved straight against the entry with almost no profit peak — a classic sudden reversal, fake breakout, or news spike.",
+    "CLEAN_ALIGNED_WIN": "Both the 4-Hour and 1-Hour market directions lined up with the trade, giving clean momentum straight toward profit.",
+    "PROFIT_LOCK_SAVED": "The automatic early Profit-Lock kicked in once the trade hit its first milestone, protecting your gains.",
+    "STANDARD_WIN": "The setup played out cleanly as planned and reached its profit target with controlled risk.",
+}
+
+
+def _plain_bias(bias: Any) -> str:
+    b = str(bias or "NEUTRAL").upper()
+    if b == "LONG":
+        return "Going Up"
+    if b == "SHORT":
+        return "Going Down"
+    return "Sideways"
+
+
+def _parse_shortcode_symbol_dir(shortcode: str) -> tuple[str, str]:
+    m = re.match(r"^(MULTUP|MULTDOWN)_(R_\d+|FRX[A-Z]+|CRY[A-Z]+|[A-Z0-9]+)_", str(shortcode or ""), re.IGNORECASE)
+    if not m:
+        return ("", "")
+    d = "LONG" if m.group(1).upper() == "MULTUP" else "SHORT"
+    raw = m.group(2)
+    up = raw.upper()
+    if up.startswith("FRX"):
+        sym = "frx" + up[3:]
+    elif up.startswith("CRY"):
+        sym = "cry" + up[3:]
+    else:
+        sym = up
+    return (sym, d)
+
+
+def build_plain_english_diagnosis(
+    record: dict[str, Any] | None = None,
+    closed_trade: dict[str, Any] | None = None,
+    symbol_tweaks: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Generate a clear, plain-English post-mortem report for any closed trade."""
+    rec = record or {}
+    ct = closed_trade or {}
+    has_dna = bool(rec)
+
+    sc_sym, sc_dir = _parse_shortcode_symbol_dir(str(ct.get("shortcode", "")))
+    sym = str(rec.get("symbol") or sc_sym or "Market")
+    sym_name = _MARKET_LABELS.get(sym, sym)
+    direction = str(rec.get("direction") or sc_dir or "").upper()
+    dir_txt = "BUY (Up)" if direction == "LONG" else ("SELL (Down)" if direction == "SHORT" else "Trade")
+
+    stake = float(rec.get("stake_usd") if rec.get("stake_usd") is not None else ct.get("buy_price", 0.0) or 0.0)
+    pnl = float(rec.get("pnl_usd") if rec.get("pnl_usd") is not None else ct.get("profit", 0.0) or 0.0)
+    sell_px = float(ct.get("sell_price", max(0.0, stake + pnl)) or 0.0)
+    won = bool(rec.get("won")) if rec.get("won") is not None else (pnl >= 0.0)
+    r_mult = round(pnl / stake, 2) if stake > 0.01 else 0.0
+    mfe = float(rec.get("mfe_usd", 0.0) or 0.0)
+    mae = float(rec.get("mae_usd", 0.0) or 0.0)
+    tags = list(rec.get("diagnosis_tags") or [])
+    if has_dna and not tags and rec.get("closed"):
+        tags = diagnose_trade_dna(rec)
+
+    # 1. Plain-English Headline
+    if won:
+        if "CLEAN_ALIGNED_WIN" in tags:
+            headline = f"Strong Win on {sym_name} — Aligned With the 4-Hour Trend"
+        elif "PROFIT_LOCK_SAVED" in tags:
+            headline = f"Protected Win on {sym_name} — Profit-Lock Secured Gains"
+        else:
+            headline = f"Winning {dir_txt} Trade on {sym_name} (+${pnl:.2f})"
+    else:
+        if "TP_TOO_GREEDY" in tags:
+            headline = f"Loss on {sym_name} — Reversed After Reaching Good Profit"
+        elif "COUNTER_H4_TREND" in tags:
+            headline = f"Loss on {sym_name} — Traded Against the 4-Hour Trend"
+        elif "CHOPPY_LOW_ADX" in tags:
+            headline = f"Loss on {sym_name} — Caught in Sideways Chop"
+        elif "CHASED_RSI" in tags:
+            headline = f"Loss on {sym_name} — Entered Too Late (Stretched Price)"
+        elif "FAST_STOPOUT" in tags:
+            headline = f"Fast Stop-Out on {sym_name} — Safety Stop Protected Your Account"
+        else:
+            headline = f"Protected Loss on {sym_name} (-${abs(pnl):.2f})"
+
+    # 2. Plain-English Outcome Summary
+    pnl_sign = f"+${pnl:.2f}" if pnl >= 0 else f"-${abs(pnl):.2f}"
+    r_str = f"{'+' if r_mult >= 0 else ''}{r_mult:.2f}R"
+    outcome_parts = [
+        f"You risked ${stake:.2f} on a {dir_txt} trade on {sym_name} and closed with {pnl_sign} ({r_str}, payout ${sell_px:.2f})."
+    ]
+    if has_dna:
+        if mfe > 0.05:
+            outcome_parts.append(f"At its best moment while open, this trade was up +${mfe:.2f}.")
+        if mae < -0.05 and won:
+            outcome_parts.append(f"It survived a temporary dip of -${abs(mae):.2f} before finishing in profit.")
+    outcome_summary = " ".join(outcome_parts)
+
+    # 3. Why It Happened (bullet list in plain English)
+    why: list[str] = []
+    if has_dna:
+        for t in tags:
+            if t in _TAG_EXPLANATIONS:
+                why.append(_TAG_EXPLANATIONS[t])
+        if not why:
+            why.append(
+                "The trade played out normally within your risk limits."
+                if won
+                else "The Safety Stop closed the trade automatically so the loss stayed strictly limited."
+            )
+    else:
+        if won:
+            why.append("Your trade moved in the right direction and closed in profit.")
+        else:
+            why.append("Price moved against this trade, and your automatic Safety Stop closed it to protect the rest of your balance.")
+        why.append(
+            "Note: This older trade closed before the Trade DNA Flight Recorder was active, so deeper entry readings (4H trend, ADX, RSI, peak profit) were not yet saved. All new trades include full DNA diagnosis."
+        )
+
+    # 4. What the Bot Learned / Will Adjust
+    active_tweak = (symbol_tweaks or {}).get(sym) if isinstance(symbol_tweaks, dict) else None
+    if active_tweak and active_tweak.get("reasons"):
+        what_learned = "Active self-learned rule on this market: " + " ".join(active_tweak["reasons"])
+    elif not has_dna:
+        what_learned = "This deal is counted in your win-rate history. New live trades automatically record full Trade DNA so the bot can fine-tune rules for this market."
+    elif won:
+        what_learned = "The bot saved this winning DNA fingerprint so it keeps favoring aligned setups like this one on " + sym_name + "."
+    else:
+        if "TP_TOO_GREEDY" in tags:
+            what_learned = f"Recorded under 'Profit Target Too Far'. If this happens repeatedly on {sym_name} (after 8+ closed DNA trades), the bot will automatically tighten the profit target by 0.5R."
+        elif "COUNTER_H4_TREND" in tags:
+            what_learned = f"Recorded under 'Against 4-Hour Trend'. If counter-trend losses repeat on {sym_name}, the bot will automatically lock 4-Hour Trend Alignment ON."
+        elif "CHOPPY_LOW_ADX" in tags:
+            what_learned = f"Recorded under 'Sideways Chop'. If low-momentum losses repeat on {sym_name}, the bot will raise the minimum ADX filter to 20 to sit out flat markets."
+        elif "CHASED_RSI" in tags:
+            what_learned = f"Recorded under 'Stretched Entry'. If late entries repeat on {sym_name}, the bot will lock the Anti-Chase RSI guard ON."
+        else:
+            what_learned = f"Saved to Trade DNA memory. The bot tracks every loss pattern on {sym_name} and only adjusts rules once a clear pattern appears across 8+ closed trades."
+
+    # 5. Plain-English Entry Snapshot Facts
+    facts: list[dict[str, str]] = [
+        {"label": "Market", "value": sym_name},
+        {"label": "Direction", "value": dir_txt},
+        {"label": "Result", "value": f"{'WIN' if won else 'LOSS'} ({pnl_sign} · {r_str})"},
+    ]
+    if has_dna:
+        strat_code = str(rec.get("strategy", "unknown"))
+        facts.append({"label": "Strategy Used", "value": _STRATEGY_LABELS.get(strat_code, strat_code)})
+        facts.append({"label": "4-Hour Trend", "value": _plain_bias(rec.get("h4_bias"))})
+        facts.append({"label": "1-Hour Trend", "value": _plain_bias(rec.get("h1_bias"))})
+        if rec.get("adx") is not None:
+            adx_v = float(rec["adx"])
+            adx_lbl = "Strong Trend" if adx_v >= 25 else ("Moderate" if adx_v >= 18 else "Weak / Sideways")
+            facts.append({"label": "Trend Strength (ADX)", "value": f"{adx_v:.1f} ({adx_lbl})"})
+        if rec.get("rsi") is not None:
+            rsi_v = float(rec["rsi"])
+            rsi_lbl = "Overbought" if rsi_v >= 70 else ("Oversold" if rsi_v <= 30 else "Healthy")
+            facts.append({"label": "Momentum (RSI)", "value": f"{rsi_v:.1f} ({rsi_lbl})"})
+        if rec.get("indicator_verdict"):
+            facts.append({"label": "Chart Indicators", "value": str(rec["indicator_verdict"])})
+        facts.append({"label": "Peak Profit Reached", "value": f"+${mfe:.2f}"})
+        if mae < 0:
+            facts.append({"label": "Worst Dip While Open", "value": f"-${abs(mae):.2f}"})
+        if rec.get("session"):
+            facts.append({"label": "Market Session", "value": str(rec["session"]).replace("_", " ").title()})
+    else:
+        facts.append({"label": "Amount Risked", "value": f"${stake:.2f}"})
+        facts.append({"label": "Payout Returned", "value": f"${sell_px:.2f}"})
+        facts.append({"label": "Trade DNA Recorded", "value": "Pre-DNA Trade"})
+
+    return {
+        "has_dna": has_dna,
+        "won": won,
+        "headline": headline,
+        "outcome_summary": outcome_summary,
+        "why_it_happened": why,
+        "what_bot_learned": what_learned,
+        "facts": facts,
+    }
 
 
 def _utc_session(utc_hour: int) -> str:
@@ -130,6 +339,8 @@ class TradeDNARecorder:
             "adx": ctx.get("adx"),
             "rsi": ctx.get("rsi"),
             "atr": ctx.get("atr"),
+            "indicator_verdict": ctx.get("indicator_verdict"),
+            "indicator_score_pct": ctx.get("indicator_score_pct"),
             "entry_epoch": now_ep,
             "entry_hour": utc_hr,
             "session": _utc_session(utc_hr),
@@ -260,11 +471,17 @@ class TradeDNARecorder:
                 for r_txt in reasons:
                     lessons.append(f"{sym}: {r_txt}")
 
-        recent = sorted(
+        recent_raw = sorted(
             self.records.values(),
             key=lambda r: int(r.get("entry_epoch", 0)),
             reverse=True,
         )[:12]
+        recent = []
+        for r in recent_raw:
+            item = dict(r)
+            if item.get("closed"):
+                item["diagnosis"] = build_plain_english_diagnosis(record=item, symbol_tweaks=symbol_tweaks)
+            recent.append(item)
         return {
             "total_recorded": len(self.records),
             "total_closed_diagnosed": len(closed_all),
@@ -274,3 +491,30 @@ class TradeDNARecorder:
             "dna_lessons": lessons,
             "recent_dna_trades": recent,
         }
+
+    def get_diagnosis(
+        self,
+        contract_id: int | str,
+        closed_trade: dict[str, Any] | None = None,
+        symbol_tweaks: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        cid = str(contract_id)
+        rec = self.records.get(cid)
+        return build_plain_english_diagnosis(record=rec, closed_trade=closed_trade, symbol_tweaks=symbol_tweaks)
+
+    def enrich_closed_trades(
+        self,
+        closed_trades: list[dict[str, Any]],
+        symbol_tweaks: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return copies of closed Deriv trades with plain-English `diagnosis` attached to each deal."""
+        out: list[dict[str, Any]] = []
+        for t in closed_trades:
+            item = dict(t)
+            cid = str(t.get("contract_id", ""))
+            rec = self.records.get(cid) if cid else None
+            item["diagnosis"] = build_plain_english_diagnosis(
+                record=rec, closed_trade=t, symbol_tweaks=symbol_tweaks
+            )
+            out.append(item)
+        return out

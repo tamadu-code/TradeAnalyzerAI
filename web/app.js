@@ -16,6 +16,7 @@ let latestState = null;
 let latestAnalysis = null;
 let latestOpenTrades = [];
 let latestClosedTrades = [];
+let latestDnaTrades = [];
 let latestAccount = null;
 let latestScanners = {};
 let lastPrices = {};
@@ -1019,14 +1020,16 @@ async function loadDerivTrades(forceRefresh = false) {
       ? closed.map(t => {
         const p = parseShortcodeParts(t.shortcode);
         const isWin = t.profit >= 0;
+        const cid = String(t.contract_id || "");
         return `
-          <div class="mt5-row">
+          <div class="mt5-row clickable" onclick="window.openTradeDiagnosis('${cid}')">
             <div class="mt5-row-left">
               <div class="mt5-row-top">
                 <span class="mt5-row-sym">${p.sym},</span>
                 <span class="mt5-row-dir ${p.dir}">${p.dirLabel} $${t.buy_price.toFixed(2)}</span>
               </div>
               <div class="mt5-row-sub mono">Return $${t.sell_price.toFixed(2)} · ${isWin ? "Profit Goal" : "Stop Protected"}</div>
+              <div class="diag-tap-hint">Tap for plain-English diagnosis &rsaquo;</div>
             </div>
             <div class="mt5-row-right">
               <div class="mt5-row-time mono">${fmtEpochUtc(t.sell_time)}</div>
@@ -1039,6 +1042,73 @@ async function loadDerivTrades(forceRefresh = false) {
     document.getElementById("openTradesList").innerHTML = `<div class="mt5-empty-row">Unable to load trades: ${e.message}</div>`;
   }
 }
+
+window.closeTradeDiagnosis = function() {
+  const modal = document.getElementById("tradeDiagModal");
+  if (modal) modal.style.display = "none";
+};
+
+function renderTradeDiagnosisModal(diag) {
+  const modal = document.getElementById("tradeDiagModal");
+  const badge = document.getElementById("diagBadge");
+  const headline = document.getElementById("diagHeadline");
+  const body = document.getElementById("diagBody");
+  if (!modal || !body) return;
+
+  if (badge) {
+    badge.textContent = diag.won ? "WINNING TRADE DIAGNOSIS" : "LOSS POST-MORTEM";
+    badge.className = `badge ${diag.won ? "long" : "short"}`;
+  }
+  if (headline) headline.textContent = diag.headline || "Trade Diagnosis";
+
+  const whyHtml = (diag.why_it_happened || [])
+    .map(item => `<li>${item}</li>`)
+    .join("");
+  const factsHtml = (diag.facts || [])
+    .map(f => `<div class="diag-fact-row"><span>${f.label}</span><strong class="mono">${f.value}</strong></div>`)
+    .join("");
+
+  body.innerHTML = `
+    <div>
+      <div class="diag-section-title">What Happened</div>
+      <div class="diag-summary">${diag.outcome_summary || ""}</div>
+    </div>
+    <div>
+      <div class="diag-section-title">${diag.won ? "Why This Trade Won" : "Why This Trade Lost"}</div>
+      <ul class="diag-bullets">${whyHtml}</ul>
+    </div>
+    <div>
+      <div class="diag-section-title">What Your Bot Learned</div>
+      <div class="diag-learned-box">${diag.what_bot_learned || ""}</div>
+    </div>
+    <div>
+      <div class="diag-section-title">Trade &amp; Market Snapshot</div>
+      <div class="diag-facts">${factsHtml}</div>
+    </div>
+  `;
+  modal.style.display = "flex";
+}
+
+window.openTradeDiagnosis = async function(contractId) {
+  const cid = String(contractId || "");
+  if (!cid) return;
+  const fromClosed = latestClosedTrades.find(t => String(t.contract_id) === cid);
+  if (fromClosed && fromClosed.diagnosis) {
+    renderTradeDiagnosisModal(fromClosed.diagnosis);
+    return;
+  }
+  const fromDna = latestDnaTrades.find(t => String(t.contract_id) === cid);
+  if (fromDna && fromDna.diagnosis) {
+    renderTradeDiagnosisModal(fromDna.diagnosis);
+    return;
+  }
+  try {
+    const res = await api(`/api/trades/${encodeURIComponent(cid)}/diagnosis`);
+    if (res && res.diagnosis) renderTradeDiagnosisModal(res.diagnosis);
+  } catch (e) {
+    alert("Could not load diagnosis: " + e.message);
+  }
+};
 
 window.closeDemoTrade = async function(contractId, btnEl) {
   if (btnEl) { btnEl.disabled = true; btnEl.textContent = "Closing..."; }
@@ -1098,6 +1168,7 @@ async function loadLearningReport() {
     if (dnaListEl) {
       const twKeys = Object.keys(dna.symbol_tweaks || {});
       const recentDna = dna.recent_dna_trades || [];
+      latestDnaTrades = recentDna;
       let dnaHtml = `<div class="risk-row"><span>Flight Recorder Status</span><strong>${dnaRec} live trades captured · ${dnaDiag} closed post-mortems</strong></div>`;
       if (twKeys.length) {
         twKeys.forEach(sym => {
@@ -1110,12 +1181,15 @@ async function loadLearningReport() {
       recentDna.slice(0, 6).forEach(t => {
         const stTxt = t.closed ? `${t.won ? "WIN" : "LOSS"} $${Number(t.pnl_usd || 0).toFixed(2)}` : `LIVE · Peak +$${Number(t.mfe_usd || 0).toFixed(2)}`;
         const tags = (t.diagnosis_tags || []).join(", ") || (t.profit_locked ? "PROFIT LOCK ARMED" : "TRACKING LIVE");
-        dnaHtml += `<div class="risk-row" style="flex-direction:column;align-items:flex-start;gap:2px;">
+        const clickAttr = t.closed ? `class="risk-row clickable" onclick="window.openTradeDiagnosis('${String(t.contract_id || "")}')"` : `class="risk-row"`;
+        const hintHtml = t.closed ? `<span class="diag-tap-hint">Tap for plain-English diagnosis &rsaquo;</span>` : "";
+        dnaHtml += `<div ${clickAttr} style="flex-direction:column;align-items:flex-start;gap:2px;">
           <div style="display:flex;justify-content:space-between;width:100%;">
             <strong>${friendlySymbol(t.symbol)} · ${t.direction === "LONG" ? "BUY" : "SELL"} (${t.strategy})</strong>
             <span class="mono ${t.closed ? (t.won ? "mt5-pos" : "mt5-neg") : "muted"}">${stTxt}</span>
           </div>
           <span class="muted mono" style="font-size:11px;">4H: ${t.h4_bias} · 1H: ${t.h1_bias}${t.adx != null ? ` · ADX ${t.adx}` : ""}${t.rsi != null ? ` · RSI ${t.rsi}` : ""} · ${tags}</span>
+          ${hintHtml}
         </div>`;
       });
       dnaListEl.innerHTML = dnaHtml;
@@ -1248,14 +1322,13 @@ async function init() {
   document.getElementById("chartSymbolSelect").addEventListener("change", e => {
     selectChartSymbol(e.target.value);
   });
-  document.querySelectorAll("#tfPills .tf-btn").forEach(p => {
-    p.addEventListener("click", () => {
-      document.querySelectorAll("#tfPills .tf-btn").forEach(x => x.classList.remove("active"));
-      p.classList.add("active");
-      currentTf = p.dataset.tf;
+  const tfSel = document.getElementById("chartTfSelect");
+  if (tfSel) {
+    tfSel.addEventListener("change", () => {
+      currentTf = tfSel.value || "M5";
       connectLiveChart(currentSymbol, currentTf);
     });
-  });
+  }
 
   const refreshAll = () => Promise.all([refreshAccountHeaderFn(true), loadDerivTrades(true)]);
   document.getElementById("refreshTradesBtn").addEventListener("click", refreshAll);

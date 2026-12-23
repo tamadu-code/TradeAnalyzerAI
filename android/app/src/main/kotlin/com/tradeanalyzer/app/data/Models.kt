@@ -48,6 +48,21 @@ data class OpenTrade(
     val profitPct: Double,
 )
 
+data class TradeDiagnosisFact(
+    val label: String,
+    val value: String,
+)
+
+data class TradeDiagnosis(
+    val hasDna: Boolean,
+    val won: Boolean,
+    val headline: String,
+    val outcomeSummary: String,
+    val whyItHappened: List<String>,
+    val whatBotLearned: String,
+    val facts: List<TradeDiagnosisFact>,
+)
+
 data class ClosedTrade(
     val contractId: Long,
     val shortcode: String,
@@ -55,6 +70,7 @@ data class ClosedTrade(
     val sellPrice: Double,
     val profit: Double,
     val sellTime: Long,
+    val diagnosis: TradeDiagnosis? = null,
 )
 
 data class CandlePoint(
@@ -106,6 +122,7 @@ data class TradeDnaItem(
     val won: Boolean?,
     val pnlUsd: Double?,
     val diagnosisTags: List<String>,
+    val diagnosis: TradeDiagnosis? = null,
 )
 
 data class TradeDnaSummary(

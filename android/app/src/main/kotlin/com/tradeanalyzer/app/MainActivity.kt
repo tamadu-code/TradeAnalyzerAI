@@ -153,6 +153,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
 
             ModalNavigationDrawer(
                 drawerState = drawerState,
+                gesturesEnabled = (currentTab != Mt5Tab.CHART) || drawerState.isOpen,
                 drawerContent = {
                     ModalDrawerSheet(
                         drawerContainerColor = c.surface,

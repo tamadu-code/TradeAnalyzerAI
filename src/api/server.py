@@ -1518,7 +1518,10 @@ async def get_my_deriv_trades(request: Request, refresh: bool = False) -> dict[s
         )
     )
     try:
-        return await f_exec.get_demo_trades(limit=25)
+        data = await f_exec.get_demo_trades(limit=25)
+        sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
+        data["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(data.get("closed_trades", []), sym_tw)
+        return data
     except Exception as exc:
         return {"account_id": None, "open_trades": [], "closed_trades": [], "error": str(exc)}
     finally:
@@ -1577,19 +1580,45 @@ async def get_deriv_demo_trades(refresh: bool = False) -> dict[str, Any]:
     import time
 
     now = time.time()
+    sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
     if not refresh and _DERIV_TRADES_CACHE["data"] is not None and (now - _DERIV_TRADES_CACHE["ts"]) < 10.0:
-        return _DERIV_TRADES_CACHE["data"]
+        cached = dict(_DERIV_TRADES_CACHE["data"])
+        cached["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(cached.get("closed_trades", []), sym_tw)
+        return cached
 
     try:
         data = await EXECUTOR.get_demo_trades(limit=25)
-        sync_closed_demo_trades(data.get("closed_trades", []))
+        closed_raw = data.get("closed_trades", [])
+        sync_closed_demo_trades(closed_raw)
+        if LEARNER.dna_recorder.finalize_closed_trades(closed_raw) > 0:
+            LEARNER.refresh_dna_tweaks()
+            sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
+        data["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(closed_raw, sym_tw)
         _DERIV_TRADES_CACHE["ts"] = now
         _DERIV_TRADES_CACHE["data"] = data
         return data
     except Exception as exc:
         if _DERIV_TRADES_CACHE["data"] is not None:
-            return {**_DERIV_TRADES_CACHE["data"], "stale": True}
+            cached = dict(_DERIV_TRADES_CACHE["data"])
+            cached["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(cached.get("closed_trades", []), sym_tw)
+            cached["stale"] = True
+            return cached
         return {"account_id": None, "open_trades": [], "closed_trades": [], "error": str(exc)}
+
+
+@app.get("/api/trades/{contract_id}/diagnosis")
+def get_trade_diagnosis(contract_id: str) -> dict[str, Any]:
+    sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
+    closed_match = None
+    cached = _DERIV_TRADES_CACHE.get("data") or {}
+    for t in cached.get("closed_trades", []):
+        if str(t.get("contract_id", "")) == str(contract_id):
+            closed_match = t
+            break
+    return {
+        "contract_id": str(contract_id),
+        "diagnosis": LEARNER.dna_recorder.get_diagnosis(contract_id, closed_trade=closed_match, symbol_tweaks=sym_tw),
+    }
 
 
 @app.post("/api/deriv/trades/close-all")

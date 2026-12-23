@@ -214,6 +214,26 @@ class TradeApiClient(
         )
     }
 
+    private fun parseDiagnosis(d: JSONObject?): TradeDiagnosis? {
+        if (d == null) return null
+        val whyArr = d.optJSONArray("why_it_happened")
+        val why = if (whyArr == null) emptyList() else (0 until whyArr.length()).map { whyArr.optString(it) }
+        val factsArr = d.optJSONArray("facts")
+        val facts = if (factsArr == null) emptyList() else (0 until factsArr.length()).mapNotNull { i ->
+            val f = factsArr.optJSONObject(i) ?: return@mapNotNull null
+            TradeDiagnosisFact(label = f.optString("label"), value = f.optString("value"))
+        }
+        return TradeDiagnosis(
+            hasDna = d.optBoolean("has_dna", false),
+            won = d.optBoolean("won", false),
+            headline = d.optString("headline"),
+            outcomeSummary = d.optString("outcome_summary"),
+            whyItHappened = why,
+            whatBotLearned = d.optString("what_bot_learned"),
+            facts = facts,
+        )
+    }
+
     suspend fun getMyTrades(refresh: Boolean = false): Pair<List<OpenTrade>, List<ClosedTrade>> =
         withContext(Dispatchers.IO) {
             val j = getJson("/api/me/deriv/trades${if (refresh) "?refresh=true" else ""}")
@@ -245,6 +265,7 @@ class TradeApiClient(
                     sellPrice = t.optDouble("sell_price"),
                     profit = t.optDouble("profit"),
                     sellTime = t.optLong("sell_time"),
+                    diagnosis = parseDiagnosis(t.optJSONObject("diagnosis")),
                 )
             }
             open to closed
@@ -396,6 +417,7 @@ class TradeApiClient(
                 won = if (o.isNull("won")) null else o.optBoolean("won"),
                 pnlUsd = if (o.isNull("pnl_usd")) null else o.optDouble("pnl_usd"),
                 diagnosisTags = strList(o.optJSONArray("diagnosis_tags")),
+                diagnosis = parseDiagnosis(o.optJSONObject("diagnosis")),
             )
         }
         val dnaSummary = TradeDnaSummary(
