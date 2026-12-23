@@ -65,6 +65,9 @@ fun SafetyScreen(
     onSaveSettings: (riskPct: Double, riskMode: String, riskUsd: Double, targetRr: Double, telegramChatId: String) -> Unit,
     onSwitchTradingAccountMode: (mode: String, confirmReal: Boolean) -> Unit,
     onStartDerivOAuth: (mode: String, onLaunchUrl: (String) -> Unit) -> Unit,
+    onStartTelegramLink: (onLaunchUrl: (String) -> Unit) -> Unit = {},
+    onSendTelegramTest: () -> Unit = {},
+    onDisconnectTelegram: () -> Unit = {},
     onConnectBroker: (pat: String, appId: String, mode: String) -> Unit,
     onGenerateInvite: ((String) -> Unit) -> Unit,
     onToggleMember: (String) -> Unit,
@@ -499,6 +502,78 @@ fun SafetyScreen(
                             .height(44.dp),
                     ) {
                         Text("Save Personal Settings", fontWeight = FontWeight.Bold)
+                    }
+                }
+                HorizontalDivider(color = c.border, thickness = 1.dp)
+            }
+
+            // 3b. 1-Tap Telegram Alerts (@TamorukBot)
+            item {
+                val tgLinked = !user?.telegramChatId.isNullOrBlank()
+                Mt5SectionBar(
+                    title = "Telegram Trade Alerts",
+                    trailing = {
+                        Mt5TagPill(
+                            text = if (tgLinked) "CONNECTED" else "NOT LINKED",
+                            color = if (tgLinked) c.mt5Green else c.amber,
+                        )
+                    },
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = if (tgLinked) {
+                            "Linked to @TamorukBot. You receive live alerts for trades opened/closed, Momentum Guard locks, Safety Shields & 1-Tap Approve/Skip buttons."
+                        } else {
+                            "Tap below to open @TamorukBot in Telegram and tap Start — no Chat ID typing needed."
+                        },
+                        color = c.textMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                    Button(
+                        onClick = {
+                            onStartTelegramLink { launchUrl ->
+                                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(launchUrl))
+                                context.startActivity(browserIntent)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = c.mt5Blue,
+                            contentColor = Color.White,
+                        ),
+                        shape = RoundedCornerShape(5.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp),
+                    ) {
+                        Text(
+                            text = if (tgLinked) "Reconnect Telegram (@TamorukBot)" else "Connect Telegram (1-Tap)",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                        )
+                    }
+                    if (tgLinked) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onSendTelegramTest,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = c.mt5Green,
+                                    contentColor = Color.White,
+                                ),
+                                shape = RoundedCornerShape(5.dp),
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Send Test Alert", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            OutlinedButton(
+                                onClick = onDisconnectTelegram,
+                                border = BorderStroke(1.dp, c.mt5Red.copy(alpha = 0.65f)),
+                                shape = RoundedCornerShape(5.dp),
+                            ) { Text("Disconnect", color = c.mt5Red, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        }
                     }
                 }
                 HorizontalDivider(color = c.border, thickness = 1.dp)

@@ -787,6 +787,23 @@
             <div id="autoShieldPreview" style="background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:10px 12px;margin-bottom:10px;font-size:12px;"></div>
             <div id="mySettingsFeedback" class="card-sub" style="margin-bottom:14px;"></div>
 
+            <!-- 1-Tap Telegram Alerts Connect -->
+            <div style="background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:12px;margin-bottom:14px;display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div>
+                  <strong style="font-size:13.5px;">1-Tap Telegram Trade Alerts (@TamorukBot)</strong>
+                  <div class="card-sub" style="margin-top:2px;">Get instant alerts for Trades Opened, Win/Loss Closed, Momentum Guard Locks, Safety Shields &amp; Approve/Skip buttons — no Chat ID typing needed.</div>
+                </div>
+                <span class="badge status" id="tgStatusBadge">NOT LINKED</span>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <button type="button" class="btn-primary" id="tgConnectBtn" style="flex:1;min-width:170px;">Connect Telegram (1-Tap)</button>
+                <button type="button" class="btn-approve" id="tgTestBtn" style="display:none;">Send Test Alert</button>
+                <button type="button" class="pill danger" id="tgDisconnectBtn" style="display:none;">Disconnect</button>
+              </div>
+              <div id="tgFeedback" class="card-sub" style="margin-top:0;"></div>
+            </div>
+
             <!-- Official 1-Click Deriv OAuth Connect -->
             <div style="background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:12px;margin-bottom:14px;display:flex;flex-direction:column;gap:10px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">

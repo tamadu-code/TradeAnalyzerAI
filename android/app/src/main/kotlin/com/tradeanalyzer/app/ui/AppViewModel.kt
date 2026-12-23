@@ -231,6 +231,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshDashboard(forceRefresh: Boolean = false) {
         viewModelScope.launch {
             val sym = _ui.value.selectedSymbol
+            if (forceRefresh) {
+                runCatching { api.getAuthMe() }.onSuccess { me ->
+                    if (me.user != null) {
+                        _ui.update { it.copy(user = me.user) }
+                    }
+                }
+            }
             runCatching { api.getState() }.onSuccess { (stop, mode, lists) ->
                 _ui.update {
                     it.copy(
@@ -483,6 +490,54 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 onLaunchUrl(url)
             } catch (e: Exception) {
                 _ui.update { it.copy(bannerMessage = "Could not start Deriv login: ${e.message}") }
+            }
+        }
+    }
+
+    fun startTelegramLink(onLaunchUrl: (String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                val url = api.startTelegramLink()
+                onLaunchUrl(url)
+                _ui.update { it.copy(bannerMessage = "Tap START in Telegram to finish linking alerts!") }
+                // Poll briefly so badge flips to CONNECTED automatically when user returns from Telegram
+                repeat(15) {
+                    delay(3_000)
+                    val me = runCatching { api.getAuthMe() }.getOrNull()
+                    if (me?.user != null && !me.user.telegramChatId.isNullOrBlank()) {
+                        _ui.update {
+                            it.copy(
+                                user = me.user,
+                                bannerMessage = "Telegram alerts connected! Tap 'Send Test Alert' to verify.",
+                            )
+                        }
+                        return@launch
+                    }
+                }
+            } catch (e: Exception) {
+                _ui.update { it.copy(bannerMessage = "Telegram connect error: ${e.message}") }
+            }
+        }
+    }
+
+    fun sendTelegramTest() {
+        viewModelScope.launch {
+            try {
+                api.sendTelegramTest()
+                _ui.update { it.copy(bannerMessage = "Test alert sent! Check your Telegram.") }
+            } catch (e: Exception) {
+                _ui.update { it.copy(bannerMessage = "Test failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun disconnectTelegram() {
+        viewModelScope.launch {
+            try {
+                val updated = api.disconnectTelegram()
+                _ui.update { it.copy(user = updated, bannerMessage = "Telegram alerts disconnected.") }
+            } catch (e: Exception) {
+                _ui.update { it.copy(bannerMessage = "Disconnect failed: ${e.message}") }
             }
         }
     }

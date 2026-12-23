@@ -806,3 +806,62 @@ def test_custom_target_rr_scales_shield_and_momentum_guard() -> None:
     # On 1:1.5, peak +1.25R / cur +1.05R with 4/5 flipped -> closes in profit!
     c_fast, _ = should_close_failing_momentum(cur_r=1.05, peak_r=1.25, direction="LONG", ind_summary=bearish_ind, target_rr=1.5)
     assert c_fast is True
+
+
+def test_telegram_deep_link_webhook_and_inline_skip(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    from src.api import server as srv
+    from src.auth.store import AuthStore
+    from src.live.notifier import AlertNotifier, friendly_direction, friendly_symbol
+
+    assert friendly_symbol("cryBTCUSD") == "Bitcoin (BTC/USD)"
+    assert friendly_direction("LONG") == "BUY (Up)"
+    markup = AlertNotifier.build_approval_markup("SIG-R_25-1700000000")
+    assert markup["inline_keyboard"][0][0]["callback_data"] == "sig:APPROVE:SIG-R_25-1700000000"
+    assert markup["inline_keyboard"][0][1]["callback_data"] == "sig:SKIP:SIG-R_25-1700000000"
+
+    store = AuthStore(database_url="", sqlite_path=tmp_path / "tg_test.db")
+    user = store.create_user("owner@demo.app", "Tamadu", "secret123", role="owner", risk_pct=1.0)
+    monkeypatch.setattr(srv, "AUTH_STORE", store)
+    sent_msgs: list[tuple[str, str]] = []
+    monkeypatch.setattr(srv.NOTIFIER, "send_to_bg", lambda cid, txt, reply_markup=None: sent_msgs.append((cid, txt)))
+    monkeypatch.setattr(srv.NOTIFIER, "answer_callback_query", lambda cb_id, txt="", show_alert=False: True)
+    edited_msgs: list[str] = []
+    monkeypatch.setattr(srv.NOTIFIER, "edit_message_text", lambda cid, mid, txt, reply_markup=None: edited_msgs.append(txt) or True)
+    monkeypatch.setattr(srv.NOTIFIER, "webhook_secret", "test_sec_123")
+
+    class _FakeReq:
+        def __init__(self, payload: dict, secret: str = "test_sec_123") -> None:
+            self._payload = payload
+            self.headers = {"x-telegram-bot-api-secret-token": secret}
+
+        async def json(self):
+            return self._payload
+
+    # 1. Link user via `/start link_<code>`
+    srv._TELEGRAM_LINK_CODES["abc12345"] = {"uid": user["id"], "exp": int(__import__("time").time()) + 300}
+    res_link = asyncio.run(
+        srv.telegram_webhook(_FakeReq({"message": {"chat": {"id": 99887766}, "text": "/start link_abc12345"}}))
+    )
+    assert res_link["linked"] is True
+    found = store.get_user_by_telegram_chat_id("99887766")
+    assert found is not None and found["id"] == user["id"]
+    assert any("Connected to TradeAnalyzerAI" in m[1] for m in sent_msgs)
+
+    # 2. Inline Skip button on pending signal
+    srv._USER_PENDING_SIGNALS[user["id"]] = [
+        {"id": "SIG-R_25-123", "symbol": "R_25", "direction": "LONG", "entry": 100.0, "stop_loss": 95.0, "status": "PENDING", "expires_epoch": int(__import__("time").time()) + 300}
+    ]
+    asyncio.run(
+        srv.telegram_webhook(
+            _FakeReq({
+                "callback_query": {
+                    "id": "cb1",
+                    "data": "sig:SKIP:SIG-R_25-123",
+                    "message": {"message_id": 42, "chat": {"id": 99887766}},
+                }
+            })
+        )
+    )
+    assert srv._USER_PENDING_SIGNALS[user["id"]][0]["status"] == "SKIPPED"
+    assert any("Skipped" in e for e in edited_msgs)

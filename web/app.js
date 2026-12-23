@@ -1768,6 +1768,117 @@ async function init() {
     }
   });
 
+  // 1-Tap Telegram Alerts Connect / Test / Disconnect
+  const syncTelegramUi = user => {
+    const badge = document.getElementById("tgStatusBadge");
+    const connBtn = document.getElementById("tgConnectBtn");
+    const testBtn = document.getElementById("tgTestBtn");
+    const discBtn = document.getElementById("tgDisconnectBtn");
+    const linked = Boolean(user && (user.telegram_connected || user.telegram_chat_id));
+    if (badge) {
+      badge.textContent = linked ? "CONNECTED" : "NOT LINKED";
+      badge.className = `badge ${linked ? "long" : "status"}`;
+    }
+    if (connBtn) connBtn.textContent = linked ? "Reconnect Telegram" : "Connect Telegram (1-Tap)";
+    if (testBtn) testBtn.style.display = linked ? "inline-block" : "none";
+    if (discBtn) discBtn.style.display = linked ? "inline-block" : "none";
+  };
+
+  const tgConnBtn = document.getElementById("tgConnectBtn");
+  const tgTestBtn = document.getElementById("tgTestBtn");
+  const tgDiscBtn = document.getElementById("tgDisconnectBtn");
+  const tgFb = document.getElementById("tgFeedback");
+
+  if (tgConnBtn) {
+    tgConnBtn.addEventListener("click", async () => {
+      tgConnBtn.disabled = true;
+      tgConnBtn.textContent = "Opening Telegram...";
+      if (tgFb) { tgFb.className = "card-sub"; tgFb.textContent = ""; }
+      try {
+        const res = await api("/api/me/telegram/start-link", { method: "POST" });
+        window.open(res.connect_url, "_blank", "noopener");
+        if (tgFb) {
+          tgFb.className = "card-sub mt5-pos";
+          tgFb.textContent = `Telegram opened (@${res.bot_username}). Tap START inside Telegram — this page will update automatically!`;
+        }
+        // Poll briefly while user taps Start in Telegram
+        let checks = 0;
+        const pollTg = setInterval(async () => {
+          checks += 1;
+          try {
+            const me = await api("/api/auth/me");
+            if (me && me.user && me.user.telegram_connected) {
+              clearInterval(pollTg);
+              currentUser = me.user;
+              syncTelegramUi(currentUser);
+              const tgIn = document.getElementById("myTelegramId");
+              if (tgIn && currentUser.telegram_chat_id) tgIn.value = currentUser.telegram_chat_id;
+              if (tgFb) {
+                tgFb.className = "card-sub mt5-pos";
+                tgFb.textContent = "Connected! Your Telegram alerts are now active. Tap 'Send Test Alert' to verify.";
+              }
+            }
+          } catch { /* ignore */ }
+          if (checks >= 25) clearInterval(pollTg);
+        }, 3000);
+      } catch (err) {
+        if (tgFb) {
+          tgFb.className = "card-sub mt5-neg";
+          tgFb.textContent = "Could not start Telegram link: " + extractApiError(err);
+        }
+      } finally {
+        tgConnBtn.disabled = false;
+        syncTelegramUi(currentUser);
+      }
+    });
+  }
+
+  if (tgTestBtn) {
+    tgTestBtn.addEventListener("click", async () => {
+      tgTestBtn.disabled = true;
+      tgTestBtn.textContent = "Sending...";
+      try {
+        await api("/api/me/telegram/test", { method: "POST" });
+        if (tgFb) {
+          tgFb.className = "card-sub mt5-pos";
+          tgFb.textContent = "Test alert sent! Check your Telegram messages.";
+        }
+      } catch (err) {
+        if (tgFb) {
+          tgFb.className = "card-sub mt5-neg";
+          tgFb.textContent = "Test failed: " + extractApiError(err);
+        }
+      } finally {
+        tgTestBtn.disabled = false;
+        tgTestBtn.textContent = "Send Test Alert";
+      }
+    });
+  }
+
+  if (tgDiscBtn) {
+    tgDiscBtn.addEventListener("click", async () => {
+      tgDiscBtn.disabled = true;
+      try {
+        const res = await api("/api/me/telegram/disconnect", { method: "POST" });
+        if (res && res.user) currentUser = res.user;
+        const tgIn = document.getElementById("myTelegramId");
+        if (tgIn) tgIn.value = "";
+        syncTelegramUi(currentUser);
+        if (tgFb) {
+          tgFb.className = "card-sub";
+          tgFb.textContent = "Telegram alerts disconnected.";
+        }
+      } catch (err) {
+        if (tgFb) {
+          tgFb.className = "card-sub mt5-neg";
+          tgFb.textContent = "Disconnect failed: " + extractApiError(err);
+        }
+      } finally {
+        tgDiscBtn.disabled = false;
+      }
+    });
+  }
+
   // 1-Click Official Deriv OAuth Connect
   const oauthBtn = document.getElementById("derivOAuthBtn");
   if (oauthBtn) {
@@ -2045,7 +2156,8 @@ async function init() {
     if (rrCust) rrCust.value = String(rrVal);
     updateAutoShieldPreview();
     const tgInput = document.getElementById("myTelegramId");
-    if (tgInput && user.telegram_chat_id) tgInput.value = user.telegram_chat_id;
+    if (tgInput) tgInput.value = user.telegram_chat_id || "";
+    syncTelegramUi(user);
     const brokerBadge = document.getElementById("myBrokerBadge");
     if (brokerBadge) {
       brokerBadge.textContent = user.broker_connected ? `CONNECTED (${user.deriv_account_id})` : (isOwner ? "OWNER BROKER" : "CONNECT DERIV");

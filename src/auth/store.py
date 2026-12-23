@@ -345,6 +345,17 @@ class AuthStore:
             row = cur.fetchone()
             return self._row_to_public_user(row) if row else None
 
+    def get_user_by_telegram_chat_id(self, chat_id: str) -> dict[str, Any] | None:
+        cid = str(chat_id or "").strip()
+        if not cid:
+            return None
+        p = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(f"SELECT * FROM users WHERE telegram_chat_id = {p} LIMIT 1", (cid,))
+            row = cur.fetchone()
+            return self._row_to_public_user(row) if row else None
+
     def get_user_broker_credentials(self, user_id: str) -> dict[str, str] | None:
         p = self._ph()
         with self._connect() as conn:

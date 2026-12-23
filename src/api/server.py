@@ -64,7 +64,7 @@ from src.learning.analyzer import (
 )
 from src.learning.autolearn import AutonomousLearner, is_forex_symbol
 from src.live.executor import DerivDemoExecutor
-from src.live.notifier import AlertNotifier
+from src.live.notifier import AlertNotifier, friendly_direction, friendly_symbol
 from src.live.scanner import LiveLSFScanner
 from src.models import TradeSignal
 from src.risk.guardian import RiskGuardian
@@ -86,7 +86,76 @@ _PROFIT_LOCK_TASK: asyncio.Task[None] | None = None
 _LEARNING_LOCK = asyncio.Lock()
 _LIVE_GUARDIANS: dict[str, RiskGuardian] = {}
 _PROFIT_LOCK_PEAKS: dict[int, float] = {}
+_TELEGRAM_LINK_CODES: dict[str, dict[str, Any]] = {}
+_NOTIFIED_CLOSED_CIDS: set[int] = set()
+_CLOSED_ALERT_SEEDED: bool = False
+_SHIELD_ALERTS_SENT: set[tuple[str, str, str]] = set()
 SESSION_COOKIE_NAME = "tta_session"
+
+
+def _get_owner_telegram_chat_id() -> str | None:
+    """Return owner's linked Telegram chat_id from DB, falling back to static TELEGRAM_CHAT_ID env."""
+    try:
+        owners = AUTH_STORE.list_users(role="owner")
+        if owners and owners[0].get("telegram_chat_id"):
+            return str(owners[0]["telegram_chat_id"]).strip()
+    except Exception:
+        pass
+    return NOTIFIER.chat_id or None
+
+
+def _notify_owner(text: str, reply_markup: dict[str, Any] | None = None) -> None:
+    chat_id = _get_owner_telegram_chat_id()
+    if chat_id:
+        NOTIFIER.send_to_bg(chat_id, text, reply_markup=reply_markup)
+
+
+def _notify_user(user: dict[str, Any] | None, text: str, reply_markup: dict[str, Any] | None = None) -> None:
+    if not user:
+        return
+    chat_id = str(user.get("telegram_chat_id") or "").strip()
+    if not chat_id and user.get("role") == "owner":
+        chat_id = _get_owner_telegram_chat_id() or ""
+    if chat_id:
+        NOTIFIER.send_to_bg(chat_id, text, reply_markup=reply_markup)
+
+
+def _notify_shield_pause(account_key: str, chat_id: str | None, reason: str | None) -> None:
+    if not chat_id or not reason:
+        return
+    r_up = str(reason).upper()
+    if "DAILY_LOSS_LOCK" in r_up:
+        kind = "DAILY_LOSS_LOCK"
+        headline = "🛡 <b>Daily Loss Cap Triggered</b>"
+        body = "Your bot automatically paused new trades for the rest of today to protect your account."
+    elif "MAX_DRAWDOWN_KILL_SWITCH" in r_up:
+        kind = "MAX_DRAWDOWN_KILL_SWITCH"
+        headline = "🚨 <b>Account Kill-Switch Triggered</b>"
+        body = "Maximum account drawdown limit was reached. Trading is paused to protect your remaining balance."
+    else:
+        return
+    utc_day = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
+    dedup_key = (account_key, utc_day, kind)
+    if dedup_key in _SHIELD_ALERTS_SENT:
+        return
+    _SHIELD_ALERTS_SENT.add(dedup_key)
+    NOTIFIER.send_to_bg(chat_id, f"{headline}\n{body}\n<i>Detail: {reason}</i>")
+
+
+def _format_approval_alert(card: dict[str, Any], user_target_rr: float, ttl_sec: int) -> str:
+    sym_name = friendly_symbol(str(card.get("symbol", "")))
+    dir_txt = friendly_direction(str(card.get("direction", "")))
+    mins = max(1, int(ttl_sec) // 60)
+    rr = round(max(1.5, min(4.0, float(user_target_rr or 2.0))), 2)
+    entry = float(card.get("entry", 0.0) or 0.0)
+    score = int(card.get("score", 80) or 80)
+    return (
+        f"⏳ <b>Approval Needed ({mins}m window)</b>\n"
+        f"<b>{dir_txt}</b> · {sym_name}\n"
+        f"Planned Entry: <code>{entry:.4f}</code> · Confidence: <b>{score}%</b>\n"
+        f"Your Profit Goal: <b>1:{rr:g}</b>\n\n"
+        f"Tap a button below to place or skip before the entry window expires."
+    )
 
 
 def _fx_currencies(symbol: str) -> set[str]:
@@ -443,11 +512,6 @@ def _on_live_signal(sig: TradeSignal) -> None:
         "expires_epoch": expires_ep,
         "ttl_sec": ttl_sec,
     }
-    NOTIFIER.send(
-        f"<b>TradeAnalyzerAI Signal</b>\n"
-        f"{sig.symbol} <b>{sig.direction.value}</b> (Grade {grade} · {sig.confluence_score}/100)\n"
-        f"Entry: {sig.entry_price:.4f} | SL: {sig.stop_loss:.4f} | TP2: {sig.tp2:.4f}"
-    )
     if not STATE.emergency_stop:
         asyncio.create_task(_auto_execute_demo(sig, expires_epoch=expires_ep, ttl_sec=ttl_sec))
 
@@ -558,6 +622,11 @@ async def _auto_execute_demo(
         owner_id = owners[0]["id"] if owners else "owner"
         if STATE.execution_mode == "1-Tap Approval":
             _queue_user_pending_signal(owner_id, base_card)
+            owner_rr = _get_owner_risk_prefs()[3]
+            _notify_owner(
+                _format_approval_alert(base_card, owner_rr, ttl_sec),
+                reply_markup=NOTIFIER.build_approval_markup(base_card["id"]),
+            )
         else:
             owner_risk_pct, owner_risk_mode, owner_risk_usd, owner_target_rr = _get_owner_risk_prefs()
             live_book = await EXECUTOR.get_demo_trades(limit=25)
@@ -614,8 +683,20 @@ async def _auto_execute_demo(
                             ticket_role=str(rec.get("ticket_role", "SINGLE_TRAILING_STOP")),
                             dna_context=dna_ctx,
                         )
-            elif STATE.pending_signal:
-                STATE.pending_signal["status"] = f"SKIPPED ({risk_reason})"
+                if recs:
+                    sym_name = friendly_symbol(sig.symbol)
+                    dir_txt = friendly_direction(sig.direction.value)
+                    mode_tag = "REAL" if allow_real else "DEMO"
+                    _notify_owner(
+                        f"🚀 <b>Trade Opened ({mode_tag})</b>\n"
+                        f"<b>{dir_txt}</b> · {sym_name}\n"
+                        f"Risking: <b>${risk_usd:.2f}</b> · Target: <b>1:{owner_tp2_r:g} (+${risk_usd * owner_tp2_r:.2f})</b>\n"
+                        f"Trailing Stop arms at +${risk_usd:.2f} · Momentum Guard at +${risk_usd * owner_shield['momentum_watch_r']:.2f}"
+                    )
+            else:
+                if STATE.pending_signal:
+                    STATE.pending_signal["status"] = f"SKIPPED ({risk_reason})"
+                _notify_shield_pause("owner", _get_owner_telegram_chat_id(), risk_reason)
 
         # 2. Friends handling: respect EACH friend's personal Auto-Trade vs Ask Me First mode!
         for friend in AUTH_STORE.list_active_friends_with_creds():
@@ -626,13 +707,11 @@ async def _auto_execute_demo(
             if str(friend.get("execution_mode", "Demo Autonomous")) == "1-Tap Approval":
                 _queue_user_pending_signal(friend["id"], base_card)
                 if friend.get("telegram_chat_id"):
-                    dir_txt = "BUY (Up)" if sig.direction.value == "LONG" else "SELL (Down)"
-                    mins = max(1, ttl_sec // 60)
-                    NOTIFIER.send_to(
+                    f_rr = float(friend.get("target_rr") or 2.0)
+                    NOTIFIER.send_to_bg(
                         friend["telegram_chat_id"],
-                        f"<b>TradeAnalyzerAI · Approval Needed ({mins}m window)</b>\n"
-                        f"<b>{dir_txt}</b> on {sig.symbol} (Entry ~{sig.entry_price:.4f})\n"
-                        f"Open the app to <b>Approve</b> or <b>Skip</b> before the entry window closes.",
+                        _format_approval_alert(base_card, f_rr, ttl_sec),
+                        reply_markup=NOTIFIER.build_approval_markup(base_card["id"]),
                     )
                 continue
 
@@ -668,7 +747,7 @@ async def _auto_execute_demo(
                         role="friend",
                         target_rr=f_target_rr,
                     )
-                    f_allowed, _, _ = _check_live_risk_guardian(
+                    f_allowed, f_reason, _ = _check_live_risk_guardian(
                         f"friend:{friend['id']}",
                         f_bal,
                         f_book.get("open_trades", []),
@@ -679,6 +758,7 @@ async def _auto_execute_demo(
                         role="friend",
                     )
                     if not f_allowed:
+                        _notify_shield_pause(f"friend:{friend['id']}", friend.get("telegram_chat_id"), f_reason)
                         continue
                     f_risk = round(max(1.0, f_shield["risk_per_trade_usd"] * risk_mult), 2)
                     f_tp2_r = f_shield["target_rr"]
@@ -691,11 +771,13 @@ async def _auto_execute_demo(
                         tp2_r=f_tp2_r,
                     )
                     if friend.get("telegram_chat_id"):
-                        dir_txt = "BUY (Up)" if sig.direction.value == "LONG" else "SELL (Down)"
-                        NOTIFIER.send_to(
+                        sym_name = friendly_symbol(sig.symbol)
+                        dir_txt = friendly_direction(sig.direction.value)
+                        NOTIFIER.send_to_bg(
                             friend["telegram_chat_id"],
-                            f"<b>TradeAnalyzerAI</b>\nOpened <b>{dir_txt}</b> on {sig.symbol}\n"
-                            f"Risking: ${f_risk:.2f} | Target: 1:{f_tp2_r:g} (+${f_risk * f_tp2_r:.2f})",
+                            f"🚀 <b>Trade Opened (DEMO)</b>\n"
+                            f"<b>{dir_txt}</b> · {sym_name}\n"
+                            f"Risking: <b>${f_risk:.2f}</b> · Target: <b>1:{f_tp2_r:g} (+${f_risk * f_tp2_r:.2f})</b>",
                         )
             except Exception as f_exc:
                 logger.warning("Friend execution skipped for %s: %s", friend.get("id"), f_exc)
@@ -1089,7 +1171,8 @@ def _enrich_open_trades_with_trailing(open_trades: list[dict[str, Any]]) -> list
 
 
 async def _profit_lock_watcher() -> None:
-    """Active 4s watcher: runs smooth Stepped Trailing Stop on every single position + tracks Trade DNA MFE/MAE."""
+    """Active 4s watcher: runs Stepped Trailing Stop + Momentum Guard + closed-trade Telegram alerts."""
+    global _CLOSED_ALERT_SEEDED
     while True:
         try:
             await asyncio.sleep(4)
@@ -1101,6 +1184,35 @@ async def _profit_lock_watcher() -> None:
             sync_closed_demo_trades(closed_trades)
             if LEARNER.dna_recorder.finalize_closed_trades(closed_trades) > 0:
                 LEARNER.refresh_dna_tweaks()
+
+            # Seed historical closed trades on first cycle so restarts never spam old Telegram alerts
+            if not _CLOSED_ALERT_SEEDED:
+                for ct in closed_trades:
+                    c_id = ct.get("contract_id")
+                    if c_id is not None:
+                        _NOTIFIED_CLOSED_CIDS.add(int(c_id))
+                _CLOSED_ALERT_SEEDED = True
+            else:
+                sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
+                for ct in closed_trades:
+                    c_id = ct.get("contract_id")
+                    if c_id is None:
+                        continue
+                    c_int = int(c_id)
+                    if c_int in _NOTIFIED_CLOSED_CIDS:
+                        continue
+                    _NOTIFIED_CLOSED_CIDS.add(c_int)
+                    pnl = float(ct.get("profit", 0.0) or 0.0)
+                    stake = float(ct.get("buy_price", 0.0) or 0.0)
+                    diag = LEARNER.dna_recorder.get_diagnosis(str(c_int), closed_trade=ct, symbol_tweaks=sym_tw)
+                    headline = diag.get("headline") or ("Trade Won" if pnl >= 0 else "Trade Stopped")
+                    summary = diag.get("outcome_summary") or ""
+                    icon = "🎉" if pnl >= 0 else "🛡"
+                    _notify_owner(
+                        f"{icon} <b>{headline}</b>\n"
+                        f"Result: <b>${pnl:+.2f}</b> (Risked ${stake:.2f})\n"
+                        f"{summary}"
+                    )
 
             active_cids: set[int] = set()
             for tr in open_trades:
@@ -1153,11 +1265,12 @@ async def _profit_lock_watcher() -> None:
                     try:
                         await EXECUTOR.close_demo_contract(cid_int)
                         LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=True)
+                        _NOTIFIED_CLOSED_CIDS.add(cid_int)
                         _DERIV_TRADES_CACHE["ts"] = 0.0
                         _DERIV_ACC_CACHE["ts"] = 0.0
-                        NOTIFIER.send(
-                            f"<b>TradeAnalyzerAI Trailing Stop</b>\n"
-                            f"Protected #{cid_int} ({sym}) · Closed ${profit:+.2f}\n{lock_reason}"
+                        _notify_owner(
+                            f"🔒 <b>Trailing Stop Locked Profit</b>\n"
+                            f"{friendly_symbol(sym)} · Closed <b>${profit:+.2f}</b>\n{lock_reason}"
                         )
                     except Exception as close_exc:
                         logger.warning("Trailing-stop close failed for #%s: %s", cid_int, close_exc)
@@ -1169,13 +1282,14 @@ async def _profit_lock_watcher() -> None:
                     try:
                         await EXECUTOR.close_demo_contract(cid_int)
                         LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=True)
+                        _NOTIFIED_CLOSED_CIDS.add(cid_int)
                         if sc is not None:
                             sc._log_event("MOMENTUM EXIT", exit_msg)
                         _DERIV_TRADES_CACHE["ts"] = 0.0
                         _DERIV_ACC_CACHE["ts"] = 0.0
-                        NOTIFIER.send(
-                            f"<b>TradeAnalyzerAI Early Profit Lock</b>\n"
-                            f"Closed #{cid_int} ({sym}) in profit: <b>${profit:+.2f}</b>\n{exit_msg}"
+                        _notify_owner(
+                            f"⚡ <b>Momentum Guard Secured Profit</b>\n"
+                            f"{friendly_symbol(sym)} · Closed <b>${profit:+.2f}</b>\n{exit_msg}"
                         )
                     except Exception as close_exc:
                         logger.warning("Momentum-exit close failed for #%s: %s", cid_int, close_exc)
@@ -1194,6 +1308,17 @@ async def _profit_lock_watcher() -> None:
             await asyncio.sleep(10)
 
 
+async def _register_telegram_webhook() -> None:
+    if not NOTIFIER.bot_configured or not NOTIFIER.public_app_url:
+        return
+    webhook_url = f"{NOTIFIER.public_app_url}/api/telegram/webhook"
+    try:
+        res = await asyncio.to_thread(NOTIFIER.set_webhook, webhook_url, NOTIFIER.webhook_secret)
+        logger.info("Telegram webhook registration (%s): %s", webhook_url, bool(res and res.get("ok")))
+    except Exception as exc:
+        logger.warning("Telegram webhook setup failed: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global _LEARN_TASK, _PROFIT_LOCK_TASK
@@ -1208,6 +1333,7 @@ async def lifespan(_app: FastAPI):
         sc.start()
         SCANNERS[sym] = sc
     asyncio.create_task(EXECUTOR.warmup())
+    asyncio.create_task(_register_telegram_webhook())
     _LEARN_TASK = asyncio.create_task(_periodic_autonomous_learning(), name="autonomous-learner")
     _PROFIT_LOCK_TASK = asyncio.create_task(_profit_lock_watcher(), name="profit-lock-watcher")
     try:
@@ -1488,6 +1614,8 @@ def auth_me(request: Request) -> dict[str, Any]:
         "user": user,
         "oauth_enabled": bool(oauth_id),
         "oauth_app_id": oauth_id or None,
+        "telegram_bot_configured": NOTIFIER.bot_configured,
+        "telegram_bot_username": NOTIFIER.bot_username or None,
         "db_backend": "postgres" if AUTH_STORE.is_postgres else "sqlite",
     }
 
@@ -1939,17 +2067,17 @@ def get_my_pending_signals(request: Request) -> dict[str, Any]:
     return {"pending_signals": live_items}
 
 
-@app.post("/api/me/pending-signals/{signal_id}/action")
-async def act_on_my_pending_signal(signal_id: str, req: SignalActionRequest, request: Request) -> dict[str, Any]:
-    """Approve or Skip a personal 'Ask Me First' signal with strict expiry + live price-drift protection."""
-    user = _require_user(request)
+async def _execute_pending_signal_for_user(
+    user: dict[str, Any], signal_id: str, raw_action: str
+) -> dict[str, Any]:
+    """Shared execution engine for Web, Android APK, and Telegram Inline Button approvals."""
     uid = user["id"]
     items = _USER_PENDING_SIGNALS.get(uid, [])
     sig = next((s for s in items if s.get("id") == signal_id and s.get("status") == "PENDING"), None)
     if sig is None:
         raise HTTPException(status_code=404, detail="This trade alert has already expired or been handled.")
 
-    action = req.action.upper()
+    action = raw_action.upper()
     if action in ("SKIP", "VETO"):
         sig["status"] = "SKIPPED"
         return {"status": "SKIPPED", "signal_id": signal_id}
@@ -1968,8 +2096,6 @@ async def act_on_my_pending_signal(signal_id: str, req: SignalActionRequest, req
         raise HTTPException(status_code=409, detail=err_reason or "Optimal entry window closed.")
 
     risk_mult = LEARNER.risk_multiplier_for(str(sig["symbol"]))
-    tp1_r = float(sig.get("tp1_r", 1.0))
-    tp2_r = float(sig.get("tp2_r", 2.0))
 
     if user.get("role") == "owner":
         owner_risk_pct, owner_risk_mode, owner_risk_usd, owner_target_rr = _get_owner_risk_prefs()
@@ -2025,9 +2151,15 @@ async def act_on_my_pending_signal(signal_id: str, req: SignalActionRequest, req
         sig["status"] = "EXECUTED"
         _DERIV_TRADES_CACHE["ts"] = 0.0
         _DERIV_ACC_CACHE["ts"] = 0.0
-        return {"status": "EXECUTED", "signal_id": signal_id, "execution": recs[0] if recs else None}
+        return {
+            "status": "EXECUTED",
+            "signal_id": signal_id,
+            "risk_usd": risk_usd,
+            "target_rr": owner_tp2_r,
+            "execution": recs[0] if recs else None,
+        }
 
-    # Invited friend approval: executes strictly on their own Demo account (max 1.0% risk)
+    # Invited friend approval: executes strictly on their own Demo account
     creds = AUTH_STORE.get_user_broker_credentials(uid)
     if not creds or not creds.get("deriv_pat") or not creds.get("deriv_app_id"):
         raise HTTPException(status_code=400, detail="Please connect your Deriv Demo account first.")
@@ -2082,9 +2214,203 @@ async def act_on_my_pending_signal(signal_id: str, req: SignalActionRequest, req
             tp2_r=f_tp2_r,
         )
         sig["status"] = "EXECUTED"
-        return {"status": "EXECUTED", "signal_id": signal_id, "execution": recs[0] if recs else None}
+        return {
+            "status": "EXECUTED",
+            "signal_id": signal_id,
+            "risk_usd": f_risk,
+            "target_rr": f_tp2_r,
+            "execution": recs[0] if recs else None,
+        }
     finally:
         await f_exec.close()
+
+
+@app.post("/api/me/pending-signals/{signal_id}/action")
+async def act_on_my_pending_signal(signal_id: str, req: SignalActionRequest, request: Request) -> dict[str, Any]:
+    """Approve or Skip a personal 'Ask Me First' signal with strict expiry + live price-drift protection."""
+    user = _require_user(request)
+    return await _execute_pending_signal_for_user(user, signal_id, req.action)
+
+
+@app.post("/api/me/telegram/start-link")
+async def start_my_telegram_link(request: Request) -> dict[str, Any]:
+    """Generate a 1-Tap Telegram deep link (`https://t.me/<Bot>?start=link_<token>`) so users never type Chat IDs."""
+    user = _require_user(request)
+    if not NOTIFIER.bot_configured:
+        raise HTTPException(status_code=503, detail="Telegram alerts bot is not configured on the server yet.")
+    bot_user = await asyncio.to_thread(NOTIFIER.get_bot_username)
+    if not bot_user:
+        raise HTTPException(status_code=503, detail="Could not resolve Telegram bot username. Try again shortly.")
+    now = int(time.time())
+    # Prune expired link tokens
+    for k in [k for k, v in _TELEGRAM_LINK_CODES.items() if int(v.get("exp", 0)) < now]:
+        _TELEGRAM_LINK_CODES.pop(k, None)
+    code = secrets.token_hex(8)
+    _TELEGRAM_LINK_CODES[code] = {"uid": user["id"], "exp": now + 600}
+    return {
+        "connect_url": f"https://t.me/{bot_user}?start=link_{code}",
+        "bot_username": bot_user,
+        "expires_in_sec": 600,
+    }
+
+
+@app.post("/api/me/telegram/test")
+async def send_my_telegram_test(request: Request) -> dict[str, Any]:
+    """Send an instant test alert to confirm the user's Telegram notifications are working."""
+    user = _require_user(request)
+    if not NOTIFIER.bot_configured:
+        raise HTTPException(status_code=503, detail="Telegram alerts bot is not configured on the server.")
+    chat_id = str(user.get("telegram_chat_id") or "").strip()
+    if not chat_id and user.get("role") == "owner":
+        chat_id = _get_owner_telegram_chat_id() or ""
+    if not chat_id:
+        raise HTTPException(status_code=400, detail="Telegram is not linked yet. Tap 'Connect Telegram (1-Tap)' first.")
+    rr = float(user.get("target_rr") or 2.0)
+    ok = await asyncio.to_thread(
+        NOTIFIER.send_to,
+        chat_id,
+        f"✅ <b>TradeAnalyzerAI Test Alert</b>\n"
+        f"Hi {user['name']}, your live Telegram alerts are working!\n"
+        f"Mode: <b>{user.get('execution_mode', 'Demo Autonomous')}</b> · Target: <b>1:{rr:g}</b>",
+    )
+    if not ok:
+        raise HTTPException(
+            status_code=502,
+            detail="Telegram rejected the message. Open @TamorukBot, tap Start, and reconnect.",
+        )
+    return {"sent": True, "chat_id": chat_id}
+
+
+@app.post("/api/me/telegram/disconnect")
+def disconnect_my_telegram(request: Request) -> dict[str, Any]:
+    user = _require_user(request)
+    updated = AUTH_STORE.update_user_settings(user["id"], telegram_chat_id="")
+    return {"connected": False, "user": updated}
+
+
+@app.post("/api/telegram/webhook")
+async def telegram_webhook(request: Request) -> dict[str, Any]:
+    """Receive Telegram `/start link_...` deep-link messages and inline Approve/Skip button taps."""
+    if NOTIFIER.webhook_secret:
+        got_secret = request.headers.get("x-telegram-bot-api-secret-token", "")
+        if got_secret != NOTIFIER.webhook_secret:
+            raise HTTPException(status_code=403, detail="Invalid webhook secret")
+
+    try:
+        update = await request.json()
+    except Exception:
+        return {"ok": True}
+
+    # 1. Handle `/start link_<code>` or `/status` messages
+    msg = update.get("message")
+    if isinstance(msg, dict):
+        chat = msg.get("chat") or {}
+        chat_id = str(chat.get("id", "")).strip()
+        text = str(msg.get("text") or "").strip()
+        if chat_id and text.startswith("/start"):
+            parts = text.split(maxsplit=1)
+            payload = parts[1].strip() if len(parts) > 1 else ""
+            if payload.startswith("link_"):
+                code = payload[5:].strip()
+                entry = _TELEGRAM_LINK_CODES.pop(code, None)
+                now = int(time.time())
+                if entry and int(entry.get("exp", 0)) >= now:
+                    updated = AUTH_STORE.update_user_settings(str(entry["uid"]), telegram_chat_id=chat_id)
+                    if updated:
+                        NOTIFIER.send_to_bg(
+                            chat_id,
+                            f"✅ <b>Connected to TradeAnalyzerAI!</b>\n"
+                            f"Welcome, <b>{updated['name']}</b>! You will now receive live alerts for:\n"
+                            f"• Trades Opened & Closed (Win/Loss)\n"
+                            f"• Trailing Stop & Momentum Guard Locks\n"
+                            f"• Ask Me First Approvals (with 1-Tap buttons)\n"
+                            f"• Daily Loss Cap Safety Alerts",
+                        )
+                        return {"ok": True, "linked": True}
+                NOTIFIER.send_to_bg(
+                    chat_id,
+                    "⚠️ That connection link has expired. Open TradeAnalyzerAI → Manage Accounts & Safety and tap <b>Connect Telegram</b> again.",
+                )
+                return {"ok": True, "linked": False}
+            existing = AUTH_STORE.get_user_by_telegram_chat_id(chat_id)
+            if existing:
+                NOTIFIER.send_to_bg(
+                    chat_id,
+                    f"👋 Hi <b>{existing['name']}</b>! Your TradeAnalyzerAI alerts are <b>ACTIVE</b>.\n"
+                    f"Mode: <b>{existing.get('execution_mode')}</b> · Profit Goal: <b>1:{float(existing.get('target_rr') or 2.0):g}</b>",
+                )
+            else:
+                NOTIFIER.send_to_bg(
+                    chat_id,
+                    "👋 Welcome to <b>TradeAnalyzerAI Alerts</b>!\n"
+                    "To link your account automatically, open the TradeAnalyzerAI app → <b>Manage Accounts & Safety</b> → tap <b>Connect Telegram (1-Tap)</b>.",
+                )
+            return {"ok": True}
+        if chat_id and text.startswith("/status"):
+            existing = AUTH_STORE.get_user_by_telegram_chat_id(chat_id)
+            if existing:
+                NOTIFIER.send_to_bg(
+                    chat_id,
+                    f"📊 <b>TradeAnalyzerAI Status</b>\n"
+                    f"Account: <b>{existing['name']}</b> ({existing.get('account_mode', 'demo').upper()})\n"
+                    f"Bot: <b>{'ACTIVE' if existing.get('active') else 'PAUSED'}</b> · Mode: <b>{existing.get('execution_mode')}</b>\n"
+                    f"Profit Goal: <b>1:{float(existing.get('target_rr') or 2.0):g}</b>",
+                )
+            else:
+                NOTIFIER.send_to_bg(chat_id, "Your Telegram is not linked yet. Tap <b>Connect Telegram</b> inside TradeAnalyzerAI.")
+            return {"ok": True}
+
+    # 2. Handle inline button taps (`sig:APPROVE:<id>` / `sig:SKIP:<id>`)
+    cb = update.get("callback_query")
+    if isinstance(cb, dict):
+        cb_id = str(cb.get("id", ""))
+        data = str(cb.get("data", ""))
+        cb_msg = cb.get("message") or {}
+        chat_id = str((cb_msg.get("chat") or {}).get("id", "")).strip()
+        msg_id = int(cb_msg.get("message_id", 0) or 0)
+        if data.startswith("sig:") and chat_id:
+            parts = data.split(":", 2)
+            if len(parts) == 3:
+                _, action, sig_id = parts
+                user = AUTH_STORE.get_user_by_telegram_chat_id(chat_id)
+                if not user:
+                    await asyncio.to_thread(
+                        NOTIFIER.answer_callback_query, cb_id, "Account not linked to this Telegram.", True
+                    )
+                    return {"ok": True}
+                try:
+                    res = await _execute_pending_signal_for_user(user, sig_id, action)
+                    if res.get("status") == "EXECUTED":
+                        risk_u = float(res.get("risk_usd", 0.0) or 0.0)
+                        rr_u = float(res.get("target_rr", 2.0) or 2.0)
+                        await asyncio.to_thread(NOTIFIER.answer_callback_query, cb_id, "Trade Approved & Placed!", False)
+                        if msg_id:
+                            await asyncio.to_thread(
+                                NOTIFIER.edit_message_text,
+                                chat_id,
+                                msg_id,
+                                f"✅ <b>Trade Approved & Placed!</b>\n"
+                                f"Risking <b>${risk_u:.2f}</b> · Profit Goal <b>1:{rr_u:g} (+${risk_u * rr_u:.2f})</b>",
+                            )
+                    else:
+                        await asyncio.to_thread(NOTIFIER.answer_callback_query, cb_id, "Trade Skipped.", False)
+                        if msg_id:
+                            await asyncio.to_thread(
+                                NOTIFIER.edit_message_text, chat_id, msg_id, "⏭ <b>Trade Skipped</b> — waiting for the next clean setup."
+                            )
+                except HTTPException as exc:
+                    err_txt = str(exc.detail)
+                    await asyncio.to_thread(NOTIFIER.answer_callback_query, cb_id, err_txt, True)
+                    if msg_id:
+                        await asyncio.to_thread(
+                            NOTIFIER.edit_message_text,
+                            chat_id,
+                            msg_id,
+                            f"⚠️ <b>Could Not Place Trade</b>\n{err_txt}",
+                        )
+                except Exception as exc:
+                    await asyncio.to_thread(NOTIFIER.answer_callback_query, cb_id, str(exc)[:180], True)
+    return {"ok": True}
 
 
 @app.post("/api/me/broker")

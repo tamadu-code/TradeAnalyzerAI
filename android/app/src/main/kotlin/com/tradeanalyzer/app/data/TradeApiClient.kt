@@ -433,6 +433,21 @@ class TradeApiClient(
         j.optString("launch_url").ifBlank { throw IOException("Deriv OAuth launch URL missing") }
     }
 
+    suspend fun startTelegramLink(): String = withContext(Dispatchers.IO) {
+        val j = postJson("/api/me/telegram/start-link")
+        j.optString("connect_url").ifBlank { throw IOException("Telegram link URL missing") }
+    }
+
+    suspend fun sendTelegramTest(): Boolean = withContext(Dispatchers.IO) {
+        val j = postJson("/api/me/telegram/test")
+        j.optBoolean("sent", false)
+    }
+
+    suspend fun disconnectTelegram(): UserProfile = withContext(Dispatchers.IO) {
+        val j = postJson("/api/me/telegram/disconnect")
+        parseUser(j.optJSONObject("user")) ?: throw IOException("Could not disconnect Telegram")
+    }
+
     suspend fun closeTrade(contractId: Long) = withContext(Dispatchers.IO) {
         postJson("/api/deriv/trades/$contractId/close")
     }
