@@ -37,6 +37,7 @@ from src.engine.mt5_strategies import (
     MT5SuperTrendEngine,
     MT5TrendlineConfig,
     MT5TrendlineEngine,
+    MultiStrategyEnsembleEngine,
 )
 from src.engine.forex_strategies import H4CandleAggregator, IncrementalADX
 from src.engine.indicators import IncrementalATR, IncrementalEMA
@@ -49,6 +50,7 @@ logger = logging.getLogger(__name__)
 class LiveScannerStatus:
     symbol: str
     strategy: str = "lsf"
+    secondary_strategy: str | None = None
     running: bool = False
     warmed_up: bool = False
     h1_bias: str = "NEUTRAL"
@@ -82,10 +84,13 @@ class LiveLSFScanner:
         mt5_squeeze_config: MT5SqueezeMACDConfig | None = None,
         mt5_supertrend_config: MT5SuperTrendConfig | None = None,
         h4_breakout_retest_config: MT5H4BreakoutRetestConfig | None = None,
+        secondary_strategy: str | None = None,
+        secondary_engine: Any = None,
     ) -> None:
         self.config = config
         self.symbol = symbol
         self.strategy = strategy
+        self.secondary_strategy = secondary_strategy if secondary_engine is not None else None
         self.symbol_cfg = config.get_symbol(symbol)
         self.on_signal = on_signal
 
@@ -139,12 +144,20 @@ class LiveLSFScanner:
                 session_start_utc=self.symbol_cfg.session_start_utc,
                 session_end_utc=self.symbol_cfg.session_end_utc,
             )
-        # Lightweight causal trendline & universal H4/H1/ADX/RSI tracker across ALL strategies
-        self._tl_overlay = (
-            self.engine
-            if isinstance(self.engine, MT5TrendlineEngine)
-            else MT5TrendlineEngine(symbol=symbol)
-        )
+        if secondary_engine is not None and secondary_strategy:
+            primary_eng = self.engine
+            self.engine = MultiStrategyEnsembleEngine([(strategy, primary_eng), (secondary_strategy, secondary_engine)])
+            tl_source = primary_eng if isinstance(primary_eng, MT5TrendlineEngine) else (
+                secondary_engine if isinstance(secondary_engine, MT5TrendlineEngine) else MT5TrendlineEngine(symbol=symbol)
+            )
+            self._tl_overlay = tl_source
+        else:
+            # Lightweight causal trendline & universal H4/H1/ADX/RSI tracker across ALL strategies
+            self._tl_overlay = (
+                self.engine
+                if isinstance(self.engine, MT5TrendlineEngine)
+                else MT5TrendlineEngine(symbol=symbol)
+            )
         self._ctx_h1_fast = IncrementalEMA(20)
         self._ctx_h1_slow = IncrementalEMA(50)
         self._ctx_h1_close: float | None = None
@@ -164,7 +177,7 @@ class LiveLSFScanner:
         self._ctx_m15_close: float | None = None
         self._recent_m5: deque[Candle] = deque(maxlen=300)
 
-        self.status = LiveScannerStatus(symbol=symbol, strategy=strategy)
+        self.status = LiveScannerStatus(symbol=symbol, strategy=strategy, secondary_strategy=self.secondary_strategy)
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
 
@@ -426,7 +439,7 @@ class LiveLSFScanner:
         tl_lines = self._trendlines_payload()
         dna_ctx = self.get_market_dna_context()
         ind_summary = self.get_indicator_summary()
-        if isinstance(self.engine, (MT5TrendlineEngine, MT5MeanReversionEngine, MT5SqueezeMACDEngine, MT5SuperTrendEngine, MT5H4BreakoutRetestEngine)):
+        if isinstance(self.engine, (MT5TrendlineEngine, MT5MeanReversionEngine, MT5SqueezeMACDEngine, MT5SuperTrendEngine, MT5H4BreakoutRetestEngine, MultiStrategyEnsembleEngine)):
             pools: list[dict[str, Any]] = []
             for ln in tl_lines:
                 pools.append({
@@ -436,33 +449,44 @@ class LiveLSFScanner:
                     "touches": 2,
                     "epoch": ln["end_epoch"],
                 })
-            if isinstance(self.engine, MT5MeanReversionEngine) and self.engine._bb.mid is not None:
-                pools.append({"kind": "BB_UP", "label": "BB Upper", "price": round(self.engine._bb.upper or 0.0, 5), "touches": 1, "epoch": self.status.last_m5_epoch or 0})
-                pools.append({"kind": "BB_LO", "label": "BB Lower", "price": round(self.engine._bb.lower or 0.0, 5), "touches": 1, "epoch": self.status.last_m5_epoch or 0})
-            if isinstance(self.engine, MT5SuperTrendEngine) and self.engine._st.value is not None:
-                pools.append({"kind": "ST", "label": "SuperTrend", "price": round(self.engine._st.value, 5), "touches": 1, "epoch": self.status.last_m5_epoch or 0})
-            if isinstance(self.engine, MT5H4BreakoutRetestEngine):
-                for z in self.engine.zones[-6:]:
-                    pools.append({
-                        "kind": "BSL" if z.kind == "RESISTANCE" else "SSL",
-                        "label": f"H4 {z.kind.title()} ({z.touches}x)",
-                        "price": round(z.price, 5),
-                        "touches": z.touches,
-                        "epoch": self.status.last_m5_epoch or 0,
-                    })
+            engines_to_inspect = (
+                [e for _, e in self.engine.members]
+                if isinstance(self.engine, MultiStrategyEnsembleEngine)
+                else [self.engine]
+            )
+            for eng in engines_to_inspect:
+                if isinstance(eng, MT5MeanReversionEngine) and eng._bb.mid is not None:
+                    pools.append({"kind": "BB_UP", "label": "BB Upper", "price": round(eng._bb.upper or 0.0, 5), "touches": 1, "epoch": self.status.last_m5_epoch or 0})
+                    pools.append({"kind": "BB_LO", "label": "BB Lower", "price": round(eng._bb.lower or 0.0, 5), "touches": 1, "epoch": self.status.last_m5_epoch or 0})
+                if isinstance(eng, MT5SuperTrendEngine) and eng._st.value is not None:
+                    pools.append({"kind": "ST", "label": "SuperTrend", "price": round(eng._st.value, 5), "touches": 1, "epoch": self.status.last_m5_epoch or 0})
+                if isinstance(eng, MT5H4BreakoutRetestEngine):
+                    for z in eng.zones[-6:]:
+                        pools.append({
+                            "kind": "BSL" if z.kind == "RESISTANCE" else "SSL",
+                            "label": f"H4 {z.kind.title()} ({z.touches}x)",
+                            "price": round(z.price, 5),
+                            "touches": z.touches,
+                            "epoch": self.status.last_m5_epoch or 0,
+                        })
             bias = (
                 self.engine.active_trend.value
-                if isinstance(self.engine, (MT5TrendlineEngine, MT5SqueezeMACDEngine, MT5SuperTrendEngine, MT5H4BreakoutRetestEngine))
+                if isinstance(self.engine, (MT5TrendlineEngine, MT5SqueezeMACDEngine, MT5SuperTrendEngine, MT5H4BreakoutRetestEngine, MultiStrategyEnsembleEngine))
                 else dna_ctx["h1_bias"]
             )
             atr_val = (
-                self.engine._m15_atr.value
-                if isinstance(self.engine, (MT5TrendlineEngine, MT5H4BreakoutRetestEngine))
-                else self.engine._atr.value
+                self._ctx_m15_atr.value
+                if isinstance(self.engine, MultiStrategyEnsembleEngine)
+                else (
+                    self.engine._m15_atr.value
+                    if isinstance(self.engine, (MT5TrendlineEngine, MT5H4BreakoutRetestEngine))
+                    else self.engine._atr.value
+                )
             )
             return {
                 "symbol": self.symbol,
                 "strategy": self.strategy,
+                "secondary_strategy": self.secondary_strategy,
                 "warmed_up": self.status.warmed_up,
                 "h1_bias": dna_ctx["h1_bias"] if dna_ctx["h1_bias"] != "NEUTRAL" else bias,
                 "h4_bias": dna_ctx["h4_bias"],
@@ -855,6 +879,9 @@ class LiveLSFScanner:
             elif isinstance(self.engine, MT5H4BreakoutRetestEngine):
                 prev_bias = self.engine.h4_trend
                 tf_lbl = "4-Hour"
+            elif isinstance(self.engine, MultiStrategyEnsembleEngine):
+                prev_bias = self.engine.active_trend
+                tf_lbl = "4-Hour"
             elif isinstance(self.engine, MT5MeanReversionEngine):
                 prev_bias = Direction.NEUTRAL
                 tf_lbl = "4-Hour"
@@ -875,7 +902,7 @@ class LiveLSFScanner:
         bias_txt = "Going Up" if self.status.h1_bias == "LONG" else ("Going Down" if self.status.h1_bias == "SHORT" else "Sideways")
         has_pending = (
             self._pending_limit_signal is not None
-            if isinstance(self.engine, ForexAsianBreakoutEngine)
+            if isinstance(self.engine, (ForexAsianBreakoutEngine, MultiStrategyEnsembleEngine))
             else (
                 self.engine._pending_signal is not None
                 if isinstance(
@@ -931,6 +958,14 @@ class LiveLSFScanner:
             self.status.h1_ema_trend = self.engine.h4_trend.value
             self.status.active_m15_pools = len(self.engine.zones)
             return
+        if isinstance(self.engine, MultiStrategyEnsembleEngine):
+            self.status.h1_bias = self.engine.active_trend.value
+            self.status.h1_ema_trend = self.engine.active_trend.value
+            self.status.active_m15_pools = max(
+                2,
+                int(self._tl_overlay.support_line is not None) + int(self._tl_overlay.resistance_line is not None),
+            )
+            return
         if isinstance(self.engine, MT5MeanReversionEngine):
             self.status.h1_bias = "NEUTRAL"
             self.status.h1_ema_trend = "NEUTRAL"
@@ -955,7 +990,10 @@ class LiveLSFScanner:
         url = self.config.deriv.ws_url
         warmup_count = (
             5000
-            if self.strategy in ("forex_asian_breakout", "forex_trend_pullback", "mt5_mean_reversion", "h4_breakout_retest")
+            if (
+                self.secondary_strategy is not None
+                or self.strategy in ("forex_asian_breakout", "forex_trend_pullback", "mt5_mean_reversion", "h4_breakout_retest")
+            )
             else 800
         )
         while not self._stop_event.is_set():

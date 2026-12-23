@@ -92,6 +92,7 @@ data class ScannerInfo(
     val bias: String,
     val activeZones: Int,
     val lastPrice: Double?,
+    val secondaryStrategy: String? = null,
 )
 
 data class MarketRuleItem(

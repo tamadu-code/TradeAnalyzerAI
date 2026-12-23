@@ -71,6 +71,7 @@ class BacktestSimulator:
         mt5_squeeze_config: MT5SqueezeMACDConfig | None = None,
         mt5_supertrend_config: MT5SuperTrendConfig | None = None,
         h4_breakout_retest_config: MT5H4BreakoutRetestConfig | None = None,
+        custom_engine: Any = None,
     ) -> None:
         self.config = config
         self.symbol = symbol
@@ -85,6 +86,7 @@ class BacktestSimulator:
         self.mt5_squeeze_config = mt5_squeeze_config
         self.mt5_supertrend_config = mt5_supertrend_config
         self.h4_breakout_retest_config = h4_breakout_retest_config
+        self.custom_engine = custom_engine
 
     def run(
         self,
@@ -96,7 +98,9 @@ class BacktestSimulator:
         if not m5_candles:
             raise ValueError("m5_candles cannot be empty")
 
-        if self.strategy == "forex_session":
+        if self.custom_engine is not None:
+            engine = self.custom_engine
+        elif self.strategy == "forex_session":
             engine = ForexSessionSweepEngine(
                 symbol=self.symbol,
                 fx_config=self.fx_config,

@@ -1590,3 +1590,89 @@ class MT5H4BreakoutRetestEngine:
             self._pending_signal = None
             return sig
         return None
+
+
+
+# ==============================================================================
+# SMART TOP-2 MULTI-STRATEGY ENSEMBLE ENGINE
+# ==============================================================================
+
+class MultiStrategyEnsembleEngine:
+    """Runs 2+ OOS-verified strategy engines in lockstep on one market (strict max 1 open trade).
+
+    Feeds every closed H1, M15, and M5 bar to each member engine in priority order and emits
+    the highest-priority valid TradeSignal with `metadata['ensemble_member']` annotated.
+    """
+
+    def __init__(self, members: list[tuple[str, object]]) -> None:
+        if not members:
+            raise ValueError("MultiStrategyEnsembleEngine requires at least one member engine")
+        self.members: list[tuple[str, object]] = list(members)
+        self.primary_strategy: str = self.members[0][0]
+        self.primary_engine: object = self.members[0][1]
+
+    @property
+    def active_trend(self) -> Direction:
+        eng = self.primary_engine
+        for attr in ("active_trend", "h4_trend", "h4_bias", "h1_bias"):
+            val = getattr(eng, attr, None)
+            if isinstance(val, Direction):
+                return val
+        return Direction.NEUTRAL
+
+    @property
+    def h4_trend(self) -> Direction:
+        eng = self.primary_engine
+        for attr in ("h4_trend", "h4_bias", "active_trend"):
+            val = getattr(eng, attr, None)
+            if isinstance(val, Direction):
+                return val
+        return Direction.NEUTRAL
+
+    @property
+    def h1_trend(self) -> Direction:
+        eng = self.primary_engine
+        for attr in ("h1_trend", "h1_bias", "active_trend"):
+            val = getattr(eng, attr, None)
+            if isinstance(val, Direction):
+                return val
+        return Direction.NEUTRAL
+
+    def on_h1_close(self, h1_candle: Candle) -> Direction:
+        first_dir: Direction | None = None
+        for _, eng in self.members:
+            d = eng.on_h1_close(h1_candle)  # type: ignore[attr-defined]
+            if first_dir is None and isinstance(d, Direction):
+                first_dir = d
+        return first_dir if first_dir is not None else self.active_trend
+
+    def on_m15_close(self, m15_candle: Candle) -> list:
+        sweeps: list = []
+        for _, eng in self.members:
+            res = eng.on_m15_close(m15_candle)  # type: ignore[attr-defined]
+            if res:
+                sweeps.extend(res)
+        return sweeps
+
+    def on_m5_close(self, m5_candle: Candle) -> TradeSignal | None:
+        chosen: TradeSignal | None = None
+        for strat_name, eng in self.members:
+            sig = eng.on_m5_close(m5_candle)  # type: ignore[attr-defined]
+            if sig is not None and chosen is None:
+                meta = dict(sig.metadata or {})
+                meta["ensemble_member"] = strat_name
+                chosen = TradeSignal(
+                    symbol=sig.symbol,
+                    direction=sig.direction,
+                    entry_price=sig.entry_price,
+                    stop_loss=sig.stop_loss,
+                    tp1=sig.tp1,
+                    tp2=sig.tp2,
+                    timestamp=sig.timestamp,
+                    reason=f"[{strat_name}] {sig.reason}",
+                    order_type=sig.order_type,
+                    limit_expiry_bars=sig.limit_expiry_bars,
+                    confluence_score=sig.confluence_score,
+                    metadata=meta,
+                )
+        return chosen

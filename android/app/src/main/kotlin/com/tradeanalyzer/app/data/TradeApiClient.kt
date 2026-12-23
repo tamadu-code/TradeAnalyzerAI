@@ -290,6 +290,7 @@ class TradeApiClient(
                 bias = s.optString("h1_bias", "NEUTRAL"),
                 activeZones = s.optInt("active_m15_pools", 0),
                 lastPrice = if (s.isNull("last_price")) null else s.optDouble("last_price"),
+                secondaryStrategy = if (s.isNull("secondary_strategy")) null else s.optString("secondary_strategy").ifBlank { null },
             )
         }
         out

@@ -640,3 +640,35 @@ def test_smooth_stepped_trailing_stop_floor_tiers() -> None:
     assert compute_trailing_floor_r(1.95) == 0.85
     assert compute_trailing_floor_r(2.00) == 1.45
     assert compute_trailing_floor_r(2.80) == 2.25
+
+
+def test_smart_top2_multi_strategy_ensemble_scanner_and_simulator() -> None:
+    from src.engine.mt5_strategies import (
+        MT5H4BreakoutRetestConfig,
+        MT5H4BreakoutRetestEngine,
+        MT5SuperTrendConfig,
+        MultiStrategyEnsembleEngine,
+    )
+    from src.models import Candle
+
+    cfg = load_config()
+    sec = MT5H4BreakoutRetestEngine(symbol="R_50", config=MT5H4BreakoutRetestConfig(retest_tf="H4"))
+    sc = LiveLSFScanner(
+        config=cfg,
+        symbol="R_50",
+        strategy="mt5_supertrend",
+        mt5_supertrend_config=MT5SuperTrendConfig(trend_tf="H4"),
+        secondary_strategy="h4_breakout_retest",
+        secondary_engine=sec,
+    )
+    assert isinstance(sc.engine, MultiStrategyEnsembleEngine)
+    assert sc.secondary_strategy == "h4_breakout_retest"
+    assert sc.status.secondary_strategy == "h4_breakout_retest"
+    ep = 1_750_000_000
+    for i in range(60):
+        px = 100.0 + i * 0.2
+        bar = Candle(epoch=ep + i * 300, open=px, high=px + 0.3, low=px - 0.2, close=px + 0.1, timeframe="M5", close_epoch=ep + (i + 1) * 300)
+        sc._on_closed_m5(bar)
+    snap = sc.get_analysis_snapshot()
+    assert snap["strategy"] == "mt5_supertrend"
+    assert snap["secondary_strategy"] == "h4_breakout_retest"

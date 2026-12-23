@@ -55,6 +55,7 @@ from src.engine.mt5_strategies import (
     MT5SqueezeMACDEngine,
     MT5SuperTrendEngine,
     MT5TrendlineEngine,
+    MultiStrategyEnsembleEngine,
 )
 from src.learning.analyzer import (
     analyze_trades,
@@ -344,6 +345,8 @@ async def _auto_execute_demo(sig: TradeSignal) -> None:
         now_utc_hour = datetime.now(tz=timezone.utc).hour
         sc = SCANNERS.get(sig.symbol)
         dna_ctx = sc.get_market_dna_context() if sc is not None else {"symbol": sig.symbol, "strategy": "unknown"}
+        if sig.metadata and sig.metadata.get("ensemble_member"):
+            dna_ctx["strategy"] = str(sig.metadata["ensemble_member"])
         blocked, block_reason = LEARNER.should_block_signal(
             sig.symbol, sig.direction.value, now_utc_hour, dna_context=dna_ctx
         )
@@ -481,7 +484,17 @@ def _build_scanner_for_symbol(
     base_cfg,
     overrides: dict[str, Any],
 ) -> LiveLSFScanner:
-    """Instantiate a `LiveLSFScanner` for any of the 6 inbuilt strategies."""
+    """Instantiate a `LiveLSFScanner` for any inbuilt strategy (plus optional Smart Top-2 secondary engine)."""
+    prof = LEARNER.profiles.get(sym) or {}
+    sec_strat = prof.get("secondary_strategy")
+    sec_params = prof.get("secondary_params") or {}
+    sec_engine = (
+        LEARNER.build_child_engine(base_cfg, sym, str(sec_strat), sec_params)
+        if sec_strat and str(sec_strat) != strategy
+        else None
+    )
+    sec_name = str(sec_strat) if sec_engine is not None else None
+
     if strategy == "forex_asian_breakout":
         fx_cfg, tm_cfg = LEARNER.build_fx_breakout_config(sym, overrides)
         sym_cfg = replace(base_cfg, trade_management=tm_cfg)
@@ -491,6 +504,8 @@ def _build_scanner_for_symbol(
             on_signal=_on_live_signal,
             strategy="forex_asian_breakout",
             fx_breakout_config=fx_cfg,
+            secondary_strategy=sec_name,
+            secondary_engine=sec_engine,
         )
     if strategy == "forex_trend_pullback":
         tp_cfg, tm_cfg = LEARNER.build_trend_pullback_config(sym, overrides)
@@ -501,6 +516,8 @@ def _build_scanner_for_symbol(
             on_signal=_on_live_signal,
             strategy="forex_trend_pullback",
             fx_trend_config=tp_cfg,
+            secondary_strategy=sec_name,
+            secondary_engine=sec_engine,
         )
     if strategy == "mt5_trendline":
         tl_cfg, tm_cfg = LEARNER.build_mt5_trendline_config(sym, overrides)
@@ -511,6 +528,8 @@ def _build_scanner_for_symbol(
             on_signal=_on_live_signal,
             strategy="mt5_trendline",
             mt5_trendline_config=tl_cfg,
+            secondary_strategy=sec_name,
+            secondary_engine=sec_engine,
         )
     if strategy == "mt5_mean_reversion":
         mr_cfg, tm_cfg = LEARNER.build_mt5_mean_reversion_config(sym, overrides)
@@ -521,6 +540,8 @@ def _build_scanner_for_symbol(
             on_signal=_on_live_signal,
             strategy="mt5_mean_reversion",
             mt5_mean_rev_config=mr_cfg,
+            secondary_strategy=sec_name,
+            secondary_engine=sec_engine,
         )
     if strategy == "mt5_squeeze_macd":
         sq_cfg, tm_cfg = LEARNER.build_mt5_squeeze_config(sym, overrides)
@@ -531,6 +552,8 @@ def _build_scanner_for_symbol(
             on_signal=_on_live_signal,
             strategy="mt5_squeeze_macd",
             mt5_squeeze_config=sq_cfg,
+            secondary_strategy=sec_name,
+            secondary_engine=sec_engine,
         )
     if strategy == "mt5_supertrend":
         st_cfg, tm_cfg = LEARNER.build_mt5_supertrend_config(sym, overrides)
@@ -541,6 +564,8 @@ def _build_scanner_for_symbol(
             on_signal=_on_live_signal,
             strategy="mt5_supertrend",
             mt5_supertrend_config=st_cfg,
+            secondary_strategy=sec_name,
+            secondary_engine=sec_engine,
         )
     if strategy == "h4_breakout_retest":
         br_cfg, tm_cfg = LEARNER.build_h4_breakout_retest_config(sym, overrides)
@@ -551,6 +576,8 @@ def _build_scanner_for_symbol(
             on_signal=_on_live_signal,
             strategy="h4_breakout_retest",
             h4_breakout_retest_config=br_cfg,
+            secondary_strategy=sec_name,
+            secondary_engine=sec_engine,
         )
     sym_lsf = replace(
         base_cfg.lsf,
@@ -565,7 +592,14 @@ def _build_scanner_for_symbol(
     sym_cfg = replace(base_cfg, lsf=sym_lsf, trade_management=sym_tm)
     if sym in LEARNER.profiles:
         sym_cfg = LEARNER.apply_profile_to_config(sym_cfg, sym)
-    return LiveLSFScanner(config=sym_cfg, symbol=sym, on_signal=_on_live_signal, strategy="lsf")
+    return LiveLSFScanner(
+        config=sym_cfg,
+        symbol=sym,
+        on_signal=_on_live_signal,
+        strategy="lsf",
+        secondary_strategy=sec_name,
+        secondary_engine=sec_engine,
+    )
 
 
 def _hot_apply_learned_profiles(base_cfg) -> None:
@@ -575,10 +609,13 @@ def _hot_apply_learned_profiles(base_cfg) -> None:
             continue
         prof = LEARNER.profiles[sym]
         target_strat = str(prof.get("strategy", sc.strategy))
+        target_sec = prof.get("secondary_strategy")
+        if target_sec == target_strat:
+            target_sec = None
         patched = LEARNER.apply_profile_to_config(base_cfg, sym)
 
-        # If the learner switched strategy class (e.g., lsf -> mt5_trendline), rebuild the scanner cleanly
-        if target_strat != sc.strategy:
+        # If the learner switched strategy class or Smart Top-2 pairing, rebuild the scanner cleanly
+        if target_strat != sc.strategy or target_sec != sc.secondary_strategy:
             asyncio.create_task(_restart_scanner_with_strategy(sym, target_strat, base_cfg))
             continue
 
@@ -612,6 +649,8 @@ def _hot_apply_learned_profiles(base_cfg) -> None:
             br_cfg, tm_cfg = LEARNER.build_h4_breakout_retest_config(sym, overrides)
             sc.engine.cfg = br_cfg
             sc.engine.tm = tm_cfg
+        elif isinstance(sc.engine, MultiStrategyEnsembleEngine):
+            asyncio.create_task(_restart_scanner_with_strategy(sym, target_strat, base_cfg))
         else:
             sc.engine.lsf = patched.lsf
             sc.engine.tm = patched.trade_management

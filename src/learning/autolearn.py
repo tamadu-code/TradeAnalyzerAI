@@ -13,8 +13,10 @@ from typing import Any
 WAT = timezone(timedelta(hours=1))
 logger = logging.getLogger(__name__)
 
+from src.backtest.metrics import compute_metrics
 from src.backtest.optimizer import (
     WalkForwardCandidate,
+    _split_candles,
     run_fx_breakout_walk_forward,
     run_fx_trend_walk_forward,
     run_h4_breakout_retest_walk_forward,
@@ -24,6 +26,7 @@ from src.backtest.optimizer import (
     run_mt5_trendline_walk_forward,
     run_walk_forward_sweep,
 )
+from src.backtest.simulator import BacktestSimulator
 from src.config import AppConfig, TradeManagementConfig
 from src.data.deriv_client import DerivCandleFetcher
 from src.data.storage import (
@@ -36,14 +39,23 @@ from src.data.storage import (
 )
 from src.engine.forex_strategies import (
     ForexAsianBreakoutConfig,
+    ForexAsianBreakoutEngine,
     ForexTrendPullbackConfig,
+    ForexTrendPullbackEngine,
 )
+from src.engine.lsf_engine import LSFEngine
 from src.engine.mt5_strategies import (
     MT5H4BreakoutRetestConfig,
+    MT5H4BreakoutRetestEngine,
     MT5MeanReversionConfig,
+    MT5MeanReversionEngine,
     MT5SqueezeMACDConfig,
+    MT5SqueezeMACDEngine,
     MT5SuperTrendConfig,
+    MT5SuperTrendEngine,
     MT5TrendlineConfig,
+    MT5TrendlineEngine,
+    MultiStrategyEnsembleEngine,
 )
 from src.learning.analyzer import (
     MEMORY_PATH,
@@ -510,7 +522,44 @@ class AutonomousLearner:
             })
             strat_desc = f"L.S.F. ({new_profile['entry_mode']}, {score}%)"
 
-        changed = (prev is None) or (prev.get("strategy") != win_strat) or (prev.get("active") != passed_gate) or (prev.get("tp2_r") != tp2)
+        # Smart Top-2 Ensemble Gate: only add the #2 passing strategy when Top-2 strictly beats Top-1 OOS!
+        if passed_gate and len(passing) >= 2:
+            sec_strat, sec_cand, _ = passing[1]
+            sec_params = dict(sec_cand.params)
+            try:
+                _, oos_m5, _, oos_m15, _, oos_h1 = _split_candles(m5_c, m15_c, h1_c, 0.65)
+                eng1 = self.build_child_engine(base_config, sym, win_strat, new_profile)
+                eng2 = self.build_child_engine(base_config, sym, sec_strat, sec_params)
+                ens = MultiStrategyEnsembleEngine([(win_strat, eng1), (sec_strat, eng2)])
+                ens_tm = TradeManagementConfig(tp1_r=min(1.5, tp2 * 0.5), tp1_close_pct=0.0, move_sl_to_be_at_tp1=False, tp2_r=tp2)
+                ens_res = BacktestSimulator(replace(base_config, trade_management=ens_tm), sym, initial_balance, custom_engine=ens).run(oos_m5, oos_m15, oos_h1)
+                ens_m = compute_metrics(ens_res)
+                ens_pf = _safe_pf(ens_m.profit_factor)
+                if (
+                    ens_m.net_pnl > oos.net_pnl
+                    and ens_pf >= 1.30
+                    and ens_m.max_drawdown_pct <= MAX_OOS_DD_PCT
+                    and ens_m.total_trades >= MIN_OOS_TRADES
+                ):
+                    new_profile["secondary_strategy"] = sec_strat
+                    new_profile["secondary_params"] = sec_params
+                    new_profile["ensemble_mode"] = "SMART_TOP2"
+                    new_profile["oos_trades"] = ens_m.total_trades
+                    new_profile["oos_wr"] = round(ens_m.win_rate_pct, 1)
+                    new_profile["oos_pf"] = round(ens_pf, 2)
+                    new_profile["oos_max_dd"] = round(ens_m.max_drawdown_pct, 2)
+                    oos = ens_m
+                    strat_desc = f"Smart Top-2: {strat_desc} + {sec_strat}"
+            except Exception as ens_exc:
+                logger.warning("Smart Top-2 ensemble evaluation skipped for %s: %s", sym, ens_exc)
+
+        changed = (
+            (prev is None)
+            or (prev.get("strategy") != win_strat)
+            or (prev.get("secondary_strategy") != new_profile.get("secondary_strategy"))
+            or (prev.get("active") != passed_gate)
+            or (prev.get("tp2_r") != tp2)
+        )
         if passed_gate:
             msg = (
                 f"{sym}: Auto-verified {strat_desc}, Target {tp2}R "
@@ -735,3 +784,130 @@ class AutonomousLearner:
             ),
             TradeManagementConfig(tp1_r=min(1.5, tp2_r * 0.5), tp1_close_pct=0.0, move_sl_to_be_at_tp1=False, tp2_r=tp2_r),
         )
+
+    def build_child_engine(
+        self,
+        base_config: AppConfig,
+        symbol: str,
+        strategy: str,
+        params: dict[str, Any] | None = None,
+    ) -> Any:
+        """Instantiate any single strategy engine from explicit params (used by Smart Top-2 Ensemble)."""
+        src = dict(params or {})
+        is_fx = is_forex_symbol(symbol)
+        kz_s = int(src.get("killzone_start_utc", 7 if is_fx else 0))
+        kz_e = int(src.get("killzone_end_utc", 17 if is_fx else 24))
+        tp2_r = self.effective_tp2_r(symbol, float(src.get("tp2_r", 2.0)))
+        tm = TradeManagementConfig(tp1_r=min(1.5, tp2_r * 0.5), tp1_close_pct=0.0, move_sl_to_be_at_tp1=False, tp2_r=tp2_r)
+
+        if strategy == "mt5_trendline":
+            mode = str(src.get("mode", "BOTH")).upper()
+            if mode not in ALLOWED_TL_MODES:
+                mode = "BOTH"
+            t_tf = str(src.get("trend_tf", "H1")).upper()
+            if t_tf not in ("H1", "H4"):
+                t_tf = "H1"
+            return MT5TrendlineEngine(
+                symbol=symbol,
+                config=MT5TrendlineConfig(
+                    mode=mode,
+                    use_h1_trend_filter=bool(src.get("use_h1_trend_filter", True)),
+                    trend_tf=t_tf,
+                    killzone_start_utc=kz_s,
+                    killzone_end_utc=kz_e,
+                ),
+                tm_config=tm,
+            )
+        if strategy == "mt5_mean_reversion":
+            return MT5MeanReversionEngine(
+                symbol=symbol,
+                config=MT5MeanReversionConfig(
+                    rsi_oversold=float(src.get("rsi_oversold", 30.0)),
+                    rsi_overbought=float(src.get("rsi_overbought", 70.0)),
+                    max_h4_adx=float(src.get("max_h4_adx", 25.0)),
+                    killzone_start_utc=kz_s,
+                    killzone_end_utc=kz_e,
+                ),
+                tm_config=tm,
+            )
+        if strategy == "mt5_squeeze_macd":
+            t_tf = str(src.get("trend_tf", "H1")).upper()
+            if t_tf not in ("H1", "H4"):
+                t_tf = "H1"
+            return MT5SqueezeMACDEngine(
+                symbol=symbol,
+                config=MT5SqueezeMACDConfig(
+                    use_h1_trend_filter=bool(src.get("use_h1_trend_filter", True)),
+                    trend_tf=t_tf,
+                    min_squeeze_bars=int(src.get("min_squeeze_bars", 3)),
+                    killzone_start_utc=kz_s,
+                    killzone_end_utc=kz_e,
+                ),
+                tm_config=tm,
+            )
+        if strategy == "mt5_supertrend":
+            t_tf = str(src.get("trend_tf", "H4")).upper()
+            if t_tf not in ("H1", "H4"):
+                t_tf = "H4"
+            return MT5SuperTrendEngine(
+                symbol=symbol,
+                config=MT5SuperTrendConfig(
+                    atr_mult=float(src.get("atr_mult", 3.0)),
+                    trend_tf=t_tf,
+                    min_h4_adx=float(src.get("min_h4_adx", 0.0)),
+                    killzone_start_utc=kz_s,
+                    killzone_end_utc=kz_e,
+                ),
+                tm_config=tm,
+            )
+        if strategy == "h4_breakout_retest":
+            r_tf = str(src.get("retest_tf", "H4")).upper()
+            if r_tf not in ("H4", "H1", "M15", "M5"):
+                r_tf = "H4"
+            return MT5H4BreakoutRetestEngine(
+                symbol=symbol,
+                config=MT5H4BreakoutRetestConfig(
+                    retest_tf=r_tf,
+                    use_h4_trend_filter=bool(src.get("use_h4_trend_filter", True)),
+                    break_min_body_atr=float(src.get("break_min_body_atr", 0.40)),
+                    killzone_start_utc=kz_s,
+                    killzone_end_utc=kz_e,
+                ),
+                tm_config=tm,
+            )
+        if strategy == "forex_trend_pullback":
+            e_tf = str(src.get("entry_tf", "H1"))
+            if e_tf not in ("H1", "M15"):
+                e_tf = "H1"
+            return ForexTrendPullbackEngine(
+                symbol=symbol,
+                config=ForexTrendPullbackConfig(
+                    entry_tf=e_tf,
+                    min_h4_adx=float(src.get("min_h4_adx", 0.0)),
+                    killzone_start_utc=kz_s,
+                    killzone_end_utc=kz_e,
+                ),
+                tm_config=tm,
+            )
+        if strategy == "forex_asian_breakout":
+            return ForexAsianBreakoutEngine(
+                symbol=symbol,
+                config=ForexAsianBreakoutConfig(
+                    entry_mode=str(src.get("entry_mode", "LIMIT_RETEST")),
+                    use_h4_trend_filter=bool(src.get("use_h4_trend_filter", src.get("use_h4_trend", False))),
+                    max_asian_range_atr=float(src.get("max_asian_range_atr", src.get("max_asian_atr", 0.75))),
+                    sl_mode=str(src.get("sl_mode", "RANGE_MID")),
+                ),
+                tm_config=tm,
+            )
+        sym_cfg = base_config.get_symbol(symbol)
+        lsf_cfg = replace(
+            base_config.lsf,
+            entry_mode=str(src.get("entry_mode", base_config.lsf.entry_mode)),
+            use_h1_ema_filter=bool(src.get("use_h1_ema_filter", base_config.lsf.use_h1_ema_filter)),
+            min_confluence_score=max(
+                ALLOWED_SCORE_MIN,
+                min(ALLOWED_SCORE_MAX, int(src.get("min_confluence_score", base_config.lsf.min_confluence_score))),
+            ),
+        )
+        return LSFEngine(symbol=symbol, lsf_config=lsf_cfg, tm_config=tm, session_start_utc=sym_cfg.session_start_utc, session_end_utc=sym_cfg.session_end_utc)

@@ -85,15 +85,20 @@ fun ChartScreen(
     var reloadNonce by remember { mutableIntStateOf(0) }
     val isPreview = LocalInspectionMode.current
 
-    val strategyLabel = when (scanner?.strategy) {
+    fun friendlyStrat(code: String?): String = when (code) {
         "mt5_trendline" -> "MT5 Trendlines"
         "mt5_mean_reversion" -> "MT5 BB+RSI"
         "mt5_squeeze_macd" -> "MT5 Squeeze+MACD"
         "mt5_supertrend" -> "SuperTrend"
-        "h4_breakout_retest" -> "H4 Breakout & Retest"
-        "forex_trend_pullback" -> "MT5 Trend Pullback"
+        "h4_breakout_retest" -> "H4 Breakout"
+        "forex_trend_pullback" -> "Trend Pullback"
         "forex_asian_breakout" -> "Asian Breakout"
         else -> "L.S.F. Smart Money"
+    }
+    val strategyLabel = if (!scanner?.secondaryStrategy.isNullOrBlank()) {
+        "${friendlyStrat(scanner?.strategy)} + ${friendlyStrat(scanner?.secondaryStrategy)}"
+    } else {
+        friendlyStrat(scanner?.strategy)
     }
 
     Column(
