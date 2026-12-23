@@ -310,27 +310,18 @@
               <span class="live-badge" id="liveBadge"><span class="dot"></span>CONNECTING</span>
               <span class="badge cyan mono" id="chartH4Badge" title="4-Hour Macro Direction">4H: —</span>
               <span class="badge cyan mono" id="chartH1Badge" title="1-Hour Direction">1H: —</span>
-              <label class="leg-toggle" style="font-size:11.5px;">
-                <input type="checkbox" id="toggleTrendlines" checked /> TL
-              </label>
-              <label class="leg-toggle" style="font-size:11.5px;">
-                <input type="checkbox" id="toggleEma" checked /> EMA
-              </label>
-              <label class="leg-toggle" style="font-size:11.5px;">
-                <input type="checkbox" id="toggleBB" /> BB
-              </label>
-              <label class="leg-toggle" style="font-size:11.5px;">
-                <input type="checkbox" id="toggleSuperTrend" /> SuperTrend
-              </label>
-              <label class="leg-toggle" style="font-size:11.5px;">
-                <input type="checkbox" id="toggleRsi" /> RSI
-              </label>
-              <label class="leg-toggle" style="font-size:11.5px;">
-                <input type="checkbox" id="toggleMacd" /> MACD
-              </label>
-              <label class="leg-toggle" style="font-size:11.5px;">
-                <input type="checkbox" id="toggleOverlays" /> Zones
-              </label>
+              <div class="ind-dropdown" id="webIndDropdown">
+                <button type="button" class="mt5-select ind-dropdown-btn" id="webIndBtn">Indicators (2) &#9662;</button>
+                <div class="ind-dropdown-menu" id="webIndMenu">
+                  <label class="ind-dropdown-item"><input type="checkbox" id="toggleTrendlines" checked /> Trendlines (TL)</label>
+                  <label class="ind-dropdown-item"><input type="checkbox" id="toggleEma" checked /> EMA 20 / 50 / 200</label>
+                  <label class="ind-dropdown-item"><input type="checkbox" id="toggleBB" /> Bollinger Bands</label>
+                  <label class="ind-dropdown-item"><input type="checkbox" id="toggleSuperTrend" /> SuperTrend (10, 3)</label>
+                  <label class="ind-dropdown-item"><input type="checkbox" id="toggleRsi" /> RSI (14)</label>
+                  <label class="ind-dropdown-item"><input type="checkbox" id="toggleMacd" /> MACD (12, 26, 9)</label>
+                  <label class="ind-dropdown-item"><input type="checkbox" id="toggleOverlays" /> Key Price Zones</label>
+                </div>
+              </div>
             </div>
           </div>
 

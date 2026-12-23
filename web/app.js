@@ -1329,6 +1329,27 @@ async function init() {
       connectLiveChart(currentSymbol, currentTf);
     });
   }
+  const webIndDd = document.getElementById("webIndDropdown");
+  const webIndBtn = document.getElementById("webIndBtn");
+  const webIndMenu = document.getElementById("webIndMenu");
+  const updateWebIndCount = () => {
+    if (!webIndBtn || !webIndMenu) return;
+    const cnt = webIndMenu.querySelectorAll('input[type="checkbox"]:checked').length;
+    webIndBtn.innerHTML = `Indicators (${cnt}) &#9662;`;
+  };
+  if (webIndBtn && webIndMenu) {
+    webIndBtn.addEventListener("click", ev => {
+      ev.stopPropagation();
+      webIndMenu.classList.toggle("open");
+    });
+    document.addEventListener("click", ev => {
+      if (webIndDd && !webIndDd.contains(ev.target)) webIndMenu.classList.remove("open");
+    });
+    webIndMenu.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+      cb.addEventListener("change", updateWebIndCount);
+    });
+    updateWebIndCount();
+  }
 
   const refreshAll = () => Promise.all([refreshAccountHeaderFn(true), loadDerivTrades(true)]);
   document.getElementById("refreshTradesBtn").addEventListener("click", refreshAll);

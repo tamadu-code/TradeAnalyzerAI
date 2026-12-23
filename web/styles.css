@@ -1381,3 +1381,51 @@ body { min-height: 100vh; }
 }
 .diag-fact-row span { color: var(--muted); }
 .diag-fact-row strong { color: var(--text); text-align: right; }
+
+
+/* Chart Indicator Multi-Select Dropdown */
+.ind-dropdown {
+  position: relative;
+  display: inline-block;
+}
+.ind-dropdown-btn {
+  cursor: pointer;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.ind-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 195px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.38);
+  padding: 6px 0;
+  display: none;
+  z-index: 600;
+}
+.ind-dropdown-menu.open {
+  display: block;
+}
+.ind-dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+.ind-dropdown-item:hover {
+  background: rgba(41, 121, 255, 0.1);
+}
+.ind-dropdown-item input {
+  accent-color: var(--mt5-blue);
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}

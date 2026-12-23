@@ -12,10 +12,17 @@
     * { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
     html, body { width:100%; height:100vh; height:100%; overflow:hidden; background:var(--bg); color:var(--txt); font-family:-apple-system,BlinkMacSystemFont,"Inter",sans-serif; }
     .shell { display:flex; flex-direction:column; width:100%; height:100vh; height:100%; }
-    .ind-bar { display:flex; align-items:center; gap:5px; padding:5px 8px; background:var(--surf); border-bottom:1px solid var(--bd); overflow-x:auto; flex-shrink:0; }
-    .ind-bar::-webkit-scrollbar { display:none; }
-    .pill { border:1px solid var(--bd); background:var(--bg); color:var(--mut); border-radius:4px; padding:3px 8px; font-size:11px; font-weight:700; cursor:pointer; white-space:nowrap; font-family:ui-monospace,monospace; }
-    .pill.on { border-color:var(--blue); background:rgba(41,121,255,0.16); color:var(--blue); }
+    .ind-bar { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:5px 8px; background:var(--surf); border-bottom:1px solid var(--bd); flex-shrink:0; position:relative; z-index:20; }
+    .ind-badges { display:flex; align-items:center; gap:5px; overflow-x:auto; flex:1; min-width:0; }
+    .ind-badges::-webkit-scrollbar { display:none; }
+    .ind-dd-wrap { position:relative; flex-shrink:0; }
+    .ind-dd-btn { display:inline-flex; align-items:center; gap:5px; border:1px solid var(--bd); background:var(--bg); color:var(--txt); border-radius:5px; padding:4px 9px; font-size:11.5px; font-weight:700; cursor:pointer; white-space:nowrap; }
+    .ind-dd-btn.open { border-color:var(--blue); color:var(--blue); }
+    .ind-dd-menu { position:absolute; top:calc(100% + 4px); right:0; width:195px; background:var(--surf); border:1px solid var(--bd); border-radius:6px; box-shadow:0 10px 28px rgba(0,0,0,0.42); padding:5px 0; display:none; z-index:50; }
+    .ind-dd-menu.open { display:block; }
+    .ind-dd-item { display:flex; align-items:center; gap:8px; padding:7px 11px; font-size:12px; font-weight:600; color:var(--txt); cursor:pointer; user-select:none; }
+    .ind-dd-item:active, .ind-dd-item:hover { background:rgba(41,121,255,0.12); }
+    .ind-dd-item input { accent-color:var(--blue); width:14px; height:14px; cursor:pointer; }
     .badge { font-size:10.5px; font-weight:700; padding:2px 6px; border-radius:3px; white-space:nowrap; font-family:ui-monospace,monospace; }
     .badge.up { background:rgba(38,166,154,0.16); color:var(--green); }
     .badge.dn { background:rgba(242,54,69,0.16); color:var(--red); }
@@ -35,16 +42,23 @@
 <body>
   <div class="shell">
     <div class="ind-bar">
-      <span class="badge fl" id="bH4">4H: —</span>
-      <span class="badge fl" id="bH1">1H: —</span>
-      <span class="badge fl" id="bInd">IND: —</span>
-      <button class="pill on" data-ind="tl">TL</button>
-      <button class="pill on" data-ind="ema">EMA</button>
-      <button class="pill" data-ind="bb">BB</button>
-      <button class="pill" data-ind="st">SuperTrend</button>
-      <button class="pill" data-ind="rsi">RSI</button>
-      <button class="pill" data-ind="macd">MACD</button>
-      <button class="pill" data-ind="zones">Zones</button>
+      <div class="ind-badges">
+        <span class="badge fl" id="bH4">4H: —</span>
+        <span class="badge fl" id="bH1">1H: —</span>
+        <span class="badge fl" id="bInd">IND: —</span>
+      </div>
+      <div class="ind-dd-wrap" id="indDdWrap">
+        <button type="button" class="ind-dd-btn" id="indDdBtn">Indicators (2) &#9662;</button>
+        <div class="ind-dd-menu" id="indDdMenu">
+          <label class="ind-dd-item"><input type="checkbox" data-ind="tl" checked /> Trendlines (TL)</label>
+          <label class="ind-dd-item"><input type="checkbox" data-ind="ema" checked /> EMA 20 / 50 / 200</label>
+          <label class="ind-dd-item"><input type="checkbox" data-ind="bb" /> Bollinger Bands</label>
+          <label class="ind-dd-item"><input type="checkbox" data-ind="st" /> SuperTrend (10, 3)</label>
+          <label class="ind-dd-item"><input type="checkbox" data-ind="rsi" /> RSI (14)</label>
+          <label class="ind-dd-item"><input type="checkbox" data-ind="macd" /> MACD (12, 26, 9)</label>
+          <label class="ind-dd-item"><input type="checkbox" data-ind="zones" /> Key Price Zones</label>
+        </div>
+      </div>
     </div>
     <div class="stage">
       <div class="hud">
@@ -466,16 +480,46 @@
       }
     };
 
-    document.querySelectorAll(".ind-bar .pill").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const k = btn.dataset.ind;
-        if (k === "rsi" && !indState.rsi) { indState.macd = false; document.querySelector('[data-ind="macd"]').classList.remove("on"); }
-        if (k === "macd" && !indState.macd) { indState.rsi = false; document.querySelector('[data-ind="rsi"]').classList.remove("on"); }
-        indState[k] = !indState[k];
-        btn.classList.toggle("on", indState[k]);
+    const indDdBtn = document.getElementById("indDdBtn");
+    const indDdMenu = document.getElementById("indDdMenu");
+    const indDdWrap = document.getElementById("indDdWrap");
+    function updateIndCount() {
+      const cnt = Object.values(indState).filter(Boolean).length;
+      if (indDdBtn) indDdBtn.innerHTML = `Indicators (${cnt}) &#9662;`;
+    }
+    if (indDdBtn && indDdMenu) {
+      indDdBtn.addEventListener("click", ev => {
+        ev.stopPropagation();
+        const open = !indDdMenu.classList.contains("open");
+        indDdMenu.classList.toggle("open", open);
+        indDdBtn.classList.toggle("open", open);
+      });
+      document.addEventListener("click", ev => {
+        if (indDdWrap && !indDdWrap.contains(ev.target)) {
+          indDdMenu.classList.remove("open");
+          indDdBtn.classList.remove("open");
+        }
+      });
+    }
+    document.querySelectorAll('#indDdMenu input[type="checkbox"]').forEach(cb => {
+      cb.addEventListener("change", () => {
+        const k = cb.dataset.ind;
+        if (k === "rsi" && cb.checked) {
+          indState.macd = false;
+          const m = document.querySelector('#indDdMenu input[data-ind="macd"]');
+          if (m) m.checked = false;
+        }
+        if (k === "macd" && cb.checked) {
+          indState.rsi = false;
+          const r = document.querySelector('#indDdMenu input[data-ind="rsi"]');
+          if (r) r.checked = false;
+        }
+        indState[k] = cb.checked;
+        updateIndCount();
         redrawIndicators();
       });
     });
+    updateIndCount();
 
     if (initCharts()) {
       connectStream(curSym, curTf);
