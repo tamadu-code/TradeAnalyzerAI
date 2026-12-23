@@ -984,6 +984,9 @@ async function loadDerivTrades(forceRefresh = false) {
         const entryStr = t.entry_spot != null ? Number(t.entry_spot).toFixed(dec) : "—";
         const curStr = t.current_spot != null ? Number(t.current_spot).toFixed(dec) : "—";
         const pnlCls = t.profit >= 0 ? "mt5-pos" : "mt5-neg";
+        const trailLine = t.trailing_active && t.trailing_floor_usd != null
+          ? `<div class="mt5-row-sub mono mt5-pos">Trailing Floor Locked: +$${Number(t.trailing_floor_usd).toFixed(2)} (Peak +$${Number(t.trailing_peak_usd || 0).toFixed(2)})</div>`
+          : `<div class="mt5-row-sub mono">Trailing Stop arms at +$${t.buy_price.toFixed(2)} (+1R)</div>`;
         return `
           <div class="mt5-row">
             <div class="mt5-row-left">
@@ -992,6 +995,7 @@ async function loadDerivTrades(forceRefresh = false) {
                 <span class="mt5-row-dir ${isBuy ? "buy" : "sell"}">${isBuy ? "buy" : "sell"} $${t.buy_price.toFixed(2)}</span>
               </div>
               <div class="mt5-row-sub mono">${entryStr} &rarr; ${curStr} &nbsp;·&nbsp; ${t.profit_percentage.toFixed(1)}%</div>
+              ${trailLine}
             </div>
             <div class="mt5-row-right">
               <div class="mt5-row-pnl mono ${pnlCls}">${t.profit >= 0 ? "+" : "-"}$${Math.abs(t.profit).toFixed(2)}</div>

@@ -627,3 +627,16 @@ def test_plain_english_trade_diagnosis_dna_and_fallback(tmp_path: Path) -> None:
     assert d2["has_dna"] is False and d2["won"] is True
     assert "Volatility 10" in d2["headline"]
     assert len(d2["facts"]) >= 4
+
+
+def test_smooth_stepped_trailing_stop_floor_tiers() -> None:
+    from src.api.server import compute_trailing_floor_r
+
+    assert compute_trailing_floor_r(0.0) is None
+    assert compute_trailing_floor_r(0.95) is None
+    assert compute_trailing_floor_r(1.00) == 0.15
+    assert compute_trailing_floor_r(1.45) == 0.15
+    assert compute_trailing_floor_r(1.50) == 0.85
+    assert compute_trailing_floor_r(1.95) == 0.85
+    assert compute_trailing_floor_r(2.00) == 1.45
+    assert compute_trailing_floor_r(2.80) == 2.25

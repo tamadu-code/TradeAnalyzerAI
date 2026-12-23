@@ -46,6 +46,9 @@ data class OpenTrade(
     val currentSpot: Double?,
     val profit: Double,
     val profitPct: Double,
+    val trailingActive: Boolean = false,
+    val trailingFloorUsd: Double? = null,
+    val trailingPeakUsd: Double? = null,
 )
 
 data class TradeDiagnosisFact(

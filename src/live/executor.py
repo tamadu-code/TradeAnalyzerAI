@@ -252,31 +252,13 @@ class DerivDemoExecutor:
         tp2_r: float = 2.0,
         multiplier: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Execute true Split TP1 + TP2 tickets when `total_risk_usd >= $2.00`, else 1 ticket."""
-        total = round(max(1.0, float(total_risk_usd)), 2)
-        if total >= 2.0:
-            stake_tp1 = round(total / 2.0, 2)
-            stake_tp2 = round(total - stake_tp1, 2)
-            rec_a = await self.execute_demo_trade(
-                symbol=symbol,
-                direction=direction,
-                stake_usd=stake_tp1,
-                stop_loss_usd=stake_tp1,
-                take_profit_usd=round(stake_tp1 * max(1.0, float(tp1_r)), 2),
-                multiplier=multiplier,
-            )
-            rec_a["ticket_role"] = "TP1_BANK"
-            rec_b = await self.execute_demo_trade(
-                symbol=symbol,
-                direction=direction,
-                stake_usd=stake_tp2,
-                stop_loss_usd=stake_tp2,
-                take_profit_usd=round(stake_tp2 * max(1.5, float(tp2_r)), 2),
-                multiplier=multiplier,
-            )
-            rec_b["ticket_role"] = "TP2_RUNNER"
-            return [rec_a, rec_b]
+        """Execute 1 single position targeting full TP2 with active Stepped Trailing Stop protection.
 
+        Saves half the Deriv Multiplier commission vs opening 2 tickets, keeps the full 100%
+        position size running to TP2 (+50% larger full winners), while the cloud trailing watcher
+        automatically locks Break-Even (+0.15R) at +1.0R and trails smoothly up to TP2.
+        """
+        total = round(max(1.0, float(total_risk_usd)), 2)
         rec = await self.execute_demo_trade(
             symbol=symbol,
             direction=direction,
@@ -285,7 +267,7 @@ class DerivDemoExecutor:
             take_profit_usd=round(total * max(1.5, float(tp2_r)), 2),
             multiplier=multiplier,
         )
-        rec["ticket_role"] = "SINGLE_PROFIT_LOCK"
+        rec["ticket_role"] = "SINGLE_TRAILING_STOP"
         return [rec]
 
     async def get_demo_trades(self, limit: int = 25) -> dict[str, Any]:

@@ -363,7 +363,7 @@ fun ChartScreen(
                 )
                 Text(
                     text = if (state.openTrades.isNotEmpty()) {
-                        "${state.openTrades.size} open position(s) · TP1 Profit-Lock ON"
+                        "${state.openTrades.size} open position(s) · Trailing Stop ON"
                     } else {
                         "Pinch to zoom · Drag to scroll · Toggle indicators above"
                     },

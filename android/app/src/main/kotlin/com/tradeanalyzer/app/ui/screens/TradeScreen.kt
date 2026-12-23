@@ -399,6 +399,22 @@ private fun Mt5OpenPositionRow(
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,
             )
+            if (trade.trailingActive && trade.trailingFloorUsd != null) {
+                Text(
+                    text = "Trailing Floor: +$${"%.2f".format(trade.trailingFloorUsd)} (Peak +$${"%.2f".format(trade.trailingPeakUsd ?: 0.0)})",
+                    color = c.mt5Green,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                )
+            } else {
+                Text(
+                    text = "Trailing Stop arms at +$${"%.2f".format(trade.buyPrice)} (+1R)",
+                    color = c.textMuted,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
         }
 
         Column(

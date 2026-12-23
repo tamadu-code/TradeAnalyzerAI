@@ -718,24 +718,56 @@ async def _periodic_autonomous_learning() -> None:
             await asyncio.sleep(300)
 
 
+def compute_trailing_floor_r(peak_r: float) -> float | None:
+    """Compute stepped + dynamic trailing profit floor (in R multiples) for a single open position.
+
+    - Peak < +1.00R : None (Deriv built-in SL protects downside)
+    - +1.00R..1.49R : +0.15R (TP1 Break-Even+ Lock — trade is risk-free)
+    - +1.50R..1.99R : +0.85R (Locks solid profit on runner)
+    - Peak >= +2.00R: smoothly trails 0.55R behind peak (minimum +1.40R) all the way to TP2
+    """
+    if peak_r < 1.00:
+        return None
+    if peak_r < 1.50:
+        return 0.15
+    if peak_r < 2.00:
+        return 0.85
+    return round(max(1.40, peak_r - 0.55), 2)
+
+
+def _enrich_open_trades_with_trailing(open_trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Attach live Trailing Stop peak and locked profit floor to every open position."""
+    out: list[dict[str, Any]] = []
+    for tr in open_trades:
+        item = dict(tr)
+        cid = item.get("contract_id")
+        stake = max(0.01, float(item.get("buy_price", 1.0) or 1.0))
+        profit = float(item.get("profit", 0.0) or 0.0)
+        cur_r = profit / stake
+        peak_r = max(_PROFIT_LOCK_PEAKS.get(int(cid), 0.0), cur_r) if cid is not None else max(0.0, cur_r)
+        floor_r = compute_trailing_floor_r(peak_r)
+        item["trailing_active"] = floor_r is not None
+        item["trailing_peak_usd"] = round(peak_r * stake, 2)
+        item["trailing_floor_r"] = floor_r
+        item["trailing_floor_usd"] = round(floor_r * stake, 2) if floor_r is not None else None
+        out.append(item)
+    return out
+
+
 async def _profit_lock_watcher() -> None:
-    """Active 8s watcher: protects TP1 winners via Breakeven/Trailing Profit-Lock + tracks Trade DNA MFE/MAE."""
+    """Active 4s watcher: runs smooth Stepped Trailing Stop on every single position + tracks Trade DNA MFE/MAE."""
     while True:
         try:
-            await asyncio.sleep(8)
+            await asyncio.sleep(4)
             if STATE.emergency_stop:
                 continue
             book = await EXECUTOR.get_demo_trades(limit=25)
-            # Share fresh verified snapshot with REST endpoint so UI never competes on WS
-            _DERIV_TRADES_CACHE["ts"] = time.time()
-            _DERIV_TRADES_CACHE["data"] = book
-
+            open_trades = book.get("open_trades", [])
             closed_trades = book.get("closed_trades", [])
             sync_closed_demo_trades(closed_trades)
             if LEARNER.dna_recorder.finalize_closed_trades(closed_trades) > 0:
                 LEARNER.refresh_dna_tweaks()
 
-            open_trades = book.get("open_trades", [])
             active_cids: set[int] = set()
             for tr in open_trades:
                 cid = tr.get("contract_id")
@@ -767,30 +799,32 @@ async def _profit_lock_watcher() -> None:
                 peak_r = max(_PROFIT_LOCK_PEAKS.get(cid_int, 0.0), cur_r)
                 _PROFIT_LOCK_PEAKS[cid_int] = peak_r
 
-                LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=(peak_r >= 1.0))
+                floor_r = compute_trailing_floor_r(peak_r)
+                LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=(floor_r is not None))
 
-                # Trailing Profit Lock at +1.5R -> lock +0.75R; TP1 Breakeven Lock at +1.0R -> lock +0.10R
-                should_lock_close = False
-                lock_reason = ""
-                if peak_r >= 1.50 and cur_r <= 0.75:
-                    should_lock_close = True
-                    lock_reason = f"Trailing Profit-Lock (+0.75R floor after peaking +{peak_r:.2f}R)"
-                elif peak_r >= 1.00 and cur_r <= 0.10:
-                    should_lock_close = True
-                    lock_reason = f"TP1 Breakeven-Lock (+0.10R floor after touching TP1 +{peak_r:.2f}R)"
-
-                if should_lock_close and tr.get("is_valid_to_sell", True):
+                if floor_r is not None and cur_r <= floor_r and tr.get("is_valid_to_sell", True):
+                    floor_usd = round(floor_r * stake, 2)
+                    peak_usd = round(peak_r * stake, 2)
+                    lock_reason = (
+                        f"Trailing Stop hit (+{floor_r:.2f}R / +${floor_usd:.2f} floor "
+                        f"after peaking +{peak_r:.2f}R / +${peak_usd:.2f})"
+                    )
                     try:
                         await EXECUTOR.close_demo_contract(cid_int)
                         LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=True)
                         _DERIV_TRADES_CACHE["ts"] = 0.0
                         _DERIV_ACC_CACHE["ts"] = 0.0
                         NOTIFIER.send(
-                            f"<b>TradeAnalyzerAI Profit Lock</b>\n"
-                            f"Protected #{cid_int} ({tr.get('symbol')}) · PnL ${profit:+.2f}\n{lock_reason}"
+                            f"<b>TradeAnalyzerAI Trailing Stop</b>\n"
+                            f"Protected #{cid_int} ({tr.get('symbol')}) · Closed ${profit:+.2f}\n{lock_reason}"
                         )
                     except Exception as close_exc:
-                        logger.warning("Profit-lock close failed for #%s: %s", cid_int, close_exc)
+                        logger.warning("Trailing-stop close failed for #%s: %s", cid_int, close_exc)
+
+            # Share fresh verified snapshot (with live trailing floors) with REST endpoint
+            book["open_trades"] = _enrich_open_trades_with_trailing(open_trades)
+            _DERIV_TRADES_CACHE["ts"] = time.time()
+            _DERIV_TRADES_CACHE["data"] = book
 
             # Prune closed contract IDs from peak memory
             for stale_cid in [k for k in _PROFIT_LOCK_PEAKS if k not in active_cids]:
@@ -1583,6 +1617,7 @@ async def get_deriv_demo_trades(refresh: bool = False) -> dict[str, Any]:
     sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
     if not refresh and _DERIV_TRADES_CACHE["data"] is not None and (now - _DERIV_TRADES_CACHE["ts"]) < 10.0:
         cached = dict(_DERIV_TRADES_CACHE["data"])
+        cached["open_trades"] = _enrich_open_trades_with_trailing(cached.get("open_trades", []))
         cached["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(cached.get("closed_trades", []), sym_tw)
         return cached
 
@@ -1593,6 +1628,7 @@ async def get_deriv_demo_trades(refresh: bool = False) -> dict[str, Any]:
         if LEARNER.dna_recorder.finalize_closed_trades(closed_raw) > 0:
             LEARNER.refresh_dna_tweaks()
             sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
+        data["open_trades"] = _enrich_open_trades_with_trailing(data.get("open_trades", []))
         data["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(closed_raw, sym_tw)
         _DERIV_TRADES_CACHE["ts"] = now
         _DERIV_TRADES_CACHE["data"] = data
@@ -1600,6 +1636,7 @@ async def get_deriv_demo_trades(refresh: bool = False) -> dict[str, Any]:
     except Exception as exc:
         if _DERIV_TRADES_CACHE["data"] is not None:
             cached = dict(_DERIV_TRADES_CACHE["data"])
+            cached["open_trades"] = _enrich_open_trades_with_trailing(cached.get("open_trades", []))
             cached["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(cached.get("closed_trades", []), sym_tw)
             cached["stale"] = True
             return cached

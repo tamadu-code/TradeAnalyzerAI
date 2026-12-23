@@ -254,6 +254,9 @@ class TradeApiClient(
                     currentSpot = if (t.isNull("current_spot")) null else t.optDouble("current_spot"),
                     profit = t.optDouble("profit"),
                     profitPct = t.optDouble("profit_percentage"),
+                    trailingActive = t.optBoolean("trailing_active", false),
+                    trailingFloorUsd = if (t.isNull("trailing_floor_usd")) null else t.optDouble("trailing_floor_usd"),
+                    trailingPeakUsd = if (t.isNull("trailing_peak_usd")) null else t.optDouble("trailing_peak_usd"),
                 )
             }
             val closed = (0 until cArr.length()).mapNotNull { i ->
