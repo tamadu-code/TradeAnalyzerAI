@@ -95,6 +95,13 @@ data class ScannerInfo(
     val secondaryStrategy: String? = null,
 )
 
+data class JournalEntry(
+    val time: String,
+    val symbol: String,
+    val stage: String,
+    val message: String,
+)
+
 data class MarketRuleItem(
     val symbol: String,
     val status: String,

@@ -406,6 +406,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                     state = state,
                                     onOpenDrawer = openDrawerAction,
                                     onLoadLearning = vm::loadLearning,
+                                    onLoadJournal = vm::loadJournal,
                                     onRunCycle = vm::runLearningCycle,
                                     onRunSimulation = vm::runLiveSimulation,
                                 )

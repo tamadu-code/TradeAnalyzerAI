@@ -8,6 +8,7 @@ import com.tradeanalyzer.app.data.AccountSummary
 import com.tradeanalyzer.app.data.CandlePoint
 import com.tradeanalyzer.app.data.ClosedTrade
 import com.tradeanalyzer.app.data.InviteItem
+import com.tradeanalyzer.app.data.JournalEntry
 import com.tradeanalyzer.app.data.LearningReport
 import com.tradeanalyzer.app.data.OpenTrade
 import com.tradeanalyzer.app.data.PlainEnglish
@@ -48,6 +49,7 @@ data class AppUiState(
 
     val learning: LearningReport? = null,
     val learningBusy: Boolean = false,
+    val journal: List<JournalEntry> = emptyList(),
 
     val simulation: SimulationProgress = SimulationProgress(),
 
@@ -255,6 +257,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { api.getLiveScanners(sym) }.onSuccess { sc ->
                 _ui.update { it.copy(scanners = sc) }
             }
+            runCatching { api.getBotJournal(sym) }.onSuccess { logs ->
+                if (logs.isNotEmpty() || forceRefresh) {
+                    _ui.update { it.copy(journal = logs) }
+                }
+            }
             runCatching { api.getCandles(sym, 200) }.onSuccess { bars ->
                 _ui.update { it.copy(candles = bars) }
             }
@@ -339,6 +346,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { api.getLearningReport() }.onSuccess { rep ->
                 _ui.update { it.copy(learning = rep, learningBusy = rep.running) }
                 if (rep.running) startLearningPolling()
+            }
+        }
+    }
+
+    fun loadJournal() {
+        viewModelScope.launch {
+            val sym = _ui.value.selectedSymbol
+            runCatching { api.getBotJournal(sym) }.onSuccess { logs ->
+                _ui.update { it.copy(journal = logs) }
             }
         }
     }

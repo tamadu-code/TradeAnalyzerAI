@@ -296,6 +296,20 @@ class TradeApiClient(
         out
     }
 
+    suspend fun getBotJournal(symbol: String): List<JournalEntry> = withContext(Dispatchers.IO) {
+        val j = getJson("/api/live/analysis?symbol=$symbol")
+        val arr = j.optJSONArray("analysis_log") ?: return@withContext emptyList()
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            JournalEntry(
+                time = o.optString("time"),
+                symbol = o.optString("symbol"),
+                stage = o.optString("stage", "CHECKING"),
+                message = o.optString("message"),
+            )
+        }
+    }
+
     suspend fun getCandles(symbol: String, limit: Int = 80): List<CandlePoint> = withContext(Dispatchers.IO) {
         val j = getJson("/api/candles/$symbol?limit=$limit")
         val arr = j.optJSONArray("candles") ?: return@withContext emptyList()
