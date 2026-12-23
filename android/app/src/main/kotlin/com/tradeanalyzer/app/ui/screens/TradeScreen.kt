@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tradeanalyzer.app.data.AccountSummary
 import com.tradeanalyzer.app.data.OpenTrade
+import com.tradeanalyzer.app.data.PendingSignalItem
 import com.tradeanalyzer.app.data.PlainEnglish
 import com.tradeanalyzer.app.data.UserProfile
 import com.tradeanalyzer.app.ui.AppUiState
@@ -60,6 +61,7 @@ fun TradeScreen(
     onToggleOwnerMode: () -> Unit,
     onTogglePauseOrStop: () -> Unit,
     onCloseTrade: (Long) -> Unit,
+    onSignalAction: (String, String) -> Unit = { _, _ -> },
     onOpenSafety: () -> Unit,
 ) {
     val c = LocalBrandColors.current
@@ -166,7 +168,8 @@ fun TradeScreen(
 
             // 4. Flat 2-Button MT5 Bot Control Bar
             item {
-                val autoOn = state.executionMode == "Demo Autonomous"
+                val myExecMode = if (isOwner) state.executionMode else (user?.executionMode ?: "Demo Autonomous")
+                val autoOn = myExecMode == "Demo Autonomous"
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -175,9 +178,9 @@ fun TradeScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Button(
-                        onClick = { if (isOwner) onToggleOwnerMode() else onOpenSafety() },
+                        onClick = onToggleOwnerMode,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = c.mt5Blue,
+                            containerColor = if (autoOn) c.mt5Blue else c.amber,
                             contentColor = Color.White,
                         ),
                         shape = RoundedCornerShape(5.dp),
@@ -192,11 +195,7 @@ fun TradeScreen(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (isOwner) {
-                                if (autoOn) "Auto-Trade: ON" else "Ask Me First"
-                            } else {
-                                "Risk: ${user?.riskPct ?: 0.5}%"
-                            },
+                            text = if (autoOn) "Auto-Trade: ON" else "Ask Me First",
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.5.sp,
                             maxLines = 1,
@@ -233,6 +232,24 @@ fun TradeScreen(
                     }
                 }
                 HorizontalDivider(color = c.border, thickness = 1.dp)
+            }
+
+            // 4b. Pending 'Ask Me First' Trade Approvals (with countdown + live price-drift guard)
+            if (state.pendingSignals.isNotEmpty()) {
+                item {
+                    Mt5SectionBar(
+                        title = "Pending Approvals (${state.pendingSignals.size})",
+                        trailing = { Mt5TagPill(text = "ASK ME FIRST", color = c.amber) },
+                    )
+                }
+                items(state.pendingSignals, key = { it.id }) { sig ->
+                    PendingApprovalCard(
+                        sig = sig,
+                        onApprove = { onSignalAction(sig.id, "APPROVE") },
+                        onSkip = { onSignalAction(sig.id, "SKIP") },
+                    )
+                    HorizontalDivider(color = c.border, thickness = 0.8.dp)
+                }
             }
 
             // 5. Positions Section Header
@@ -347,6 +364,97 @@ private fun Mt5ShieldBar(
                 .height(4.dp)
                 .clip(RoundedCornerShape(2.dp)),
         )
+    }
+}
+
+@Composable
+private fun PendingApprovalCard(
+    sig: PendingSignalItem,
+    onApprove: () -> Unit,
+    onSkip: () -> Unit,
+) {
+    val c = LocalBrandColors.current
+    val isBuy = sig.direction.uppercase() == "LONG"
+    val mins = sig.secondsRemaining / 60
+    val secs = sig.secondsRemaining % 60
+    val timerStr = "%02d:%02d".format(mins, secs)
+    val entryStr = formatMt5Price(sig.symbol, sig.entry)
+    val liveStr = sig.currentPrice?.let { formatMt5Price(sig.symbol, it) } ?: "—"
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(c.surface)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = PlainEnglish.marketName(sig.symbol),
+                    color = c.textPrimary,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Mt5TagPill(
+                    text = if (isBuy) "BUY" else "SELL",
+                    color = if (isBuy) c.mt5Blue else c.mt5Red,
+                )
+            }
+            Mt5TagPill(text = "Expires $timerStr", color = c.amber)
+        }
+        Text(
+            text = "Planned: $entryStr · Live: $liveStr · Target ${sig.tp2R}R · ${sig.score}% confidence",
+            color = c.textMuted,
+            fontSize = 11.5.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+        if (!sig.entryStillValid && !sig.invalidReason.isNullOrBlank()) {
+            Text(
+                text = sig.invalidReason,
+                color = c.amber,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = onApprove,
+                enabled = sig.entryStillValid,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = c.mt5Green,
+                    contentColor = Color.White,
+                ),
+                shape = RoundedCornerShape(5.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = if (sig.entryStillValid) "Approve & Place Trade" else "Entry Missed",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Button(
+                onClick = onSkip,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = c.border,
+                    contentColor = c.textPrimary,
+                ),
+                shape = RoundedCornerShape(5.dp),
+            ) {
+                Text("Skip", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 

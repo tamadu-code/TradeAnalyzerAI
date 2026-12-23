@@ -11,6 +11,7 @@ import com.tradeanalyzer.app.data.InviteItem
 import com.tradeanalyzer.app.data.JournalEntry
 import com.tradeanalyzer.app.data.LearningReport
 import com.tradeanalyzer.app.data.OpenTrade
+import com.tradeanalyzer.app.data.PendingSignalItem
 import com.tradeanalyzer.app.data.PlainEnglish
 import com.tradeanalyzer.app.data.ScannerInfo
 import com.tradeanalyzer.app.data.SimTradeEvent
@@ -46,6 +47,7 @@ data class AppUiState(
     val scanners: Map<String, ScannerInfo> = emptyMap(),
     val openTrades: List<OpenTrade> = emptyList(),
     val closedTrades: List<ClosedTrade> = emptyList(),
+    val pendingSignals: List<PendingSignalItem> = emptyList(),
 
     val learning: LearningReport? = null,
     val learningBusy: Boolean = false,
@@ -257,15 +259,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { api.getLiveScanners(sym) }.onSuccess { sc ->
                 _ui.update { it.copy(scanners = sc) }
             }
-            runCatching { api.getBotJournal(sym) }.onSuccess { logs ->
-                if (logs.isNotEmpty() || forceRefresh) {
-                    _ui.update { it.copy(journal = logs) }
+            runCatching { api.getMyPendingSignals() }.onSuccess { pending ->
+                _ui.update { it.copy(pendingSignals = pending) }
+            }
+            val isOwnerUser = _ui.value.user?.isOwner == true
+            if (isOwnerUser) {
+                runCatching { api.getBotJournal(sym) }.onSuccess { logs ->
+                    if (logs.isNotEmpty() || forceRefresh) {
+                        _ui.update { it.copy(journal = logs) }
+                    }
                 }
             }
             runCatching { api.getCandles(sym, 200) }.onSuccess { bars ->
                 _ui.update { it.copy(candles = bars) }
             }
-            if (_ui.value.learning == null || forceRefresh) {
+            if (isOwnerUser && (_ui.value.learning == null || forceRefresh)) {
                 runCatching { api.getLearningReport() }.onSuccess { rep ->
                     _ui.update { it.copy(learning = rep, learningBusy = rep.running) }
                     if (rep.running) startLearningPolling()
@@ -320,9 +328,46 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleOwnerMode() {
         viewModelScope.launch {
-            val nextMode = if (_ui.value.executionMode == "Demo Autonomous") "1-Tap Approval" else "Demo Autonomous"
-            runCatching { api.setOwnerMode(nextMode) }.onSuccess { m ->
-                _ui.update { it.copy(executionMode = m) }
+            val u = _ui.value.user
+            val curMode = if (u?.isOwner == true) _ui.value.executionMode else (u?.executionMode ?: "Demo Autonomous")
+            val nextMode = if (curMode == "Demo Autonomous") "1-Tap Approval" else "Demo Autonomous"
+            try {
+                val updated = api.updateMySettings(executionMode = nextMode)
+                _ui.update {
+                    it.copy(
+                        user = updated,
+                        executionMode = if (updated.isOwner) nextMode else it.executionMode,
+                        bannerMessage = if (nextMode == "1-Tap Approval") {
+                            "Switched to Ask Me First — bot will request your approval before entering."
+                        } else {
+                            "Switched to Auto-Trade ON."
+                        },
+                    )
+                }
+                refreshDashboard(forceRefresh = false)
+            } catch (e: Exception) {
+                _ui.update { it.copy(bannerMessage = "Could not switch mode: ${e.message}") }
+            }
+        }
+    }
+
+    fun actOnPendingSignal(signalId: String, action: String) {
+        viewModelScope.launch {
+            try {
+                api.actOnPendingSignal(signalId, action)
+                _ui.update {
+                    it.copy(
+                        bannerMessage = if (action.equals("APPROVE", ignoreCase = true)) {
+                            "Trade approved and placed on your Deriv account!"
+                        } else {
+                            "Trade skipped."
+                        },
+                    )
+                }
+                refreshDashboard(forceRefresh = true)
+            } catch (e: Exception) {
+                _ui.update { it.copy(bannerMessage = e.message ?: "Approval could not be completed.") }
+                refreshDashboard(forceRefresh = false)
             }
         }
     }

@@ -672,3 +672,29 @@ def test_smart_top2_multi_strategy_ensemble_scanner_and_simulator() -> None:
     snap = sc.get_analysis_snapshot()
     assert snap["strategy"] == "mt5_supertrend"
     assert snap["secondary_strategy"] == "h4_breakout_retest"
+
+
+def test_ask_me_first_expiry_and_price_drift_guard() -> None:
+    from src.api.server import validate_pending_approval
+
+    sig = {
+        "direction": "LONG",
+        "entry": 100.0,
+        "stop_loss": 90.0,  # SL distance = 10.0; 40% drift threshold = 104.0
+        "expires_epoch": 2000,
+    }
+    # 1. Valid inside time window and close to planned entry
+    ok, err = validate_pending_approval(sig, current_price=102.0, now_epoch=1900)
+    assert ok is True and err is None
+
+    # 2. Expired timestamp -> blocked!
+    ok_exp, err_exp = validate_pending_approval(sig, current_price=100.5, now_epoch=2001)
+    assert ok_exp is False and "EXPIRED" in (err_exp or "")
+
+    # 3. Price ran away (> 40% of SL distance past entry) -> blocked!
+    ok_far, err_far = validate_pending_approval(sig, current_price=105.0, now_epoch=1900)
+    assert ok_far is False and "RAN_AWAY" in (err_far or "")
+
+    # 4. Price crossed Stop Loss -> blocked!
+    ok_sl, err_sl = validate_pending_approval(sig, current_price=89.5, now_epoch=1900)
+    assert ok_sl is False and "INVALIDATED" in (err_sl or "")

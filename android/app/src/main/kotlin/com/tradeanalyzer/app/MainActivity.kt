@@ -147,6 +147,10 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
         } else {
             val user = state.user
             val isOwner = user?.isOwner == true
+            val visibleTabs = if (isOwner) Mt5Tab.entries else Mt5Tab.entries.filter { it != Mt5Tab.BOT }
+            if (!isOwner && currentTab == Mt5Tab.BOT) {
+                currentTab = Mt5Tab.QUOTES
+            }
             val isPaused = if (isOwner) state.emergencyStop else (user?.active == false)
             val isReal = state.account.accountType.equals("live", ignoreCase = true) ||
                 state.account.accountType.equals("real", ignoreCase = true)
@@ -220,8 +224,8 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                             }
                             HorizontalDivider(color = c.border, thickness = 1.dp)
 
-                            // Terminal Navigation Items
-                            Mt5Tab.entries.forEach { tab ->
+                            // Terminal Navigation Items (AI Bot tab is Owner-only)
+                            visibleTabs.forEach { tab ->
                                 val selected = !showSafetyScreen && currentTab == tab
                                 Mt5DrawerRow(
                                     icon = tab.icon,
@@ -314,7 +318,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                     containerColor = c.surface,
                                     tonalElevation = 0.dp,
                                 ) {
-                                    Mt5Tab.entries.forEach { tab ->
+                                    visibleTabs.forEach { tab ->
                                         val selected = currentTab == tab
                                         NavigationBarItem(
                                             selected = selected,
@@ -395,6 +399,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                     onToggleOwnerMode = vm::toggleOwnerMode,
                                     onTogglePauseOrStop = vm::togglePauseOrStop,
                                     onCloseTrade = vm::closeTrade,
+                                    onSignalAction = vm::actOnPendingSignal,
                                     onOpenSafety = { showSafetyScreen = true },
                                 )
                                 Mt5Tab.HISTORY -> HistoryScreen(

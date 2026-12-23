@@ -1139,6 +1139,7 @@ function scheduleLearningPoll(isRunning) {
 }
 
 async function loadLearningReport() {
+  if (currentUser && currentUser.role !== "owner") return;
   try {
     const data = await api("/api/learning/report");
     const attr = data.attribution || {};
@@ -1395,10 +1396,88 @@ async function init() {
 
   document.querySelectorAll(".mode-btn").forEach(b => {
     b.addEventListener("click", async () => {
-      await api("/api/mode", { method: "POST", body: JSON.stringify({ mode: b.dataset.mode }) });
-      renderState(await api("/api/state"));
+      const nextMode = b.dataset.mode;
+      try {
+        const res = await api("/api/me/settings", {
+          method: "POST",
+          body: JSON.stringify({ execution_mode: nextMode }),
+        });
+        if (res && res.user) currentUser = res.user;
+        document.querySelectorAll(".mode-btn").forEach(x => {
+          x.classList.toggle("active", x.dataset.mode === nextMode);
+        });
+        if (currentUser && currentUser.role === "owner") {
+          renderState(await api("/api/state"));
+        }
+        loadMyPendingSignals();
+      } catch (err) {
+        alert("Could not switch mode: " + err.message);
+      }
     });
   });
+
+  window.actOnMyPendingSignal = async function(signalId, action, btnEl) {
+    if (btnEl) { btnEl.disabled = true; btnEl.textContent = action === "APPROVE" ? "Placing..." : "Skipping..."; }
+    try {
+      const res = await api(`/api/me/pending-signals/${encodeURIComponent(signalId)}/action`, {
+        method: "POST",
+        body: JSON.stringify({ action }),
+      });
+      await Promise.all([loadMyPendingSignals(), loadDerivTrades(true), refreshAccountHeaderFn(true)]);
+      if (action === "APPROVE" && res && res.status === "EXECUTED") {
+        alert("Trade approved and placed on your Deriv account!");
+      }
+    } catch (err) {
+      alert(err.message || "Could not process approval.");
+      await loadMyPendingSignals();
+    }
+  };
+
+  async function loadMyPendingSignals() {
+    const wrap = document.getElementById("pendingApprovalsWrap");
+    const list = document.getElementById("pendingApprovalsList");
+    const cnt = document.getElementById("pendingApprovalsCount");
+    if (!wrap || !list) return;
+    try {
+      const res = await api("/api/me/pending-signals");
+      const items = res.pending_signals || [];
+      if (cnt) cnt.textContent = String(items.length);
+      if (!items.length) {
+        wrap.style.display = "none";
+        list.innerHTML = "";
+        return;
+      }
+      wrap.style.display = "block";
+      list.innerHTML = items.map(s => {
+        const isBuy = s.direction === "LONG";
+        const mins = Math.floor(s.seconds_remaining / 60);
+        const secs = String(s.seconds_remaining % 60).padStart(2, "0");
+        const dec = symbolDecimals(s.symbol);
+        const entryStr = Number(s.entry).toFixed(dec);
+        const liveStr = s.current_price != null ? Number(s.current_price).toFixed(dec) : "—";
+        const warnHtml = s.entry_still_valid
+          ? ""
+          : `<div class="mt5-row-sub" style="color:var(--amber);font-weight:600;margin-top:4px;">${s.invalid_reason || "Optimal entry missed"}</div>`;
+        return `
+          <div class="mt5-row" style="flex-direction:column;align-items:stretch;gap:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div>
+                <strong class="mt5-row-sym">${friendlySymbol(s.symbol)}</strong>
+                <span class="mt5-row-dir ${isBuy ? "buy" : "sell"}" style="margin-left:6px;">${isBuy ? "BUY (Up)" : "SELL (Down)"}</span>
+              </div>
+              <span class="badge status mono">Expires ${mins}:${secs}</span>
+            </div>
+            <div class="mt5-row-sub mono">Planned: ${entryStr} · Live: ${liveStr} · Target: ${s.tp2_r}R · Confidence ${s.score}%</div>
+            ${warnHtml}
+            <div style="display:flex;gap:8px;">
+              <button type="button" class="btn-approve" style="flex:1;padding:7px 10px;" ${s.entry_still_valid ? "" : "disabled"} onclick="window.actOnMyPendingSignal('${s.id}','APPROVE',this)">${s.entry_still_valid ? "Approve &amp; Place Trade" : "Entry Window Missed"}</button>
+              <button type="button" class="pill" onclick="window.actOnMyPendingSignal('${s.id}','SKIP',this)">Skip</button>
+            </div>
+          </div>`;
+      }).join("");
+    } catch { /* ignore when signed out */ }
+  }
+  setInterval(loadMyPendingSignals, 8000);
 
   document.getElementById("btnApprove").addEventListener("click", async () => {
     try {
@@ -1709,12 +1788,22 @@ async function init() {
 
     const ownerCard = document.getElementById("ownerFriendsCard");
     if (ownerCard) ownerCard.style.display = isOwner ? "block" : "none";
+    document.querySelectorAll('[data-view="bot"]').forEach(el => {
+      el.style.display = isOwner ? "" : "none";
+    });
     const modeSwitch = document.getElementById("modeSwitch");
-    if (modeSwitch) modeSwitch.style.display = isOwner ? "inline-flex" : "none";
+    if (modeSwitch) {
+      modeSwitch.style.display = "inline-flex";
+      const myMode = user.execution_mode || "Demo Autonomous";
+      modeSwitch.querySelectorAll(".mode-btn").forEach(x => {
+        x.classList.toggle("active", x.dataset.mode === myMode);
+      });
+    }
     const closeAllBtn = document.getElementById("closeAllTradesBtn");
     if (closeAllBtn) closeAllBtn.style.display = isOwner ? "inline-block" : "none";
     const runLearnBtn = document.getElementById("runLearnBtn");
     if (runLearnBtn) runLearnBtn.style.display = isOwner ? "inline-block" : "none";
+    loadMyPendingSignals();
 
     const riskSel = document.getElementById("myRiskSelect");
     if (riskSel) riskSel.value = String(user.risk_pct || 0.5);

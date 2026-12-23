@@ -102,6 +102,23 @@ data class JournalEntry(
     val message: String,
 )
 
+data class PendingSignalItem(
+    val id: String,
+    val symbol: String,
+    val direction: String,
+    val entry: Double,
+    val stopLoss: Double,
+    val tp1: Double,
+    val tp2: Double,
+    val tp2R: Double,
+    val score: Int,
+    val reason: String,
+    val secondsRemaining: Int,
+    val currentPrice: Double?,
+    val entryStillValid: Boolean,
+    val invalidReason: String?,
+)
+
 data class MarketRuleItem(
     val symbol: String,
     val status: String,

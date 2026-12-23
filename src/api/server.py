@@ -278,9 +278,64 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
 }
 
 
+_USER_PENDING_SIGNALS: dict[str, list[dict[str, Any]]] = {}
+
+
+def validate_pending_approval(
+    sig: dict[str, Any],
+    current_price: float | None,
+    now_epoch: int | None = None,
+) -> tuple[bool, str | None]:
+    """Verify a pending 'Ask Me First' trade is still inside its valid time & price window."""
+    now = int(now_epoch if now_epoch is not None else time.time())
+    expires_ep = int(sig.get("expires_epoch", 0) or 0)
+    if expires_ep > 0 and now > expires_ep:
+        return (False, "ENTRY_EXPIRED: The optimum entry window has passed. Waiting for the next clean setup.")
+
+    if current_price is None:
+        return (True, None)
+
+    entry = float(sig.get("entry", 0.0) or 0.0)
+    sl = float(sig.get("stop_loss", 0.0) or 0.0)
+    direction = str(sig.get("direction", "")).upper()
+    sl_dist = abs(entry - sl)
+    if entry <= 0.0 or sl_dist <= 0.0:
+        return (True, None)
+
+    if direction == "LONG":
+        if current_price <= sl:
+            return (False, "SETUP_INVALIDATED: Price already crossed the Safety Stop — skipped to protect your account.")
+        if (current_price - entry) > 0.40 * sl_dist:
+            return (False, "PRICE_RAN_AWAY: Price already moved too far past the optimal entry — refused to chase.")
+    elif direction == "SHORT":
+        if current_price >= sl:
+            return (False, "SETUP_INVALIDATED: Price already crossed the Safety Stop — skipped to protect your account.")
+        if (entry - current_price) > 0.40 * sl_dist:
+            return (False, "PRICE_RAN_AWAY: Price already moved too far past the optimal entry — refused to chase.")
+
+    return (True, None)
+
+
+def _queue_user_pending_signal(user_id: str, payload: dict[str, Any]) -> None:
+    now = int(time.time())
+    existing = [
+        s for s in _USER_PENDING_SIGNALS.get(user_id, [])
+        if s.get("status") == "PENDING" and int(s.get("expires_epoch", 0)) > now
+    ]
+    # Replace any existing pending card for the same symbol so queue stays clean
+    existing = [s for s in existing if s.get("symbol") != payload.get("symbol")]
+    existing.insert(0, dict(payload))
+    _USER_PENDING_SIGNALS[user_id] = existing[:10]
+
+
 def _on_live_signal(sig: TradeSignal) -> None:
-    """Handle a newly detected live Grade A+ L.S.F. setup."""
+    """Handle a newly detected live setup (dispatches Auto-Trade or per-user Ask-Me-First)."""
     grade = str(sig.metadata.get("grade", "A+"))
+    now_ep = int(time.time())
+    strat_used = str((sig.metadata or {}).get("ensemble_member") or (sig.metadata or {}).get("strategy") or "")
+    ttl_sec = 1800 if strat_used == "h4_breakout_retest" else 600
+    expires_ep = now_ep + ttl_sec
+
     STATE.pending_signal = {
         "id": f"LIVE-{sig.symbol}-{sig.timestamp}",
         "symbol": sig.symbol,
@@ -298,14 +353,17 @@ def _on_live_signal(sig: TradeSignal) -> None:
         "flow": sig.reason,
         "supervisor_verdict": f"LIVE {sig.symbol} SETUP DETECTED ({STATE.execution_mode})",
         "status": "PENDING",
+        "created_epoch": now_ep,
+        "expires_epoch": expires_ep,
+        "ttl_sec": ttl_sec,
     }
     NOTIFIER.send(
-        f"<b>TradeAnalyzerAI L.S.F. Alert</b>\n"
+        f"<b>TradeAnalyzerAI Signal</b>\n"
         f"{sig.symbol} <b>{sig.direction.value}</b> (Grade {grade} · {sig.confluence_score}/100)\n"
         f"Entry: {sig.entry_price:.4f} | SL: {sig.stop_loss:.4f} | TP2: {sig.tp2:.4f}"
     )
-    if STATE.execution_mode == "Demo Autonomous" and not STATE.emergency_stop:
-        asyncio.create_task(_auto_execute_demo(sig))
+    if not STATE.emergency_stop:
+        asyncio.create_task(_auto_execute_demo(sig, expires_epoch=expires_ep, ttl_sec=ttl_sec))
 
 
 def _get_owner_risk_pct() -> float:
@@ -339,9 +397,15 @@ def _get_owner_deriv_client() -> DerivDemoClient:
     return DerivDemoClient()
 
 
-async def _auto_execute_demo(sig: TradeSignal) -> None:
+async def _auto_execute_demo(
+    sig: TradeSignal,
+    expires_epoch: int | None = None,
+    ttl_sec: int = 600,
+) -> None:
     try:
         # Closed-loop self-learning guardrail: respect auto-pause, muted buckets, and Trade DNA rules
+        now_ep = int(time.time())
+        exp_ep = int(expires_epoch if expires_epoch is not None else (now_ep + ttl_sec))
         now_utc_hour = datetime.now(tz=timezone.utc).hour
         sc = SCANNERS.get(sig.symbol)
         dna_ctx = sc.get_market_dna_context() if sc is not None else {"symbol": sig.symbol, "strategy": "unknown"}
@@ -367,59 +431,96 @@ async def _auto_execute_demo(sig: TradeSignal) -> None:
                     STATE.pending_signal["status"] = f"SKIPPED ({ind_reason})"
                 return
 
-        # Layer 3 Live RiskGuardian: scaled Daily Lock (3x risk%), Max DD Kill-Switch (10x risk%), caps
-        owner_risk_pct = _get_owner_risk_pct()
-        live_book = await EXECUTOR.get_demo_trades(limit=25)
-        closed_list = live_book.get("closed_trades", [])
-        sync_closed_demo_trades(closed_list)
-        if LEARNER.dna_recorder.finalize_closed_trades(closed_list) > 0:
-            LEARNER.refresh_dna_tweaks()
-        open_trades = live_book.get("open_trades", [])
-
-        allow_real = STATE.trading_account_mode == "real"
-        owner_acc = _get_owner_deriv_client().get_active_account(
-            account_mode=STATE.trading_account_mode, allow_real=allow_real
-        )
-        allowed, risk_reason, _ = _check_live_risk_guardian(
-            "owner", float(owner_acc.get("balance", 0.0)), open_trades, sig.symbol, risk_pct=owner_risk_pct
-        )
-        if not allowed:
-            if STATE.pending_signal:
-                STATE.pending_signal["status"] = f"SKIPPED ({risk_reason})"
-            return
-
         risk_mult = LEARNER.risk_multiplier_for(sig.symbol)  # 0.5x on live drift, 1.0x normal
-        risk_usd = round(max(1.0, owner_acc["balance"] * (owner_risk_pct / 100.0) * risk_mult), 2)
         profile = LEARNER.profiles.get(sig.symbol) or LIVE_SYMBOL_PROFILES.get(sig.symbol, {"tp2_r": 2.0})
         tp2_r = LEARNER.effective_tp2_r(sig.symbol, float(profile.get("tp2_r", 2.0)))
         tp1_r = min(1.0, tp2_r * 0.5)
 
-        EXECUTOR.client = _get_owner_deriv_client()
-        EXECUTOR.set_account_mode(STATE.trading_account_mode, allow_real=allow_real)
-        recs = await EXECUTOR.execute_split_trade(
-            symbol=sig.symbol,
-            direction=sig.direction.value,
-            total_risk_usd=risk_usd,
-            tp1_r=tp1_r,
-            tp2_r=tp2_r,
-        )
-        for rec in recs:
-            if rec.get("contract_id") is not None:
-                LEARNER.dna_recorder.record_entry(
-                    contract_id=rec["contract_id"],
+        base_card = {
+            "id": f"SIG-{sig.symbol}-{sig.timestamp}",
+            "symbol": sig.symbol,
+            "direction": sig.direction.value,
+            "entry": round(sig.entry_price, 5),
+            "stop_loss": round(sig.stop_loss, 5),
+            "tp1": round(sig.tp1, 5),
+            "tp2": round(sig.tp2, 5),
+            "tp1_r": tp1_r,
+            "tp2_r": tp2_r,
+            "score": sig.confluence_score,
+            "reason": sig.reason,
+            "created_epoch": now_ep,
+            "expires_epoch": exp_ep,
+            "ttl_sec": ttl_sec,
+            "status": "PENDING",
+            "dna_ctx": dna_ctx,
+        }
+
+        # 1. Owner handling: Auto-Trade vs Ask Me First (1-Tap Approval)
+        recs: list[dict[str, Any]] = []
+        owners = AUTH_STORE.list_users(role="owner")
+        owner_id = owners[0]["id"] if owners else "owner"
+        if STATE.execution_mode == "1-Tap Approval":
+            _queue_user_pending_signal(owner_id, base_card)
+        else:
+            owner_risk_pct = _get_owner_risk_pct()
+            live_book = await EXECUTOR.get_demo_trades(limit=25)
+            closed_list = live_book.get("closed_trades", [])
+            sync_closed_demo_trades(closed_list)
+            if LEARNER.dna_recorder.finalize_closed_trades(closed_list) > 0:
+                LEARNER.refresh_dna_tweaks()
+            open_trades = live_book.get("open_trades", [])
+
+            allow_real = STATE.trading_account_mode == "real"
+            owner_acc = _get_owner_deriv_client().get_active_account(
+                account_mode=STATE.trading_account_mode, allow_real=allow_real
+            )
+            allowed, risk_reason, _ = _check_live_risk_guardian(
+                "owner", float(owner_acc.get("balance", 0.0)), open_trades, sig.symbol, risk_pct=owner_risk_pct
+            )
+            if allowed:
+                risk_usd = round(max(1.0, owner_acc["balance"] * (owner_risk_pct / 100.0) * risk_mult), 2)
+                EXECUTOR.client = _get_owner_deriv_client()
+                EXECUTOR.set_account_mode(STATE.trading_account_mode, allow_real=allow_real)
+                recs = await EXECUTOR.execute_split_trade(
                     symbol=sig.symbol,
                     direction=sig.direction.value,
-                    stake_usd=float(rec.get("buy_price", risk_usd)),
-                    tp_usd=float(rec.get("take_profit_usd", risk_usd * tp2_r)),
-                    ticket_role=str(rec.get("ticket_role", "SINGLE")),
-                    dna_context=dna_ctx,
+                    total_risk_usd=risk_usd,
+                    tp1_r=tp1_r,
+                    tp2_r=tp2_r,
                 )
-        # Also execute for every active invited friend stored in Postgres/SQLite (encrypted creds)
+                for rec in recs:
+                    if rec.get("contract_id") is not None:
+                        LEARNER.dna_recorder.record_entry(
+                            contract_id=rec["contract_id"],
+                            symbol=sig.symbol,
+                            direction=sig.direction.value,
+                            stake_usd=float(rec.get("buy_price", risk_usd)),
+                            tp_usd=float(rec.get("take_profit_usd", risk_usd * tp2_r)),
+                            ticket_role=str(rec.get("ticket_role", "SINGLE_TRAILING_STOP")),
+                            dna_context=dna_ctx,
+                        )
+            elif STATE.pending_signal:
+                STATE.pending_signal["status"] = f"SKIPPED ({risk_reason})"
+
+        # 2. Friends handling: respect EACH friend's personal Auto-Trade vs Ask Me First mode!
         for friend in AUTH_STORE.list_active_friends_with_creds():
             pat = friend.get("_deriv_pat")
             app_id = friend.get("_deriv_app_id")
             if not pat or not app_id:
                 continue
+            if str(friend.get("execution_mode", "Demo Autonomous")) == "1-Tap Approval":
+                _queue_user_pending_signal(friend["id"], base_card)
+                if friend.get("telegram_chat_id"):
+                    dir_txt = "BUY (Up)" if sig.direction.value == "LONG" else "SELL (Down)"
+                    mins = max(1, ttl_sec // 60)
+                    NOTIFIER.send_to(
+                        friend["telegram_chat_id"],
+                        f"<b>TradeAnalyzerAI · Approval Needed ({mins}m window)</b>\n"
+                        f"<b>{dir_txt}</b> on {sig.symbol} (Entry ~{sig.entry_price:.4f})\n"
+                        f"Open the app to <b>Approve</b> or <b>Skip</b> before the entry window closes.",
+                    )
+                continue
+
             f_exec: DerivDemoExecutor | None = None
             try:
                 f_mode = str(friend.get("account_mode", "demo")).lower()
@@ -440,7 +541,7 @@ async def _auto_execute_demo(sig: TradeSignal) -> None:
                 if target_acc and str(target_acc.get("account_type", "")).lower() == "demo":
                     f_bal = float(target_acc.get("balance", 0.0))
                     f_book = await f_exec.get_demo_trades(limit=10)
-                    f_risk_pct = min(2.0, max(0.25, float(friend.get("risk_pct", 0.5))))
+                    f_risk_pct = min(1.0, max(0.25, float(friend.get("risk_pct", 0.5))))
                     f_allowed, _, _ = _check_live_risk_guardian(
                         f"friend:{friend['id']}", f_bal, f_book.get("open_trades", []), sig.symbol, risk_pct=f_risk_pct
                     )
@@ -470,7 +571,7 @@ async def _auto_execute_demo(sig: TradeSignal) -> None:
 
         _DERIV_TRADES_CACHE["ts"] = 0.0
         _DERIV_ACC_CACHE["ts"] = 0.0
-        if STATE.pending_signal:
+        if STATE.pending_signal and recs:
             ids = ", ".join(f"#{r.get('contract_id')}" for r in recs)
             STATE.pending_signal["status"] = f"AUTO-EXECUTED ({ids})"
     except Exception as exc:
@@ -1524,14 +1625,169 @@ def auth_register_friend(req: FriendRegisterRequest, request: Request, response:
 @app.post("/api/me/settings")
 def update_my_settings(req: UserSettingsUpdateRequest, request: Request) -> dict[str, Any]:
     user = _require_user(request)
+    clean_mode = req.execution_mode
+    if clean_mode is not None and clean_mode not in ("Demo Autonomous", "1-Tap Approval"):
+        raise HTTPException(status_code=400, detail="Mode must be 'Demo Autonomous' or '1-Tap Approval'.")
     updated = AUTH_STORE.update_user_settings(
         user["id"],
         active=req.active,
         risk_pct=req.risk_pct,
-        execution_mode=req.execution_mode,
+        execution_mode=clean_mode,
         telegram_chat_id=req.telegram_chat_id,
     )
+    if user.get("role") == "owner" and clean_mode is not None:
+        STATE.execution_mode = clean_mode
     return {"user": updated}
+
+
+@app.get("/api/me/pending-signals")
+def get_my_pending_signals(request: Request) -> dict[str, Any]:
+    """Return this user's active 'Ask Me First' pending approvals with live countdown & price-drift status."""
+    user = _require_user(request)
+    uid = user["id"]
+    now = int(time.time())
+    items = _USER_PENDING_SIGNALS.get(uid, [])
+    live_items: list[dict[str, Any]] = []
+    for s in items:
+        if s.get("status") != "PENDING":
+            continue
+        rem = int(s.get("expires_epoch", 0)) - now
+        if rem <= 0:
+            s["status"] = "EXPIRED"
+            continue
+        sc = SCANNERS.get(str(s.get("symbol", "")))
+        cur_px = sc.status.last_price if sc is not None else None
+        ok, drift_msg = validate_pending_approval(s, cur_px, now_epoch=now)
+        live_items.append({
+            "id": s["id"],
+            "symbol": s["symbol"],
+            "direction": s["direction"],
+            "entry": s["entry"],
+            "stop_loss": s["stop_loss"],
+            "tp1": s["tp1"],
+            "tp2": s["tp2"],
+            "tp2_r": s.get("tp2_r", 2.0),
+            "score": s.get("score", 80),
+            "reason": s.get("reason", ""),
+            "created_epoch": s.get("created_epoch", now),
+            "expires_epoch": s.get("expires_epoch", now),
+            "seconds_remaining": rem,
+            "current_price": cur_px,
+            "entry_still_valid": ok,
+            "invalid_reason": drift_msg,
+        })
+    _USER_PENDING_SIGNALS[uid] = [s for s in items if s.get("status") == "PENDING" and int(s.get("expires_epoch", 0)) > now]
+    return {"pending_signals": live_items}
+
+
+@app.post("/api/me/pending-signals/{signal_id}/action")
+async def act_on_my_pending_signal(signal_id: str, req: SignalActionRequest, request: Request) -> dict[str, Any]:
+    """Approve or Skip a personal 'Ask Me First' signal with strict expiry + live price-drift protection."""
+    user = _require_user(request)
+    uid = user["id"]
+    items = _USER_PENDING_SIGNALS.get(uid, [])
+    sig = next((s for s in items if s.get("id") == signal_id and s.get("status") == "PENDING"), None)
+    if sig is None:
+        raise HTTPException(status_code=404, detail="This trade alert has already expired or been handled.")
+
+    action = req.action.upper()
+    if action in ("SKIP", "VETO"):
+        sig["status"] = "SKIPPED"
+        return {"status": "SKIPPED", "signal_id": signal_id}
+
+    if action != "APPROVE":
+        raise HTTPException(status_code=400, detail="Action must be APPROVE or SKIP.")
+
+    if STATE.emergency_stop:
+        raise HTTPException(status_code=409, detail="Global Emergency Stop is currently ON.")
+
+    sc = SCANNERS.get(str(sig["symbol"]))
+    cur_px = sc.status.last_price if sc is not None else None
+    ok, err_reason = validate_pending_approval(sig, cur_px)
+    if not ok:
+        sig["status"] = "EXPIRED"
+        raise HTTPException(status_code=409, detail=err_reason or "Optimal entry window closed.")
+
+    risk_mult = LEARNER.risk_multiplier_for(str(sig["symbol"]))
+    tp1_r = float(sig.get("tp1_r", 1.0))
+    tp2_r = float(sig.get("tp2_r", 2.0))
+
+    if user.get("role") == "owner":
+        owner_risk_pct = _get_owner_risk_pct()
+        live_book = await EXECUTOR.get_demo_trades(limit=25)
+        allow_real = STATE.trading_account_mode == "real"
+        owner_acc = _get_owner_deriv_client().get_active_account(
+            account_mode=STATE.trading_account_mode, allow_real=allow_real
+        )
+        allowed, risk_reason, _ = _check_live_risk_guardian(
+            "owner", float(owner_acc.get("balance", 0.0)), live_book.get("open_trades", []), str(sig["symbol"]), risk_pct=owner_risk_pct
+        )
+        if not allowed:
+            raise HTTPException(status_code=409, detail=risk_reason)
+        risk_usd = round(max(1.0, float(owner_acc["balance"]) * (owner_risk_pct / 100.0) * risk_mult), 2)
+        EXECUTOR.client = _get_owner_deriv_client()
+        EXECUTOR.set_account_mode(STATE.trading_account_mode, allow_real=allow_real)
+        recs = await EXECUTOR.execute_split_trade(
+            symbol=str(sig["symbol"]),
+            direction=str(sig["direction"]),
+            total_risk_usd=risk_usd,
+            tp1_r=tp1_r,
+            tp2_r=tp2_r,
+        )
+        for rec in recs:
+            if rec.get("contract_id") is not None:
+                LEARNER.dna_recorder.record_entry(
+                    contract_id=rec["contract_id"],
+                    symbol=str(sig["symbol"]),
+                    direction=str(sig["direction"]),
+                    stake_usd=float(rec.get("buy_price", risk_usd)),
+                    tp_usd=float(rec.get("take_profit_usd", risk_usd * tp2_r)),
+                    ticket_role="APPROVED_TRAILING_STOP",
+                    dna_context=sig.get("dna_ctx"),
+                )
+        sig["status"] = "EXECUTED"
+        _DERIV_TRADES_CACHE["ts"] = 0.0
+        _DERIV_ACC_CACHE["ts"] = 0.0
+        return {"status": "EXECUTED", "signal_id": signal_id, "execution": recs[0] if recs else None}
+
+    # Invited friend approval: executes strictly on their own Demo account (max 1.0% risk)
+    creds = AUTH_STORE.get_user_broker_credentials(uid)
+    if not creds or not creds.get("deriv_pat") or not creds.get("deriv_app_id"):
+        raise HTTPException(status_code=400, detail="Please connect your Deriv Demo account first.")
+    f_client = DerivDemoClient(
+        env={
+            "DERIV_API_BASE": "https://api.derivws.com/trading/v1/options",
+            "DERIV_PAT": creds["deriv_pat"],
+            "DERIV_APP_ID": creds["deriv_app_id"],
+            "DERIV_ACCOUNT_MODE": "demo",
+        }
+    )
+    f_exec = DerivDemoExecutor(demo_client=f_client, account_mode="demo", allow_real=False)
+    try:
+        f_accounts = f_client.get_accounts()
+        target_acc = next((a for a in f_accounts if a.get("account_id") == user.get("deriv_account_id")), None)
+        if not target_acc or str(target_acc.get("account_type", "")).lower() != "demo":
+            raise HTTPException(status_code=400, detail="Deriv Demo account not found or disconnected.")
+        f_bal = float(target_acc.get("balance", 0.0))
+        f_book = await f_exec.get_demo_trades(limit=10)
+        f_risk_pct = min(1.0, max(0.25, float(user.get("risk_pct", 0.5))))
+        f_allowed, f_reason, _ = _check_live_risk_guardian(
+            f"friend:{uid}", f_bal, f_book.get("open_trades", []), str(sig["symbol"]), risk_pct=f_risk_pct
+        )
+        if not f_allowed:
+            raise HTTPException(status_code=409, detail=f_reason)
+        f_risk = round(max(1.0, f_bal * (f_risk_pct / 100.0) * risk_mult), 2)
+        recs = await f_exec.execute_split_trade(
+            symbol=str(sig["symbol"]),
+            direction=str(sig["direction"]),
+            total_risk_usd=f_risk,
+            tp1_r=tp1_r,
+            tp2_r=tp2_r,
+        )
+        sig["status"] = "EXECUTED"
+        return {"status": "EXECUTED", "signal_id": signal_id, "execution": recs[0] if recs else None}
+    finally:
+        await f_exec.close()
 
 
 @app.post("/api/me/broker")
@@ -1835,29 +2091,40 @@ def get_live_scanner_status(symbol: str = "R_25") -> dict[str, Any]:
 
 
 @app.get("/api/live/analysis")
-def get_live_analysis(symbol: str = "R_25") -> dict[str, Any]:
+def get_live_analysis(request: Request, symbol: str = "R_25") -> dict[str, Any]:
     sc = SCANNERS.get(symbol) or next(iter(SCANNERS.values()), None)
     if sc is None:
         return {"warmed_up": False, "liquidity_pools": [], "analysis_log": []}
     snap = sc.get_analysis_snapshot()
-    # Merge recent trace events across all active scanners sorted by time desc
-    merged_logs: list[dict[str, Any]] = []
-    for sym, s in SCANNERS.items():
-        for ev in s.analysis_log[:10]:
-            merged_logs.append({**ev, "symbol": sym})
-    merged_logs.sort(key=lambda x: x.get("time", ""), reverse=True)
-    snap["analysis_log"] = merged_logs[:25]
+    user = _get_current_user(request)
+    is_owner_req = (not AUTH_STORE.has_owner()) or (user is not None and user.get("role") == "owner")
+    if is_owner_req:
+        merged_logs: list[dict[str, Any]] = []
+        for sym, s in SCANNERS.items():
+            for ev in s.analysis_log[:10]:
+                merged_logs.append({**ev, "symbol": sym})
+        merged_logs.sort(key=lambda x: x.get("time", ""), reverse=True)
+        snap["analysis_log"] = merged_logs[:25]
+    else:
+        snap["analysis_log"] = []
     return snap
 
 
 @app.post("/api/signal/action")
-async def act_on_signal(req: SignalActionRequest) -> dict[str, Any]:
+async def act_on_signal(req: SignalActionRequest, request: Request) -> dict[str, Any]:
+    _require_owner(request)
     if STATE.pending_signal is None:
         raise HTTPException(status_code=404, detail="NO_ACTIVE_SIGNAL")
     if req.action == "APPROVE":
         if STATE.emergency_stop:
             raise HTTPException(status_code=409, detail="EMERGENCY_STOP_ACTIVE")
         sig = STATE.pending_signal
+        sc = SCANNERS.get(str(sig["symbol"]))
+        cur_px = sc.status.last_price if sc is not None else None
+        ok_win, win_err = validate_pending_approval(sig, cur_px)
+        if not ok_win:
+            STATE.pending_signal["status"] = f"EXPIRED ({win_err})"
+            raise HTTPException(status_code=409, detail=win_err)
         now_utc_hour = datetime.now(tz=timezone.utc).hour
         blocked, block_reason = LEARNER.should_block_signal(
             sig["symbol"], sig["direction"], now_utc_hour
@@ -2042,7 +2309,8 @@ def _build_plain_english_playbook(attribution: dict[str, Any], profiles: dict[st
 
 
 @app.get("/api/learning/report")
-def get_learning_report() -> dict[str, Any]:
+def get_learning_report(request: Request) -> dict[str, Any]:
+    _require_owner(request)
     cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
     trades = collect_trade_history()
     attribution = analyze_trades(trades)
@@ -2315,7 +2583,8 @@ def _build_simulator_for_request(req: BacktestRunRequest, cfg) -> tuple[Backtest
 
 
 @app.post("/api/backtest/run")
-async def run_backtest_api(req: BacktestRunRequest) -> dict[str, Any]:
+async def run_backtest_api(req: BacktestRunRequest, request: Request) -> dict[str, Any]:
+    _require_owner(request)
     cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
     if req.symbol not in cfg.symbols:
         raise HTTPException(status_code=400, detail=f"Unsupported symbol: {req.symbol}")
@@ -2349,8 +2618,9 @@ async def run_backtest_api(req: BacktestRunRequest) -> dict[str, Any]:
 
 
 @app.post("/api/backtest/stream")
-async def stream_backtest_api(req: BacktestRunRequest) -> StreamingResponse:
+async def stream_backtest_api(req: BacktestRunRequest, request: Request) -> StreamingResponse:
     """Stream real-time fetch + bar-by-bar backtest progress as Server-Sent Events (SSE)."""
+    _require_owner(request)
     cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
     if req.symbol not in cfg.symbols:
         raise HTTPException(status_code=400, detail=f"Unsupported symbol: {req.symbol}")

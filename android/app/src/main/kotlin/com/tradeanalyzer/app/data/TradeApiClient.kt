@@ -338,14 +338,48 @@ class TradeApiClient(
     suspend fun updateMySettings(
         active: Boolean? = null,
         riskPct: Double? = null,
+        executionMode: String? = null,
         telegramChatId: String? = null,
     ): UserProfile = withContext(Dispatchers.IO) {
         val body = JSONObject()
         if (active != null) body.put("active", active)
         if (riskPct != null) body.put("risk_pct", riskPct)
+        if (executionMode != null) body.put("execution_mode", executionMode)
         if (telegramChatId != null) body.put("telegram_chat_id", telegramChatId)
         val j = postJson("/api/me/settings", body)
         parseUser(j.optJSONObject("user")) ?: throw IOException("Could not update settings")
+    }
+
+    suspend fun getMyPendingSignals(): List<PendingSignalItem> = withContext(Dispatchers.IO) {
+        val j = getJson("/api/me/pending-signals")
+        val arr = j.optJSONArray("pending_signals") ?: return@withContext emptyList()
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            PendingSignalItem(
+                id = o.optString("id"),
+                symbol = o.optString("symbol"),
+                direction = o.optString("direction"),
+                entry = o.optDouble("entry"),
+                stopLoss = o.optDouble("stop_loss"),
+                tp1 = o.optDouble("tp1"),
+                tp2 = o.optDouble("tp2"),
+                tp2R = o.optDouble("tp2_r", 2.0),
+                score = o.optInt("score", 80),
+                reason = o.optString("reason"),
+                secondsRemaining = o.optInt("seconds_remaining", 0),
+                currentPrice = if (o.isNull("current_price")) null else o.optDouble("current_price"),
+                entryStillValid = o.optBoolean("entry_still_valid", true),
+                invalidReason = o.optString("invalid_reason").ifBlank { null },
+            )
+        }
+    }
+
+    suspend fun actOnPendingSignal(signalId: String, action: String): String = withContext(Dispatchers.IO) {
+        val j = postJson(
+            "/api/me/pending-signals/$signalId/action",
+            JSONObject().put("action", action)
+        )
+        j.optString("status", action)
     }
 
     suspend fun connectMyBroker(pat: String, appId: String, mode: String): UserProfile = withContext(Dispatchers.IO) {
