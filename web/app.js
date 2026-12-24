@@ -957,7 +957,7 @@ function computeLocalRiskShield(balance, riskPct, riskMode, riskUsd, role, targe
   const clampedPct = Math.round(Math.max(0.25, Math.min(maxPct, Number(riskPct || 0.5))) * 100) / 100;
   const reqUsd = Math.round(Math.max(0, Number(riskUsd || 0)) * 100) / 100;
   const rr = Math.round(Math.max(1.5, Math.min(4.0, Number(targetRr || 2.0))) * 100) / 100;
-  const momentumWatchR = Math.round(Math.max(1.15, rr * 0.75) * 100) / 100;
+  const momentumWatchR = Math.round(Math.max(1.05, rr * 0.70) * 100) / 100;
   const maxFixedUsd = bal > 0 ? Math.round(Math.max(1, bal * 0.06) * 100) / 100 : Math.max(1, reqUsd || 1);
 
   let actualUsd = 1.0;
@@ -1345,8 +1345,8 @@ async function loadDerivTrades(forceRefresh = false) {
         const entryStr = t.entry_spot != null ? Number(t.entry_spot).toFixed(dec) : "—";
         const curStr = t.current_spot != null ? Number(t.current_spot).toFixed(dec) : "—";
         const pnlCls = t.profit >= 0 ? "mt5-pos" : "mt5-neg";
-        const armR = Number(t.trailing_arm_r || 0.55);
-        const guardR = Number(t.momentum_guard_r || 0.75);
+        const armR = Number(t.trailing_arm_r || 1.40);
+        const guardR = Number(t.momentum_guard_r || 1.40);
         const trailLine = t.trailing_active && t.trailing_floor_usd != null
           ? `<div class="mt5-row-sub mono mt5-pos">Trailing Floor Locked: +$${Number(t.trailing_floor_usd).toFixed(2)} (Peak +$${Number(t.trailing_peak_usd || 0).toFixed(2)})${t.momentum_guard_active ? " · Momentum Guard ON" : ""}</div>`
           : `<div class="mt5-row-sub mono">Break-Even locks at +$${(t.buy_price * armR).toFixed(2)} (+${armR}R) · Momentum Guard at +$${(t.buy_price * guardR).toFixed(2)} (+${guardR}R)</div>`;

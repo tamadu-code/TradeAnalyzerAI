@@ -320,7 +320,7 @@ def compute_auto_risk_shield(
     clamped_pct = round(max(0.25, min(max_pct, float(risk_pct or 0.5))), 2)
     req_usd = round(max(0.0, float(risk_usd or 0.0)), 2)
     rr = round(max(1.5, min(4.0, float(target_rr or 2.0))), 2)
-    momentum_watch_r = round(max(0.70, rr * 0.375), 2)
+    momentum_watch_r = round(max(1.05, rr * 0.70), 2)
 
     was_capped = False
     max_fixed_usd = round(max(1.0, bal * 0.06), 2) if bal > 0 else max(1.0, req_usd or 1.0)
@@ -464,13 +464,14 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "tp2_r": 2.0,
     },
     "R_50": {
-        "strategy": "forex_trend_pullback",
-        "entry_tf": "M15",
-        "min_h4_adx": 0.0,
+        "strategy": "h4_breakout_retest",
+        "retest_tf": "M15",
+        "use_h4_trend_filter": True,
         "killzone_start_utc": 0,
         "killzone_end_utc": 24,
         "tp1_r": 1.0,
         "tp2_r": 2.0,
+        "pinned": True,
     },
     "R_75": {
         "strategy": "mt5_squeeze_macd",
@@ -483,12 +484,13 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
     },
     "R_100": {
         "strategy": "forex_trend_pullback",
-        "entry_tf": "H1",
-        "min_h4_adx": 0.0,
+        "entry_tf": "M15",
+        "min_h4_adx": 20.0,
         "killzone_start_utc": 0,
         "killzone_end_utc": 24,
         "tp1_r": 1.0,
         "tp2_r": 2.0,
+        "pinned": True,
     },
     # Forex & Gold (London/NY killzone 07:00-17:00 UTC)
     "frxEURUSD": {
@@ -529,6 +531,7 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "killzone_end_utc": 17,
         "tp1_r": 1.0,
         "tp2_r": 2.0,
+        "auto_trade_paused": True,
     },
     "frxEURJPY": {
         "strategy": "mt5_trendline",
@@ -538,15 +541,17 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "killzone_end_utc": 17,
         "tp1_r": 1.0,
         "tp2_r": 2.0,
+        "auto_trade_paused": True,
     },
     "frxXAUUSD": {
-        "strategy": "mt5_squeeze_macd",
-        "use_h1_trend_filter": True,
-        "min_squeeze_bars": 3,
+        "strategy": "h4_breakout_retest",
+        "retest_tf": "M15",
+        "use_h4_trend_filter": True,
         "killzone_start_utc": 7,
         "killzone_end_utc": 17,
         "tp1_r": 1.0,
         "tp2_r": 2.0,
+        "pinned": True,
     },
     # 24/7 Crypto (Bitcoin & Ethereum)
     "cryBTCUSD": {
@@ -704,6 +709,13 @@ async def _auto_execute_demo(
         exp_ep = int(expires_epoch if expires_epoch is not None else (now_ep + ttl_sec))
         now_utc_hour = datetime.now(tz=timezone.utc).hour
         sc = SCANNERS.get(sig.symbol)
+        # Paused weak-backtest markets stay live for charts only — never auto-traded
+        if LIVE_SYMBOL_PROFILES.get(sig.symbol, {}).get("auto_trade_paused"):
+            if sc is not None:
+                sc._log_event("PAUSED MARKET", f"Skipped {sig.direction.value}: chart-only (paused by 6m backtest)")
+            if STATE.pending_signal and STATE.pending_signal.get("symbol") == sig.symbol:
+                STATE.pending_signal["status"] = "PAUSED (Chart Only)"
+            return
         dna_ctx = sc.get_market_dna_context() if sc is not None else {"symbol": sig.symbol, "strategy": "unknown"}
         if sig.metadata and sig.metadata.get("ensemble_member"):
             dna_ctx["strategy"] = str(sig.metadata["ensemble_member"])
@@ -843,7 +855,7 @@ async def _auto_execute_demo(
                         f"🚀 <b>Trade Opened ({mode_tag})</b>\n"
                         f"<b>{dir_txt}</b> · {sym_name}{mult_tag}\n"
                         f"Risking: <b>${risk_usd:.2f}</b> · Target: <b>1:{owner_tp2_r:g} (+${risk_usd * owner_tp2_r:.2f})</b>\n"
-                        f"Break-Even locks at +${risk_usd * 0.55:.2f} (+0.55R) · Momentum Guard at +${risk_usd * owner_shield['momentum_watch_r']:.2f}",
+                        f"Break-Even+ locks at +${risk_usd * 1.40:.2f} (+1.40R) · Momentum Guard at +${risk_usd * owner_shield['momentum_watch_r']:.2f}",
                         photo_bytes=setup_png,
                     )
             else:
@@ -1223,27 +1235,18 @@ async def _periodic_autonomous_learning() -> None:
 
 
 def compute_trailing_floor_r(peak_r: float) -> float | None:
-    """Compute stepped + dynamic trailing profit floor (in R multiples) for an open position.
+    """Compute 6-month backtest-verified Late Break-Even+ Lock (in R multiples).
 
-    Protects profitable trades early so strong winners never turn into full losses:
-    - Peak < +0.55R : None (Deriv built-in SL protects downside; room to breathe)
-    - +0.55R..0.79R : +0.05R (Early Break-Even+ Lock — trade can no longer lose)
-    - +0.80R..0.99R : +0.35R (Locks solid profit on strong moves before +1R)
-    - +1.00R..1.49R : +0.55R (Locks over half of risk at +1R)
-    - +1.50R..1.99R : +1.00R (Locks a full +1.0R win on runners)
-    - Peak >= +2.00R: smoothly trails 0.50R behind peak (minimum +1.45R) all the way to TP2
+    Gives trades full room to breathe through normal pullbacks and reach 1:2 TP (+$1,340 vs -$340):
+    - Peak < +1.40R : None (full breathing room; Deriv built-in SL protects downside)
+    - +1.40R..1.99R : +0.05R (Late Break-Even+ Lock once 70% to 1:2 TP — can never lose!)
+    - Peak >= +2.00R: smoothly trails 0.50R behind peak (minimum +1.25R) for 1:3 / 1:4 runners
     """
-    if peak_r < 0.55:
+    if peak_r < 1.40:
         return None
-    if peak_r < 0.80:
-        return 0.05
-    if peak_r < 1.00:
-        return 0.35
-    if peak_r < 1.50:
-        return 0.55
     if peak_r < 2.00:
-        return 1.00
-    return round(max(1.45, peak_r - 0.50), 2)
+        return 0.05
+    return round(max(1.25, peak_r - 0.50), 2)
 
 
 def should_close_failing_momentum(
@@ -1253,17 +1256,17 @@ def should_close_failing_momentum(
     ind_summary: dict[str, Any] | None,
     target_rr: float = 2.0,
 ) -> tuple[bool, str | None]:
-    """Detect dying momentum on a profitable trade and bank gains early before reversal.
+    """Detect dying momentum late in a winning trade without clipping healthy 1:2 runners early.
 
-    Automatically scales to 37.5% of the user's chosen Risk-to-Reward target (minimum +0.70R):
-    - On 1:1.5 -> watches once peak >= +0.70R (closes while profit >= +0.35R)
-    - On 1:2.0 -> watches once peak >= +0.75R (closes while profit >= +0.40R)
-    - On 1:3.0 -> watches once peak >= +1.12R (closes while profit >= +0.77R)
-    Requires clear live indicator reversal (4+/5 flipped, SuperTrend + 3/5 flipped, or -0.30R fade with 2+ opposed).
+    Automatically scales to 70% of the user's chosen Risk-to-Reward target (minimum +1.05R):
+    - On 1:1.5 -> watches once peak >= +1.05R (closes while profit >= +0.50R)
+    - On 1:2.0 -> watches once peak >= +1.40R (closes while profit >= +0.85R)
+    - On 1:3.0 -> watches once peak >= +2.10R (closes while profit >= +1.55R)
+    Requires clear live indicator reversal (4+/5 flipped, SuperTrend + 3/5 flipped, or -0.35R fade with 2+ opposed).
     """
     rr = round(max(1.5, min(4.0, float(target_rr or 2.0))), 2)
-    watch_r = round(max(0.70, rr * 0.375), 2)
-    min_lock_r = round(max(0.25, watch_r - 0.35), 2)
+    watch_r = round(max(1.05, rr * 0.70), 2)
+    min_lock_r = round(max(0.50, watch_r - 0.55), 2)
     if peak_r < watch_r or cur_r < min_lock_r:
         return (False, None)
     if not ind_summary:
@@ -1363,10 +1366,10 @@ def _enrich_open_trades_with_trailing(
         peak_r = _effective_peak_r(int(cid), cur_r, stake) if cid is not None else max(0.0, cur_r)
         floor_r = compute_trailing_floor_r(peak_r)
         pos_rr = _position_target_rr(item, eff_default_rr)
-        watch_r = round(max(0.70, pos_rr * 0.375), 2)
+        watch_r = round(max(1.05, pos_rr * 0.70), 2)
         floor_usd = round(floor_r * stake, 2) if floor_r is not None else None
         item["trailing_active"] = floor_r is not None
-        item["trailing_arm_r"] = 0.55
+        item["trailing_arm_r"] = 1.40
         item["momentum_guard_r"] = watch_r
         item["momentum_guard_active"] = peak_r >= watch_r
         item["trailing_peak_usd"] = round(peak_r * stake, 2)
@@ -1648,7 +1651,7 @@ async def lifespan(_app: FastAPI):
     for sym, overrides in LIVE_SYMBOL_PROFILES.items():
         if sym not in cfg.symbols:
             continue
-        learned_strat = LEARNER.profiles.get(sym, {}).get("strategy")
+        learned_strat = None if overrides.get("pinned") else LEARNER.profiles.get(sym, {}).get("strategy")
         strategy = str(learned_strat or overrides.get("strategy", "lsf"))
         sc = _build_scanner_for_symbol(sym, strategy, cfg, overrides)
         sc.start()

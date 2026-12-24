@@ -632,16 +632,16 @@ def test_plain_english_trade_diagnosis_dna_and_fallback(tmp_path: Path) -> None:
 def test_smooth_stepped_trailing_stop_floor_tiers() -> None:
     from src.api.server import compute_trailing_floor_r
 
+    # Below +1.40R -> None (full breathing room to reach 1:2 TP without early clipping)
     assert compute_trailing_floor_r(0.0) is None
-    assert compute_trailing_floor_r(0.50) is None
-    assert compute_trailing_floor_r(0.55) == 0.05
-    assert compute_trailing_floor_r(0.75) == 0.05
-    assert compute_trailing_floor_r(0.80) == 0.35
-    assert compute_trailing_floor_r(0.91) == 0.35
-    assert compute_trailing_floor_r(1.00) == 0.55
-    assert compute_trailing_floor_r(1.45) == 0.55
-    assert compute_trailing_floor_r(1.50) == 1.00
-    assert compute_trailing_floor_r(1.95) == 1.00
+    assert compute_trailing_floor_r(0.55) is None
+    assert compute_trailing_floor_r(1.00) is None
+    assert compute_trailing_floor_r(1.39) is None
+    # +1.40R..1.99R -> Late Break-Even+ Lock (+0.05R) so near-winners never turn into losses
+    assert compute_trailing_floor_r(1.40) == 0.05
+    assert compute_trailing_floor_r(1.75) == 0.05
+    assert compute_trailing_floor_r(1.99) == 0.05
+    # >= +2.00R -> smoothly trails 0.50R behind peak for 1:3 / 1:4 runners
     assert compute_trailing_floor_r(2.00) == 1.50
     assert compute_trailing_floor_r(2.80) == 2.30
 
@@ -718,7 +718,7 @@ def test_auto_risk_shield_fixed_usd_and_pct_modes() -> None:
     assert s50["max_drawdown_kill_usd"] == 15.0
     assert s50["max_open_trades"] == 2
     assert s50["default_target_usd"] == 6.0
-    assert s50["momentum_watch_usd"] == 2.25
+    assert s50["momentum_watch_usd"] == 4.2
     assert s50["high_risk_warning"] is not None
 
     # 2. $50 account requesting $20 fixed -> dynamically capped at 6% ($3.00)
@@ -743,22 +743,22 @@ def test_auto_risk_shield_fixed_usd_and_pct_modes() -> None:
     assert s1000["max_open_trades"] == 5
 
 
-def test_failing_momentum_profit_exit_activates_early_at_0_75r() -> None:
+def test_failing_momentum_profit_exit_activates_late_at_1_40r() -> None:
     from src.api.server import should_close_failing_momentum
 
     bearish_ind = {"total_votes": 5, "bull_votes": 1, "bear_votes": 4, "supertrend": "DOWN"}
     bullish_ind = {"total_votes": 5, "bull_votes": 4, "bear_votes": 1, "supertrend": "UP"}
 
-    # Below +0.75R on 1:2 -> does NOT panic prematurely
-    close_early, _ = should_close_failing_momentum(cur_r=0.55, peak_r=0.65, direction="LONG", ind_summary=bearish_ind)
+    # Below +1.40R on 1:2 -> does NOT clip runners early!
+    close_early, _ = should_close_failing_momentum(cur_r=1.05, peak_r=1.20, direction="LONG", ind_summary=bearish_ind)
     assert close_early is False
 
-    # Above +0.75R with strong trend still intact -> let runner continue to 1:2!
-    close_ok, _ = should_close_failing_momentum(cur_r=0.90, peak_r=0.95, direction="LONG", ind_summary=bullish_ind)
+    # Above +1.40R with strong trend still intact -> let runner continue to 1:2!
+    close_ok, _ = should_close_failing_momentum(cur_r=1.50, peak_r=1.60, direction="LONG", ind_summary=bullish_ind)
     assert close_ok is False
 
-    # Above +0.75R (e.g. +0.85R peak) and 4/5 indicators collapse -> bank profit before reversal!
-    close_mom, reason = should_close_failing_momentum(cur_r=0.65, peak_r=0.85, direction="LONG", ind_summary=bearish_ind)
+    # Above +1.40R (e.g. +1.55R peak) and 4/5 indicators collapse -> bank profit before reversal!
+    close_mom, reason = should_close_failing_momentum(cur_r=1.20, peak_r=1.55, direction="LONG", ind_summary=bearish_ind)
     assert close_mom is True
     assert reason is not None and "collapsed" in reason.lower()
 
@@ -785,31 +785,38 @@ def test_auth_store_persists_risk_mode_and_fixed_usd(tmp_path: Path) -> None:
 
 
 def test_custom_target_rr_scales_shield_and_momentum_guard() -> None:
-    from src.api.server import compute_auto_risk_shield, should_close_failing_momentum
+    from src.api.server import LIVE_SYMBOL_PROFILES, compute_auto_risk_shield, should_close_failing_momentum
 
-    # Custom 1:3 on $100 risking $2 -> $6 target, Momentum Guard arms at 37.5% = +1.12R ($2.25)
+    # Custom 1:3 on $100 risking $2 -> $6 target, Momentum Guard arms at 70% = +2.10R ($4.20)
     s3 = compute_auto_risk_shield(balance=100.0, risk_pct=2.0, risk_mode="pct", role="owner", target_rr=3.0)
     assert s3["target_rr"] == 3.0
     assert s3["default_target_usd"] == 6.0
-    assert s3["momentum_watch_r"] == 1.12
-    assert s3["momentum_watch_usd"] == 2.24
+    assert s3["momentum_watch_r"] == 2.10
+    assert s3["momentum_watch_usd"] == 4.20
 
-    # Custom 1:1.5 on $100 risking $2 -> $3 target, Momentum Guard arms at +0.70R ($1.40)
+    # Custom 1:1.5 on $100 risking $2 -> $3 target, Momentum Guard arms at 70% = +1.05R ($2.10)
     s15 = compute_auto_risk_shield(balance=100.0, risk_pct=2.0, risk_mode="pct", role="owner", target_rr=1.5)
     assert s15["target_rr"] == 1.5
     assert s15["default_target_usd"] == 3.0
-    assert s15["momentum_watch_r"] == 0.70
+    assert s15["momentum_watch_r"] == 1.05
 
     bearish_ind = {"total_votes": 5, "bull_votes": 1, "bear_votes": 4, "supertrend": "DOWN"}
-    # On 1:3, peak +0.95R is BELOW +1.12R -> does NOT close early
-    c_early, _ = should_close_failing_momentum(cur_r=0.85, peak_r=0.95, direction="LONG", ind_summary=bearish_ind, target_rr=3.0)
+    # On 1:3, peak +1.80R is BELOW +2.10R -> does NOT close early
+    c_early, _ = should_close_failing_momentum(cur_r=1.60, peak_r=1.80, direction="LONG", ind_summary=bearish_ind, target_rr=3.0)
     assert c_early is False
-    # On 1:3, peak +1.25R / cur +1.05R with 4/5 flipped -> closes in profit!
-    c_hit, _ = should_close_failing_momentum(cur_r=1.05, peak_r=1.25, direction="LONG", ind_summary=bearish_ind, target_rr=3.0)
+    # On 1:3, peak +2.25R / cur +1.90R with 4/5 flipped -> closes in profit!
+    c_hit, _ = should_close_failing_momentum(cur_r=1.90, peak_r=2.25, direction="LONG", ind_summary=bearish_ind, target_rr=3.0)
     assert c_hit is True
-    # On 1:1.5, peak +0.75R / cur +0.55R with 4/5 flipped -> closes in profit!
-    c_fast, _ = should_close_failing_momentum(cur_r=0.55, peak_r=0.75, direction="LONG", ind_summary=bearish_ind, target_rr=1.5)
+    # On 1:1.5, peak +1.15R / cur +0.85R with 4/5 flipped -> closes in profit!
+    c_fast, _ = should_close_failing_momentum(cur_r=0.85, peak_r=1.15, direction="LONG", ind_summary=bearish_ind, target_rr=1.5)
     assert c_fast is True
+
+    # Verified 6m OOS strategy upgrades & paused JPY crosses
+    assert LIVE_SYMBOL_PROFILES["R_50"]["strategy"] == "h4_breakout_retest"
+    assert LIVE_SYMBOL_PROFILES["frxXAUUSD"]["strategy"] == "h4_breakout_retest"
+    assert LIVE_SYMBOL_PROFILES["R_100"]["entry_tf"] == "M15"
+    assert LIVE_SYMBOL_PROFILES["frxEURJPY"].get("auto_trade_paused") is True
+    assert LIVE_SYMBOL_PROFILES["frxGBPJPY"].get("auto_trade_paused") is True
 
 
 def test_dynamic_multiplier_matching_and_rate_limit_safe_polling(tmp_path: Path) -> None:
@@ -836,14 +843,14 @@ def test_dynamic_multiplier_matching_and_rate_limit_safe_polling(tmp_path: Path)
     try:
         dna = TradeDNARecorder(store_path=tmp_path / "restart_dna.json")
         dna.record_entry(contract_id=77701, symbol="frxXAUUSD", direction="SHORT", stake_usd=100.0, tp_usd=200.0)
-        dna.update_open_excursion(77701, 88.0)  # +0.88R peak persisted to disk
+        dna.update_open_excursion(77701, 152.0)  # +1.52R peak persisted to disk
         srv.LEARNER.dna_recorder = dna
         srv._PROFIT_LOCK_PEAKS.pop(77701, None)  # simulate fresh container restart (empty RAM)
 
-        # Even if current profit dropped to +0.30R during restart, recovered peak is +0.88R -> floor +0.35R!
+        # Even if current profit dropped to +0.30R during restart, recovered peak is +1.52R -> floor +0.05R BE+!
         recovered = srv._effective_peak_r(77701, cur_r=0.30, stake=100.0)
-        assert recovered == 0.88
-        assert srv.compute_trailing_floor_r(recovered) == 0.35
+        assert recovered == 1.52
+        assert srv.compute_trailing_floor_r(recovered) == 0.05
     finally:
         srv.LEARNER.dna_recorder = orig_dna
         srv._PROFIT_LOCK_PEAKS.pop(77701, None)
