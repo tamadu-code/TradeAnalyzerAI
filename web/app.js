@@ -1274,15 +1274,16 @@ function renderState(state) {
       const tEl = document.getElementById("proBannerTitle");
       const iEl = document.getElementById("proBannerInfo");
       const lEl = document.getElementById("proBannerPayLink");
+      const cEl = document.getElementById("proBannerCommunityLink");
       if (tEl) tEl.textContent = `Upgrade to Pro (${offer.price_label || "$15 / month"})`;
       if (iEl) iEl.textContent = offer.payment_info || "";
       if (lEl) {
-        if (offer.payment_url) {
-          lEl.href = offer.payment_url;
-          lEl.style.display = "inline-flex";
-        } else {
-          lEl.style.display = "none";
-        }
+        if (offer.payment_url) { lEl.href = offer.payment_url; lEl.style.display = "inline-flex"; }
+        else { lEl.style.display = "none"; }
+      }
+      if (cEl) {
+        if (offer.community_url) { cEl.href = offer.community_url; cEl.style.display = "inline-flex"; }
+        else { cEl.style.display = "none"; }
       }
     }
   }
@@ -1292,6 +1293,8 @@ function renderState(state) {
   if (pInfoIn && document.activeElement !== pInfoIn && offer.payment_info != null) pInfoIn.value = offer.payment_info;
   const pUrlIn = document.getElementById("ownerProUrlInput");
   if (pUrlIn && document.activeElement !== pUrlIn && offer.payment_url != null) pUrlIn.value = offer.payment_url;
+  const pCommIn = document.getElementById("ownerCommunityUrlInput");
+  if (pCommIn && document.activeElement !== pCommIn && offer.community_url != null) pCommIn.value = offer.community_url;
 
   document.getElementById("membersList").innerHTML = state.members.length
     ? state.members
@@ -1432,6 +1435,19 @@ async function loadDerivTrades(forceRefresh = false) {
     latestClosedTrades = closed;
     updateSignalPriceLines();
     updateLiveEquityReadout();
+
+    // Practice Win -> Upgrade to Pro celebration nudge for Free users
+    const winNudgeEl = document.getElementById("proWinNudge");
+    if (winNudgeEl) {
+      const wins = closed.filter(t => Number(t.profit || 0) > 0);
+      const totalWon = wins.reduce((acc, t) => acc + Number(t.profit || 0), 0);
+      if (currentUser && currentUser.role !== "owner" && !currentUser.is_pro && wins.length > 0) {
+        winNudgeEl.style.display = "block";
+        winNudgeEl.textContent = `Nice win! Your Practice bot already booked +$${totalWon.toFixed(2)} across ${wins.length} winning trade${wins.length === 1 ? "" : "s"} — upgrade to Pro to run this exact bot 24/7 on your own Deriv account!`;
+      } else {
+        winNudgeEl.style.display = "none";
+      }
+    }
 
     document.getElementById("openCount").textContent = open.length;
     document.getElementById("closedCount").textContent = closed.length;
@@ -2655,6 +2671,7 @@ async function init() {
           price_label: (document.getElementById("ownerProPriceInput")?.value || "").trim(),
           payment_info: (document.getElementById("ownerProInfoInput")?.value || "").trim(),
           payment_url: (document.getElementById("ownerProUrlInput")?.value || "").trim(),
+          community_url: (document.getElementById("ownerCommunityUrlInput")?.value || "").trim(),
         }),
       });
       if (latestState) { latestState.pro_offer = r.pro_offer; renderState(latestState); }

@@ -668,13 +668,15 @@ class AuthStore:
     def get_pro_offer(self) -> dict[str, str]:
         default_price = "$15 / month"
         default_info = (
-            "Pay $15/month (or Naira equivalent) to unlock 24/7 Deriv Auto-Trading, "
-            "Telegram Live Alerts & Custom Risk Controls. Send your account email after payment for instant activation."
+            "Early-Bird Launch ($15/mo locked forever — regular $25/mo). "
+            "Option 1: Pay $15/mo (or Naira equivalent) & send your account email for instant Pro activation. "
+            "Option 2: Open & fund a Deriv account via 'Create Free Deriv' and send your Deriv ID + email to get your first 30 days of Pro FREE!"
         )
         return {
             "price_label": self.get_setting("pro_price_label", "").strip() or default_price,
             "payment_info": self.get_setting("pro_payment_info", "").strip() or default_info,
             "payment_url": self.get_setting("pro_payment_url", "").strip(),
+            "community_url": self.get_setting("pro_community_url", "").strip(),
         }
 
     def set_pro_offer(
@@ -682,6 +684,7 @@ class AuthStore:
         price_label: str | None = None,
         payment_info: str | None = None,
         payment_url: str | None = None,
+        community_url: str | None = None,
     ) -> dict[str, str]:
         if price_label is not None:
             self.set_setting("pro_price_label", price_label.strip() or "$15 / month")
@@ -689,6 +692,8 @@ class AuthStore:
             self.set_setting("pro_payment_info", payment_info.strip())
         if payment_url is not None:
             self.set_setting("pro_payment_url", payment_url.strip())
+        if community_url is not None:
+            self.set_setting("pro_community_url", community_url.strip())
         return self.get_pro_offer()
 
     # ── Built-In $10,000 Virtual Practice Wallet (for new users without a Deriv account yet) ──

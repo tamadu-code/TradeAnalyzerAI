@@ -498,14 +498,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateProOffer(priceLabel: String, paymentInfo: String, paymentUrl: String) {
+    fun updateProOffer(priceLabel: String, paymentInfo: String, paymentUrl: String, communityUrl: String = "") {
         if (_ui.value.isOffline) {
             _ui.update { it.copy(bannerMessage = "Reconnect to internet to save Pro offer.") }
             return
         }
         viewModelScope.launch {
             try {
-                val saved = api.updateProOffer(priceLabel, paymentInfo, paymentUrl)
+                val saved = api.updateProOffer(priceLabel, paymentInfo, paymentUrl, communityUrl)
                 _ui.update { it.copy(proOffer = saved, bannerMessage = "Saved Pro Plan price & payment info!") }
             } catch (e: Exception) {
                 _ui.update { it.copy(bannerMessage = "Could not save Pro offer: ${e.message}") }

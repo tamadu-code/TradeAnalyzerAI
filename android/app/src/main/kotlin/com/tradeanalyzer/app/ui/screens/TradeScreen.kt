@@ -228,6 +228,26 @@ fun TradeScreen(
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
                         )
+                        val practiceWins = state.closedTrades.filter { it.profit > 0.0 }
+                        if (practiceWins.isNotEmpty()) {
+                            val totalWon = practiceWins.sumOf { it.profit }
+                            Surface(
+                                color = c.mt5Green.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(5.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, c.mt5Green.copy(alpha = 0.4f), RoundedCornerShape(5.dp)),
+                            ) {
+                                Text(
+                                    text = "Nice win! Your Practice bot already booked +$${"%.2f".format(totalWon)} across ${practiceWins.size} winning trade${if (practiceWins.size == 1) "" else "s"} — upgrade to Pro to run this on your own Deriv account!",
+                                    color = c.mt5Green,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 16.sp,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
                         if (offer.paymentInfo.isNotBlank()) {
                             Text(
                                 text = offer.paymentInfo,
@@ -236,18 +256,48 @@ fun TradeScreen(
                                 lineHeight = 17.sp,
                             )
                         }
-                        if (offer.paymentUrl.isNotBlank()) {
-                            Button(
-                                onClick = {
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(offer.paymentUrl)))
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = c.mt5Green, contentColor = Color.White),
-                                shape = RoundedCornerShape(5.dp),
+                        if (offer.paymentUrl.isNotBlank() || offer.communityUrl.isNotBlank()) {
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("Upgrade / Pay Now", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                if (offer.paymentUrl.isNotBlank()) {
+                                    Button(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(offer.paymentUrl)))
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = c.mt5Green, contentColor = Color.White),
+                                        shape = RoundedCornerShape(5.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("Upgrade / Pay Now", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
+                                }
+                                if (offer.communityUrl.isNotBlank()) {
+                                    Surface(
+                                        color = c.surface,
+                                        shape = RoundedCornerShape(5.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .border(1.dp, c.mt5Blue.copy(alpha = 0.5f), RoundedCornerShape(5.dp))
+                                            .clickable {
+                                                runCatching {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(offer.communityUrl)))
+                                                }
+                                            },
+                                    ) {
+                                        Text(
+                                            text = "Join Community",
+                                            color = c.mt5Blue,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

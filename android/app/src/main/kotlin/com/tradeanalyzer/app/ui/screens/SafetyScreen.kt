@@ -74,7 +74,7 @@ fun SafetyScreen(
     onSwitchTradingAccountMode: (mode: String, confirmReal: Boolean) -> Unit,
     onSetRegistrationMode: (openSignup: Boolean, derivSignupUrl: String?) -> Unit = { _, _ -> },
     onSetMemberPlan: (memberId: String, plan: String, days: Int?) -> Unit = { _, _, _ -> },
-    onUpdateProOffer: (priceLabel: String, paymentInfo: String, paymentUrl: String) -> Unit = { _, _, _ -> },
+    onUpdateProOffer: (priceLabel: String, paymentInfo: String, paymentUrl: String, communityUrl: String) -> Unit = { _, _, _, _ -> },
     onStartDerivOAuth: (mode: String, onLaunchUrl: (String) -> Unit) -> Unit,
     onStartTelegramLink: (onLaunchUrl: (String) -> Unit) -> Unit = {},
     onSendTelegramTest: () -> Unit = {},
@@ -116,6 +116,7 @@ fun SafetyScreen(
     var proPriceInput by remember(state.proOffer.priceLabel) { mutableStateOf(state.proOffer.priceLabel) }
     var proInfoInput by remember(state.proOffer.paymentInfo) { mutableStateOf(state.proOffer.paymentInfo) }
     var proUrlInput by remember(state.proOffer.paymentUrl) { mutableStateOf(state.proOffer.paymentUrl) }
+    var proCommUrlInput by remember(state.proOffer.communityUrl) { mutableStateOf(state.proOffer.communityUrl) }
 
     val liveBal = if (state.account.connected && state.account.balance > 0.0) {
         state.account.balance
@@ -290,7 +291,14 @@ fun SafetyScreen(
 
                     // Personal Risk & Profit Goal Controls
                     item {
-                        Mt5SectionBar(title = "Personal Risk & Profit Goal")
+                        Mt5SectionBar(
+                            title = "Personal Risk & Profit Goal",
+                            trailing = if (user != null && !user.hasProAccess) {
+                                { Mt5TagPill(text = "PRO", color = c.amber) }
+                            } else {
+                                null
+                            },
+                        )
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -556,9 +564,10 @@ fun SafetyScreen(
                         Mt5SectionBar(
                             title = "Deriv Broker Connection",
                             trailing = {
+                                val lockedPro = user != null && !user.hasProAccess
                                 Mt5TagPill(
-                                    text = if (user?.brokerConnected == true) "LINKED" else "CONNECT",
-                                    color = if (user?.brokerConnected == true) c.mt5Green else c.amber,
+                                    text = if (lockedPro) "PRO" else if (user?.brokerConnected == true) "LINKED" else "CONNECT",
+                                    color = if (lockedPro) c.amber else if (user?.brokerConnected == true) c.mt5Green else c.amber,
                                 )
                             },
                         )
@@ -674,9 +683,10 @@ fun SafetyScreen(
                         Mt5SectionBar(
                             title = "Telegram Trade Alerts",
                             trailing = {
+                                val lockedPro = user != null && !user.hasProAccess
                                 Mt5TagPill(
-                                    text = if (tgLinked) "CONNECTED" else "NOT LINKED",
-                                    color = if (tgLinked) c.mt5Green else c.amber,
+                                    text = if (lockedPro) "PRO" else if (tgLinked) "CONNECTED" else "NOT LINKED",
+                                    color = if (lockedPro) c.amber else if (tgLinked) c.mt5Green else c.amber,
                                 )
                             },
                         )
@@ -891,8 +901,16 @@ fun SafetyScreen(
                                     shape = RoundedCornerShape(5.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
+                                OutlinedTextField(
+                                    value = proCommUrlInput,
+                                    onValueChange = { proCommUrlInput = it },
+                                    label = { Text("Community Group Link (Optional — Telegram / WhatsApp)") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(5.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                                 Button(
-                                    onClick = { onUpdateProOffer(proPriceInput.trim(), proInfoInput.trim(), proUrlInput.trim()) },
+                                    onClick = { onUpdateProOffer(proPriceInput.trim(), proInfoInput.trim(), proUrlInput.trim(), proCommUrlInput.trim()) },
                                     colors = ButtonDefaults.buttonColors(containerColor = c.mt5Blue, contentColor = Color.White),
                                     shape = RoundedCornerShape(5.dp),
                                     modifier = Modifier.fillMaxWidth(),

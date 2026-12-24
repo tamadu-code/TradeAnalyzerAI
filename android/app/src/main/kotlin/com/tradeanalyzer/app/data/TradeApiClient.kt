@@ -156,6 +156,7 @@ class TradeApiClient(
             priceLabel = o.optString("price_label", "$15 / month").ifBlank { "$15 / month" },
             paymentInfo = o.optString("payment_info", ""),
             paymentUrl = o.optString("payment_url", ""),
+            communityUrl = o.optString("community_url", ""),
         )
     }
 
@@ -202,12 +203,13 @@ class TradeApiClient(
             parseUser(j.optJSONObject("member"))
         }
 
-    suspend fun updateProOffer(priceLabel: String, paymentInfo: String, paymentUrl: String): ProOffer =
+    suspend fun updateProOffer(priceLabel: String, paymentInfo: String, paymentUrl: String, communityUrl: String = ""): ProOffer =
         withContext(Dispatchers.IO) {
             val payload = JSONObject()
                 .put("price_label", priceLabel)
                 .put("payment_info", paymentInfo)
                 .put("payment_url", paymentUrl)
+                .put("community_url", communityUrl)
             val j = postJson("/api/admin/pro-offer", payload)
             parseProOffer(j.optJSONObject("pro_offer"))
         }

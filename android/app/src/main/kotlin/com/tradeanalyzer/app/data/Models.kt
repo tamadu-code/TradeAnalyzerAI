@@ -31,8 +31,9 @@ data class UserProfile(
 
 data class ProOffer(
     val priceLabel: String = "$15 / month",
-    val paymentInfo: String = "Pay $15/month (or Naira equivalent) to unlock 24/7 Deriv Auto-Trading, Telegram Live Alerts & Custom Risk. Send your account email after payment for instant activation.",
+    val paymentInfo: String = "Early-Bird Launch ($15/mo locked forever — regular $25/mo). Option 1: Pay $15/mo (or Naira equivalent) & send your account email for instant Pro activation. Option 2: Open & fund a Deriv account via 'Create Free Deriv' and send your Deriv ID + email to get your first 30 days of Pro FREE!",
     val paymentUrl: String = "",
+    val communityUrl: String = "",
 )
 
 data class AuthStatus(

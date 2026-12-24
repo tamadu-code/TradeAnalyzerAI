@@ -2017,6 +2017,7 @@ class ProOfferUpdateRequest(BaseModel):
     price_label: str | None = Field(default=None, max_length=60)
     payment_info: str | None = Field(default=None, max_length=600)
     payment_url: str | None = Field(default=None, max_length=300)
+    community_url: str | None = Field(default=None, max_length=300)
 
 
 def _require_pro(user: dict[str, Any], feature: str = "this Pro feature") -> None:
@@ -2578,6 +2579,7 @@ def update_pro_offer(req: ProOfferUpdateRequest, request: Request) -> dict[str, 
         price_label=req.price_label,
         payment_info=req.payment_info,
         payment_url=req.payment_url,
+        community_url=req.community_url,
     )
     return {"pro_offer": offer}
 

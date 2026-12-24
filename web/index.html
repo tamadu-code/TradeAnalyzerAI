@@ -345,9 +345,11 @@
               </div>
               <span class="badge status">FREE PLAN</span>
             </div>
+            <div id="proWinNudge" style="display:none;background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.38);color:var(--green);border-radius:5px;padding:7px 10px;font-size:12px;font-weight:700;"></div>
             <div id="proBannerInfo" style="font-size:12px;color:var(--text);line-height:1.45;"></div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <a id="proBannerPayLink" href="#" target="_blank" rel="noopener" class="btn-primary sm" style="display:none;text-decoration:none;">Upgrade / Pay Now</a>
+              <a id="proBannerCommunityLink" href="#" target="_blank" rel="noopener" class="pill" style="display:none;text-decoration:none;">Join Community Group</a>
               <button type="button" class="pill" id="proCopyEmailBtn">Copy My Account Email</button>
             </div>
           </div>
@@ -901,6 +903,9 @@
                 <label style="font-size:12px;display:flex;flex-direction:column;gap:4px;">Payment / Contact Link (Optional — Paystack, WhatsApp, or Telegram URL)
                   <input type="text" id="ownerProUrlInput" placeholder="https://paystack.com/pay/... or https://wa.me/..." />
                 </label>
+                <label style="font-size:12px;display:flex;flex-direction:column;gap:4px;">Community Group Link (Optional — Telegram or WhatsApp Group)
+                  <input type="text" id="ownerCommunityUrlInput" placeholder="https://t.me/yourcommunity or https://chat.whatsapp.com/..." />
+                </label>
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
                   <button type="button" class="btn-primary sm" id="saveProOfferBtn">Save Pro Offer</button>
                   <span class="card-sub" id="proOfferFeedback" style="margin:0;"></span>
@@ -972,6 +977,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261224h"></script>
+  <script src="/static/app.js?v=20261224i"></script>
 </body>
 </html>
