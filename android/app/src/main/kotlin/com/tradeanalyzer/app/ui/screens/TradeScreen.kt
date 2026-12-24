@@ -499,7 +499,13 @@ fun TradeScreen(
                 items(state.openTrades, key = { it.contractId }) { trade ->
                     Mt5OpenPositionRow(
                         trade = trade,
-                        onOpenChart = { onOpenChart(trade.symbol) },
+                        isOwner = isOwner,
+                        isPro = user?.hasProAccess == true,
+                        onOpenChart = {
+                            if (trade.symbol != "PRO_SIGNAL" && trade.contractType != "MASKED") {
+                                onOpenChart(trade.symbol)
+                            }
+                        },
                         onClose = { onCloseTrade(trade.contractId) },
                     )
                     HorizontalDivider(color = c.border, thickness = 0.8.dp)
@@ -664,10 +670,13 @@ private fun PendingApprovalCard(
 @Composable
 private fun Mt5OpenPositionRow(
     trade: OpenTrade,
+    isOwner: Boolean = true,
+    isPro: Boolean = true,
     onOpenChart: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     val c = LocalBrandColors.current
+    val isMasked = trade.symbol == "PRO_SIGNAL" || trade.contractType.equals("MASKED", ignoreCase = true)
     val isBuy = trade.contractType.uppercase().contains("UP")
     val dirColor = if (isBuy) c.mt5Blue else c.mt5Red
     val pnlColor = if (trade.profit >= 0) c.mt5Blue else c.mt5Red
@@ -679,7 +688,7 @@ private fun Mt5OpenPositionRow(
         modifier = Modifier
             .fillMaxWidth()
             .background(c.bg)
-            .clickable { onOpenChart() }
+            .clickable(enabled = !isMasked) { onOpenChart() }
             .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -688,52 +697,91 @@ private fun Mt5OpenPositionRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+            if (isMasked) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Pro Signal Active",
+                        color = c.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Mt5TagPill(text = "LIVE PRACTICE", color = c.amber)
+                }
                 Text(
-                    text = "${spec.code},",
-                    color = c.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = "${if (isBuy) "buy" else "sell"} $${"%.2f".format(trade.buyPrice)}",
-                    color = dirColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                )
-                Text(
-                    text = "Chart →",
-                    color = c.mt5Blue,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            Text(
-                text = "$entryStr → $curStr  (${"%.1f".format(trade.profitPct)}%)",
-                color = c.textMuted,
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-            if (trade.trailingActive && trade.trailingFloorUsd != null) {
-                val guardTag = if (trade.momentumGuardActive) " · Momentum Guard ON" else ""
-                Text(
-                    text = "Trailing Floor: +$${"%.2f".format(trade.trailingFloorUsd)} (Peak +$${"%.2f".format(trade.trailingPeakUsd ?: 0.0)})$guardTag",
-                    color = c.mt5Green,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                )
-            } else {
-                Text(
-                    text = "Break-Even locks +$${"%.2f".format(trade.buyPrice * 1.40)} · Momentum Guard +$${"%.2f".format(trade.buyPrice * trade.momentumGuardR)}",
+                    text = "Market & entry reveal after 15m · Upgrade to Pro for instant Deriv auto-trades",
                     color = c.textMuted,
                     fontSize = 11.sp,
+                )
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "${spec.code},",
+                        color = c.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "${if (isBuy) "buy" else "sell"} $${"%.2f".format(trade.buyPrice)}",
+                        color = dirColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Text(
+                        text = "Chart →",
+                        color = c.mt5Blue,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Text(
+                    text = "$entryStr → $curStr  (${"%.1f".format(trade.profitPct)}%)",
+                    color = c.textMuted,
+                    fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
                 )
+                if (isOwner) {
+                    if (trade.trailingActive && trade.trailingFloorUsd != null) {
+                        val guardTag = if (trade.momentumGuardActive) " · Momentum Guard ON" else ""
+                        Text(
+                            text = "Trailing Floor: +$${"%.2f".format(trade.trailingFloorUsd)} (Peak +$${"%.2f".format(trade.trailingPeakUsd ?: 0.0)})$guardTag",
+                            color = c.mt5Green,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    } else {
+                        Text(
+                            text = "Break-Even locks +$${"%.2f".format(trade.buyPrice * 1.40)} · Momentum Guard +$${"%.2f".format(trade.buyPrice * trade.momentumGuardR)}",
+                            color = c.textMuted,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                } else if (isPro) {
+                    if (trade.trailingActive && trade.trailingFloorUsd != null) {
+                        Text(
+                            text = "Profit Locked: +$${"%.2f".format(trade.trailingFloorUsd)} · Trailing Stop ON",
+                            color = c.mt5Green,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    } else {
+                        Text(
+                            text = "Auto Profit-Protection Active",
+                            color = c.textMuted,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
             }
         }
 

@@ -1455,18 +1455,44 @@ async function loadDerivTrades(forceRefresh = false) {
     if (navBadge) navBadge.textContent = open.length;
 
     const openList = document.getElementById("openTradesList");
+    const isOwnerUser = !currentUser || currentUser.role === "owner";
+    const isProUser = isOwnerUser || Boolean(currentUser && currentUser.is_pro);
     openList.innerHTML = open.length
       ? open.map(t => {
+        const pnlCls = t.profit >= 0 ? "mt5-pos" : "mt5-neg";
+        if (t.contract_type === "MASKED" || t.symbol === "PRO_SIGNAL") {
+          const minsLeft = Math.max(1, Math.ceil(Number(t.masked_seconds_left || 60) / 60));
+          return `
+            <div class="mt5-row">
+              <div class="mt5-row-left">
+                <div class="mt5-row-top">
+                  <span class="mt5-row-sym">Pro Signal Active</span>
+                  <span class="badge status" style="margin-left:4px;">LIVE PRACTICE</span>
+                </div>
+                <div class="mt5-row-sub mono">Market &amp; entry unlock in ~${minsLeft}m (or upgrade to Pro for instant live Deriv auto-trades)</div>
+              </div>
+              <div class="mt5-row-right">
+                <div class="mt5-row-pnl mono ${pnlCls}">${t.profit >= 0 ? "+" : "-"}$${Math.abs(t.profit).toFixed(2)}</div>
+                <button type="button" class="pill danger" onclick="closeDemoTrade(${t.contract_id}, this)">Close</button>
+              </div>
+            </div>`;
+        }
         const isBuy = t.contract_type === "MULTUP";
         const dec = symbolDecimals(t.symbol);
         const entryStr = t.entry_spot != null ? Number(t.entry_spot).toFixed(dec) : "—";
         const curStr = t.current_spot != null ? Number(t.current_spot).toFixed(dec) : "—";
-        const pnlCls = t.profit >= 0 ? "mt5-pos" : "mt5-neg";
-        const armR = Number(t.trailing_arm_r || 1.40);
-        const guardR = Number(t.momentum_guard_r || 1.40);
-        const trailLine = t.trailing_active && t.trailing_floor_usd != null
-          ? `<div class="mt5-row-sub mono mt5-pos">Trailing Floor Locked: +$${Number(t.trailing_floor_usd).toFixed(2)} (Peak +$${Number(t.trailing_peak_usd || 0).toFixed(2)})${t.momentum_guard_active ? " · Momentum Guard ON" : ""}</div>`
-          : `<div class="mt5-row-sub mono">Break-Even locks at +$${(t.buy_price * armR).toFixed(2)} (+${armR}R) · Momentum Guard at +$${(t.buy_price * guardR).toFixed(2)} (+${guardR}R)</div>`;
+        let trailLine = "";
+        if (isOwnerUser) {
+          const armR = Number(t.trailing_arm_r || 1.40);
+          const guardR = Number(t.momentum_guard_r || 1.40);
+          trailLine = t.trailing_active && t.trailing_floor_usd != null
+            ? `<div class="mt5-row-sub mono mt5-pos">Trailing Floor Locked: +$${Number(t.trailing_floor_usd).toFixed(2)} (Peak +$${Number(t.trailing_peak_usd || 0).toFixed(2)})${t.momentum_guard_active ? " · Momentum Guard ON" : ""}</div>`
+            : `<div class="mt5-row-sub mono">Break-Even locks at +$${(t.buy_price * armR).toFixed(2)} (+${armR}R) · Momentum Guard at +$${(t.buy_price * guardR).toFixed(2)} (+${guardR}R)</div>`;
+        } else if (isProUser) {
+          trailLine = t.trailing_active && t.trailing_floor_usd != null
+            ? `<div class="mt5-row-sub mono mt5-pos">Profit Locked: +$${Number(t.trailing_floor_usd).toFixed(2)} · Trailing Stop ON</div>`
+            : `<div class="mt5-row-sub mono">Auto Profit-Protection Active</div>`;
+        }
         return `
           <div class="mt5-row" style="cursor:pointer;" title="Click to open ${friendlySymbol(t.symbol)} chart" onclick="openTradeChart('${t.symbol}')">
             <div class="mt5-row-left">

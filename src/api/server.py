@@ -3368,6 +3368,41 @@ def get_my_deriv_account(request: Request, refresh: bool = False) -> dict[str, A
         return {"connected": False, "reason": str(exc)}
 
 
+def _sanitize_trades_for_user(data: dict[str, Any], user: dict[str, Any] | None) -> dict[str, Any]:
+    """Enforce 3-tier IP protection on open & closed trades (Owner > Pro > Free)."""
+    if user is None or user.get("role") == "owner":
+        return data
+    is_pro = bool(user.get("is_pro"))
+    now_ep = int(time.time())
+    out = dict(data)
+
+    # Hide AI Trade DNA diagnosis from both Free and Pro users (Owner-only trade secret)
+    clean_closed: list[dict[str, Any]] = []
+    for c in data.get("closed_trades") or []:
+        cc = dict(c)
+        cc.pop("diagnosis", None)
+        clean_closed.append(cc)
+    out["closed_trades"] = clean_closed
+
+    clean_open: list[dict[str, Any]] = []
+    for t in data.get("open_trades") or []:
+        tt = dict(t)
+        # Never leak internal 1.4R / Momentum Guard tuning formulas to non-owners
+        tt.pop("trailing_arm_r", None)
+        tt.pop("momentum_guard_r", None)
+        tt.pop("momentum_guard_active", None)
+        tt.pop("trailing_peak_usd", None)
+        if not is_pro:
+            # Free users: full live MT5 Practice view (entry/SL/TP visible), but hide all trailing/break-even/momentum-guard info
+            tt["trailing_active"] = False
+            tt["trailing_floor_usd"] = None
+            tt["trailing_floor_r"] = None
+            tt["trailing_stop_price"] = None
+        clean_open.append(tt)
+    out["open_trades"] = clean_open
+    return out
+
+
 @app.get("/api/me/deriv/trades")
 async def get_my_deriv_trades(request: Request, refresh: bool = False) -> dict[str, Any]:
     user = _get_current_user(request)
@@ -3377,7 +3412,8 @@ async def get_my_deriv_trades(request: Request, refresh: bool = False) -> dict[s
         return await get_deriv_demo_trades(refresh=refresh)
     creds = AUTH_STORE.get_user_broker_credentials(user["id"])
     if not creds:
-        return _practice_mark_and_protect_wallet(user["id"], default_rr=float(user.get("target_rr") or 2.0))
+        raw_p = _practice_mark_and_protect_wallet(user["id"], default_rr=float(user.get("target_rr") or 2.0))
+        return _sanitize_trades_for_user(raw_p, user)
     f_exec = _get_friend_executor(
         user["id"], creds["deriv_pat"], creds["deriv_app_id"], account_mode=creds["account_mode"]
     )
@@ -3388,7 +3424,7 @@ async def get_my_deriv_trades(request: Request, refresh: bool = False) -> dict[s
         data["open_trades"] = _enrich_open_trades_with_trailing(data.get("open_trades", []), default_rr=f_rr)
         sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
         data["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(data.get("closed_trades", []), sym_tw)
-        return data
+        return _sanitize_trades_for_user(data, user)
     except Exception as exc:
         return {"account_id": None, "open_trades": [], "closed_trades": [], "error": str(exc)}
 
@@ -3489,7 +3525,7 @@ async def get_deriv_demo_trades(refresh: bool = False) -> dict[str, Any]:
 
 @app.get("/api/trades/{contract_id}/diagnosis")
 def get_trade_diagnosis(contract_id: str, request: Request) -> dict[str, Any]:
-    _require_user(request)
+    _require_owner(request)
     sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
     closed_match = None
     cached = _DERIV_TRADES_CACHE.get("data") or {}
@@ -3742,14 +3778,23 @@ def get_live_scanner_status(request: Request, symbol: str = "R_25") -> dict[str,
         entry = asdict(s.status)
         entry["paused"] = paused_flag
         entry["pause_reason"] = pause_reason
+        if not is_owner_req:
+            entry["strategy"] = "ai_engine"
+            entry["secondary_strategy"] = None
+            entry["active_m15_pools"] = 0
         all_status[sym] = entry
         if not paused_flag:
             active_syms.append(sym)
     if sc is None:
         return {"running": False, "warmed_up": False, "scanners": all_status, "live_trades": []}
     cur_paused, cur_reason = _is_symbol_paused(sc.symbol)
+    cur_entry = asdict(sc.status)
+    if not is_owner_req:
+        cur_entry["strategy"] = "ai_engine"
+        cur_entry["secondary_strategy"] = None
+        cur_entry["active_m15_pools"] = 0
     return {
-        **asdict(sc.status),
+        **cur_entry,
         "paused": cur_paused,
         "pause_reason": cur_reason,
         "active_symbols": active_syms,
@@ -3775,6 +3820,16 @@ def get_live_analysis(request: Request, symbol: str = "R_25") -> dict[str, Any]:
         merged_logs.sort(key=lambda x: x.get("time", ""), reverse=True)
         snap["analysis_log"] = merged_logs[:25]
     else:
+        # Owner-only secret-sauce lock: hide proprietary strategy names, H4 zones, Trendlines, Est. SL/TP, and live indicators
+        snap["strategy"] = "ai_engine"
+        snap["secondary_strategy"] = None
+        snap["liquidity_pools"] = []
+        snap["trendlines"] = []
+        snap["pending_sweep"] = None
+        snap["indicators"] = None
+        snap["m5_atr"] = None
+        snap["h1_bias"] = "NEUTRAL"
+        snap["h4_bias"] = "NEUTRAL"
         snap["analysis_log"] = []
     return snap
 

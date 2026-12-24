@@ -87,6 +87,7 @@ fun ChartScreen(
     val isPreview = LocalInspectionMode.current
 
     fun friendlyStrat(code: String?): String = when (code) {
+        "ai_engine" -> "TradeAnalyzerAI Engine"
         "mt5_trendline" -> "MT5 Trendlines"
         "mt5_mean_reversion" -> "MT5 BB+RSI"
         "mt5_squeeze_macd" -> "MT5 Squeeze+MACD"
