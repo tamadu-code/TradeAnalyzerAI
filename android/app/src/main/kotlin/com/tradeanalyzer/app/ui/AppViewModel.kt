@@ -40,6 +40,7 @@ data class AppUiState(
     val lastSyncedAtMs: Long = 0L,
     val openSignup: Boolean = false,
     val derivSignupUrl: String = "https://deriv.com/signup/",
+    val proOffer: ProOffer = ProOffer(),
     val hasOwner: Boolean = true,
     val authenticated: Boolean = false,
     val user: UserProfile? = null,
@@ -479,6 +480,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setMemberPlan(memberId: String, plan: String, days: Int? = null) {
+        if (_ui.value.isOffline) {
+            _ui.update { it.copy(bannerMessage = "Reconnect to internet to change user plans.") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val updated = api.setMemberPlan(memberId, plan, days)
+                val lbl = updated?.proLabel ?: plan.uppercase()
+                _ui.update { it.copy(bannerMessage = "Updated ${updated?.name ?: "user"} to $lbl!") }
+                refreshDashboard(forceRefresh = true)
+            } catch (e: Exception) {
+                _ui.update { it.copy(bannerMessage = "Plan update failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun updateProOffer(priceLabel: String, paymentInfo: String, paymentUrl: String) {
+        if (_ui.value.isOffline) {
+            _ui.update { it.copy(bannerMessage = "Reconnect to internet to save Pro offer.") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val saved = api.updateProOffer(priceLabel, paymentInfo, paymentUrl)
+                _ui.update { it.copy(proOffer = saved, bannerMessage = "Saved Pro Plan price & payment info!") }
+            } catch (e: Exception) {
+                _ui.update { it.copy(bannerMessage = "Could not save Pro offer: ${e.message}") }
+            }
+        }
+    }
+
     private fun startPolling() {
         pollJob?.cancel()
         pollJob = viewModelScope.launch {
@@ -524,6 +557,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             user = me.user ?: it.user,
                             openSignup = me.openSignup,
                             derivSignupUrl = me.derivSignupUrl,
+                            proOffer = me.proOffer,
                         )
                     }
                 }

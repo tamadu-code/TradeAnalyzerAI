@@ -337,6 +337,20 @@
               <button type="button" class="pill" id="practiceResetBtn">Reset $10,000</button>
             </div>
           </div>
+          <div id="proUpgradeBanner" style="display:none;background:rgba(245,158,11,0.10);border-bottom:1px solid rgba(245,158,11,0.35);padding:10px 14px;gap:8px;flex-direction:column;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div>
+                <strong style="font-size:13px;" id="proBannerTitle">Upgrade to Pro ($15 / month)</strong>
+                <div class="card-sub" style="margin-top:2px;">Unlock 24/7 Cloud Auto-Trading on your own Deriv Demo &amp; Real account, Telegram Live Alerts, and Custom Risk &amp; Profit Goals.</div>
+              </div>
+              <span class="badge status">FREE PLAN</span>
+            </div>
+            <div id="proBannerInfo" style="font-size:12px;color:var(--text);line-height:1.45;"></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <a id="proBannerPayLink" href="#" target="_blank" rel="noopener" class="btn-primary sm" style="display:none;text-decoration:none;">Upgrade / Pay Now</a>
+              <button type="button" class="pill" id="proCopyEmailBtn">Copy My Account Email</button>
+            </div>
+          </div>
           <div class="mt5-summary-list mono">
             <div class="mt5-kv-row">
               <span class="mt5-kv-label">Balance:</span>
@@ -873,6 +887,26 @@
                 <div class="card-sub" id="regModeFeedback" style="margin-top:0;"></div>
               </div>
               <div class="mt5-section-bar">
+                <span>Pro Plan &amp; Payment Settings</span>
+                <span class="badge long">FREEMIUM</span>
+              </div>
+              <div style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+                <div class="card-sub" style="margin-top:0;">Edit your Pro price and payment details anytime (bank transfer, WhatsApp/Telegram contact, or Paystack link) — updates live on Web &amp; Android with no APK rebuild.</div>
+                <label style="font-size:12px;display:flex;flex-direction:column;gap:4px;">Pro Price Label
+                  <input type="text" id="ownerProPriceInput" placeholder="$15 / month (or ₦25,000/mo)" />
+                </label>
+                <label style="font-size:12px;display:flex;flex-direction:column;gap:4px;">Payment Instructions (Bank Details / WhatsApp / Telegram)
+                  <input type="text" id="ownerProInfoInput" placeholder="Transfer to ... and send your email on WhatsApp for instant Pro activation." />
+                </label>
+                <label style="font-size:12px;display:flex;flex-direction:column;gap:4px;">Payment / Contact Link (Optional — Paystack, WhatsApp, or Telegram URL)
+                  <input type="text" id="ownerProUrlInput" placeholder="https://paystack.com/pay/... or https://wa.me/..." />
+                </label>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <button type="button" class="btn-primary sm" id="saveProOfferBtn">Save Pro Offer</button>
+                  <span class="card-sub" id="proOfferFeedback" style="margin:0;"></span>
+                </div>
+              </div>
+              <div class="mt5-section-bar">
                 <span>Private Friends &amp; Invite Codes</span>
                 <button type="button" class="btn-primary sm" id="genInviteBtn">+ Invite Code</button>
               </div>
@@ -938,6 +972,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261224g"></script>
+  <script src="/static/app.js?v=20261224h"></script>
 </body>
 </html>

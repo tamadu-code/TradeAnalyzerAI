@@ -155,6 +155,8 @@ CREATE TABLE IF NOT EXISTS users (
     deriv_app_id_enc TEXT,
     telegram_chat_id TEXT,
     risk_disclosure_accepted_at TEXT,
+    plan TEXT NOT NULL DEFAULT 'free',
+    pro_expires_at INTEGER,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
@@ -230,11 +232,13 @@ class AuthStore:
                         cur.execute("ALTER TABLE users ADD CONSTRAINT users_risk_pct_check CHECK (risk_pct >= 0.25 AND risk_pct <= 2.0)")
                     except Exception:
                         pass
-                    # Non-destructive column upgrades for personalized Fixed-$ Risk Shield & Custom R:R
+                    # Non-destructive column upgrades for personalized Fixed-$ Risk Shield, Custom R:R & Freemium Pro plans
                     try:
                         cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS risk_mode TEXT NOT NULL DEFAULT 'pct'")
                         cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS risk_usd DOUBLE PRECISION NOT NULL DEFAULT 0.0")
                         cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS target_rr DOUBLE PRECISION NOT NULL DEFAULT 2.0")
+                        cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS plan TEXT NOT NULL DEFAULT 'free'")
+                        cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS pro_expires_at BIGINT")
                     except Exception:
                         pass
             else:
@@ -246,6 +250,10 @@ class AuthStore:
                     conn.execute("ALTER TABLE users ADD COLUMN risk_usd REAL NOT NULL DEFAULT 0.0")
                 if "target_rr" not in cols:
                     conn.execute("ALTER TABLE users ADD COLUMN target_rr REAL NOT NULL DEFAULT 2.0")
+                if "plan" not in cols:
+                    conn.execute("ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT 'free'")
+                if "pro_expires_at" not in cols:
+                    conn.execute("ALTER TABLE users ADD COLUMN pro_expires_at INTEGER")
                 conn.commit()
 
     def _row_to_public_user(self, row: Any) -> dict[str, Any]:
@@ -256,12 +264,40 @@ class AuthStore:
         disc = d.get("risk_disclosure_accepted_at")
         if hasattr(disc, "isoformat"):
             disc = disc.isoformat()
+        now_ep = int(time.time())
+        raw_plan = str(d.get("plan") or "free").strip().lower()
+        exp_raw = d.get("pro_expires_at")
+        pro_exp = int(exp_raw) if exp_raw is not None else None
+        if d["role"] == "owner":
+            is_pro = True
+            eff_plan = "pro"
+            days_left = None
+            pro_label = "Owner"
+        elif raw_plan == "pro" and (pro_exp is None or pro_exp > now_ep):
+            is_pro = True
+            eff_plan = "pro"
+            if pro_exp is None:
+                days_left = None
+                pro_label = "Pro · Lifetime"
+            else:
+                days_left = max(1, int((pro_exp - now_ep + 86399) // 86400))
+                pro_label = f"Pro · {days_left}d left"
+        else:
+            is_pro = False
+            eff_plan = "free"
+            days_left = 0 if (raw_plan == "pro" and pro_exp is not None) else None
+            pro_label = "Free"
         return {
             "id": d["id"],
             "email": d["email"],
             "name": d["name"],
             "role": d["role"],
             "active": bool(d["active"]),
+            "plan": eff_plan,
+            "is_pro": is_pro,
+            "pro_expires_at": pro_exp,
+            "pro_days_left": days_left,
+            "pro_label": pro_label,
             "risk_pct": float(d["risk_pct"]),
             "risk_mode": str(d.get("risk_mode") or "pct"),
             "risk_usd": round(float(d.get("risk_usd") or 0.0), 2),
@@ -600,6 +636,60 @@ class AuthStore:
         clean = (url or "").strip() or "https://deriv.com/signup/"
         self.set_setting("deriv_signup_url", clean)
         return clean
+
+    # ── Freemium Pro Plan Management & Live Editable Upgrade Offer ──
+    def set_user_plan(self, user_id: str, plan: str, days: int | None = None) -> dict[str, Any] | None:
+        existing = self.get_user_by_id(user_id)
+        if not existing:
+            return None
+        if existing.get("role") == "owner":
+            return existing
+        clean_plan = "pro" if str(plan).strip().lower() == "pro" else "free"
+        now_ep = int(time.time())
+        if clean_plan == "free":
+            new_exp: int | None = None
+        elif days is None or int(days) <= 0:
+            new_exp = None  # Lifetime Pro
+        else:
+            cur_exp = existing.get("pro_expires_at")
+            base_ep = int(cur_exp) if (existing.get("is_pro") and cur_exp and int(cur_exp) > now_ep) else now_ep
+            new_exp = base_ep + int(days) * 86400
+        p = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"UPDATE users SET plan = {p}, pro_expires_at = {p} WHERE id = {p}",
+                (clean_plan, new_exp, user_id),
+            )
+            if not self.is_postgres:
+                conn.commit()
+        return self.get_user_by_id(user_id)
+
+    def get_pro_offer(self) -> dict[str, str]:
+        default_price = "$15 / month"
+        default_info = (
+            "Pay $15/month (or Naira equivalent) to unlock 24/7 Deriv Auto-Trading, "
+            "Telegram Live Alerts & Custom Risk Controls. Send your account email after payment for instant activation."
+        )
+        return {
+            "price_label": self.get_setting("pro_price_label", "").strip() or default_price,
+            "payment_info": self.get_setting("pro_payment_info", "").strip() or default_info,
+            "payment_url": self.get_setting("pro_payment_url", "").strip(),
+        }
+
+    def set_pro_offer(
+        self,
+        price_label: str | None = None,
+        payment_info: str | None = None,
+        payment_url: str | None = None,
+    ) -> dict[str, str]:
+        if price_label is not None:
+            self.set_setting("pro_price_label", price_label.strip() or "$15 / month")
+        if payment_info is not None:
+            self.set_setting("pro_payment_info", payment_info.strip())
+        if payment_url is not None:
+            self.set_setting("pro_payment_url", payment_url.strip())
+        return self.get_pro_offer()
 
     # ── Built-In $10,000 Virtual Practice Wallet (for new users without a Deriv account yet) ──
     def list_active_practice_friends(self) -> list[dict[str, Any]]:

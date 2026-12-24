@@ -143,6 +143,19 @@ class TradeApiClient(
             riskMode = j.optString("risk_mode", "pct").ifBlank { "pct" },
             riskUsd = j.optDouble("risk_usd", 0.0),
             targetRr = j.optDouble("target_rr", 2.0).coerceIn(1.5, 4.0),
+            plan = j.optString("plan", if (j.optString("role") == "owner") "pro" else "free"),
+            isPro = j.optBoolean("is_pro", j.optString("role") == "owner"),
+            proLabel = j.optString("pro_label", if (j.optString("role") == "owner") "Owner" else "Free"),
+            proDaysLeft = if (j.isNull("pro_days_left")) null else j.optInt("pro_days_left"),
+        )
+    }
+
+    private fun parseProOffer(o: JSONObject?): ProOffer {
+        if (o == null) return ProOffer()
+        return ProOffer(
+            priceLabel = o.optString("price_label", "$15 / month").ifBlank { "$15 / month" },
+            paymentInfo = o.optString("payment_info", ""),
+            paymentUrl = o.optString("payment_url", ""),
         )
     }
 
@@ -177,8 +190,27 @@ class TradeApiClient(
             dbBackend = j.optString("db_backend", "postgres"),
             openSignup = j.optBoolean("open_signup", false),
             derivSignupUrl = j.optString("deriv_signup_url", "https://deriv.com/signup/").ifBlank { "https://deriv.com/signup/" },
+            proOffer = parseProOffer(j.optJSONObject("pro_offer")),
         )
     }
+
+    suspend fun setMemberPlan(memberId: String, plan: String, days: Int? = null): UserProfile? =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject().put("plan", plan)
+            if (days != null) payload.put("days", days)
+            val j = postJson("/api/admin/members/$memberId/plan", payload)
+            parseUser(j.optJSONObject("member"))
+        }
+
+    suspend fun updateProOffer(priceLabel: String, paymentInfo: String, paymentUrl: String): ProOffer =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject()
+                .put("price_label", priceLabel)
+                .put("payment_info", paymentInfo)
+                .put("payment_url", paymentUrl)
+            val j = postJson("/api/admin/pro-offer", payload)
+            parseProOffer(j.optJSONObject("pro_offer"))
+        }
 
     suspend fun setRegistrationMode(openSignup: Boolean, derivSignupUrl: String? = null): Pair<Boolean, String> =
         withContext(Dispatchers.IO) {

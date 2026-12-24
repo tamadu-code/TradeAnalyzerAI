@@ -199,6 +199,61 @@ fun TradeScreen(
                     HorizontalDivider(color = c.mt5Blue.copy(alpha = 0.30f), thickness = 1.dp)
                 }
             }
+            if (user != null && !user.hasProAccess) {
+                item {
+                    val offer = state.proOffer
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(c.amber.copy(alpha = 0.10f))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Upgrade to Pro (${offer.priceLabel})",
+                                color = c.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Mt5TagPill(text = "FREE PLAN", color = c.amber)
+                        }
+                        Text(
+                            text = "Unlock 24/7 Deriv Auto-Trading (Demo & Real), Telegram Live Alerts & Custom Risk Goals.",
+                            color = c.textMuted,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                        )
+                        if (offer.paymentInfo.isNotBlank()) {
+                            Text(
+                                text = offer.paymentInfo,
+                                color = c.textPrimary,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            )
+                        }
+                        if (offer.paymentUrl.isNotBlank()) {
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(offer.paymentUrl)))
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = c.mt5Green, contentColor = Color.White),
+                                shape = RoundedCornerShape(5.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Upgrade / Pay Now", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = c.border, thickness = 1.dp)
+                }
+            }
             // 2. Signature MT5 Dotted Account Summary Block
             item {
                 Column(

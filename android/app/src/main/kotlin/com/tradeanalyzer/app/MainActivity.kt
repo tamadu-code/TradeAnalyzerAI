@@ -385,6 +385,8 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                     onSaveSettings = vm::saveMySettings,
                                     onSwitchTradingAccountMode = vm::switchTradingAccountMode,
                                     onSetRegistrationMode = vm::setRegistrationMode,
+                                    onSetMemberPlan = vm::setMemberPlan,
+                                    onUpdateProOffer = vm::updateProOffer,
                                     onStartDerivOAuth = vm::startDerivOAuth,
                                     onStartTelegramLink = vm::startTelegramLink,
                                     onSendTelegramTest = vm::sendTelegramTest,

@@ -17,12 +17,23 @@ data class UserProfile(
     val riskMode: String = "pct",
     val riskUsd: Double = 0.0,
     val targetRr: Double = 2.0,
+    val plan: String = "free",
+    val isPro: Boolean = false,
+    val proLabel: String = "Free",
+    val proDaysLeft: Int? = null,
 ) {
     val isOwner: Boolean get() = role == "owner"
+    val hasProAccess: Boolean get() = isOwner || isPro
     val initials: String
         get() = name.split(" ").filter { it.isNotBlank() }.take(2)
             .joinToString("") { it.first().uppercase() }.ifEmpty { "AI" }
 }
+
+data class ProOffer(
+    val priceLabel: String = "$15 / month",
+    val paymentInfo: String = "Pay $15/month (or Naira equivalent) to unlock 24/7 Deriv Auto-Trading, Telegram Live Alerts & Custom Risk. Send your account email after payment for instant activation.",
+    val paymentUrl: String = "",
+)
 
 data class AuthStatus(
     val hasOwner: Boolean,
@@ -31,6 +42,7 @@ data class AuthStatus(
     val dbBackend: String,
     val openSignup: Boolean = false,
     val derivSignupUrl: String = "https://deriv.com/signup/",
+    val proOffer: ProOffer = ProOffer(),
 )
 
 data class RiskShieldSummary(

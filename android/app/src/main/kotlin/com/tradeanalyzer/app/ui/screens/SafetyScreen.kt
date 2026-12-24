@@ -73,6 +73,8 @@ fun SafetyScreen(
     onSaveSettings: (riskPct: Double, riskMode: String, riskUsd: Double, targetRr: Double, telegramChatId: String) -> Unit,
     onSwitchTradingAccountMode: (mode: String, confirmReal: Boolean) -> Unit,
     onSetRegistrationMode: (openSignup: Boolean, derivSignupUrl: String?) -> Unit = { _, _ -> },
+    onSetMemberPlan: (memberId: String, plan: String, days: Int?) -> Unit = { _, _, _ -> },
+    onUpdateProOffer: (priceLabel: String, paymentInfo: String, paymentUrl: String) -> Unit = { _, _, _ -> },
     onStartDerivOAuth: (mode: String, onLaunchUrl: (String) -> Unit) -> Unit,
     onStartTelegramLink: (onLaunchUrl: (String) -> Unit) -> Unit = {},
     onSendTelegramTest: () -> Unit = {},
@@ -111,6 +113,9 @@ fun SafetyScreen(
     var appId by remember { mutableStateOf("") }
     var lastInviteLink by remember { mutableStateOf<String?>(null) }
     var derivPartnerUrl by remember(state.derivSignupUrl) { mutableStateOf(state.derivSignupUrl) }
+    var proPriceInput by remember(state.proOffer.priceLabel) { mutableStateOf(state.proOffer.priceLabel) }
+    var proInfoInput by remember(state.proOffer.paymentInfo) { mutableStateOf(state.proOffer.paymentInfo) }
+    var proUrlInput by remember(state.proOffer.paymentUrl) { mutableStateOf(state.proOffer.paymentUrl) }
 
     val liveBal = if (state.account.connected && state.account.balance > 0.0) {
         state.account.balance
@@ -842,6 +847,61 @@ fun SafetyScreen(
                             }
                             HorizontalDivider(color = c.border, thickness = 1.dp)
                         }
+
+                        // Owner-Only Pro Plan Price & Payment Settings
+                        item {
+                            Mt5SectionBar(
+                                title = "Pro Plan & Payment Info",
+                                trailing = { Mt5TagPill(text = state.proOffer.priceLabel, color = c.mt5Green) },
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = "Edit your Pro price and payment details (bank transfer, WhatsApp/Telegram, or Paystack link) — updates live for all Free users.",
+                                    color = c.textMuted,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                )
+                                OutlinedTextField(
+                                    value = proPriceInput,
+                                    onValueChange = { proPriceInput = it },
+                                    label = { Text("Pro Price (e.g. $15 / month)") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(5.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = proInfoInput,
+                                    onValueChange = { proInfoInput = it },
+                                    label = { Text("Payment Instructions (Bank / WhatsApp / Telegram)") },
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    shape = RoundedCornerShape(5.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = proUrlInput,
+                                    onValueChange = { proUrlInput = it },
+                                    label = { Text("Payment / Contact URL (Optional — Paystack / WhatsApp)") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(5.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Button(
+                                    onClick = { onUpdateProOffer(proPriceInput.trim(), proInfoInput.trim(), proUrlInput.trim()) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = c.mt5Blue, contentColor = Color.White),
+                                    shape = RoundedCornerShape(5.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Save Pro Offer", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                }
+                            }
+                            HorizontalDivider(color = c.border, thickness = 1.dp)
+                        }
                     }
 
                     // Owner-Only Friends & Invites
@@ -913,39 +973,87 @@ fun SafetyScreen(
                                 )
                             } else {
                                 state.members.forEach { m ->
-                                    Row(
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 16.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "${m.name} (${m.role.replaceFirstChar { it.uppercase() }})",
-                                                color = c.textPrimary,
-                                                fontSize = 13.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                            Text(
-                                                text = "Risk ${m.riskPct}% · ${if (m.brokerConnected) "Deriv Linked" else "No Broker"}",
-                                                color = c.textMuted,
-                                                fontSize = 11.5.sp,
-                                            )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = m.name,
+                                                        color = c.textPrimary,
+                                                        fontSize = 13.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                    Mt5TagPill(
+                                                        text = m.proLabel,
+                                                        color = if (m.hasProAccess) c.mt5Green else c.amber,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "${m.email} · ${if (m.brokerConnected) "Deriv Linked" else "Practice"}",
+                                                    color = c.textMuted,
+                                                    fontSize = 11.5.sp,
+                                                )
+                                            }
+                                            if (!m.isOwner) {
+                                                OutlinedButton(
+                                                    onClick = { onToggleMember(m.id) },
+                                                    border = BorderStroke(1.dp, if (m.active) c.mt5Red else c.mt5Blue),
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                ) {
+                                                    Text(
+                                                        text = if (m.active) "Pause" else "Resume",
+                                                        color = if (m.active) c.mt5Red else c.mt5Blue,
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                }
+                                            }
                                         }
                                         if (!m.isOwner) {
-                                            OutlinedButton(
-                                                onClick = { onToggleMember(m.id) },
-                                                border = BorderStroke(1.dp, if (m.active) c.mt5Red else c.mt5Blue),
-                                                shape = RoundedCornerShape(4.dp),
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
-                                                Text(
-                                                    text = if (m.active) "Pause" else "Resume",
-                                                    color = if (m.active) c.mt5Red else c.mt5Blue,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                )
+                                                OutlinedButton(
+                                                    onClick = { onSetMemberPlan(m.id, "free", null) },
+                                                    border = BorderStroke(1.dp, if (!m.hasProAccess) c.amber else c.border),
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                    modifier = Modifier.weight(1f),
+                                                ) {
+                                                    Text("Free", color = if (!m.hasProAccess) c.amber else c.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                                Button(
+                                                    onClick = { onSetMemberPlan(m.id, "pro", 30) },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = c.mt5Blue, contentColor = Color.White),
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                    modifier = Modifier.weight(1f),
+                                                ) {
+                                                    Text("+30d Pro", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                                Button(
+                                                    onClick = { onSetMemberPlan(m.id, "pro", null) },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = c.mt5Green, contentColor = Color.White),
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                    modifier = Modifier.weight(1f),
+                                                ) {
+                                                    Text("Lifetime", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                }
                                             }
                                         }
                                     }

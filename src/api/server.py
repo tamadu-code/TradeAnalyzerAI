@@ -910,8 +910,10 @@ async def _auto_execute_demo(
                     STATE.pending_signal["status"] = f"SKIPPED ({risk_reason})"
                 _notify_shield_pause("owner", _get_owner_telegram_chat_id(), risk_reason)
 
-        # 2. Friends handling: respect EACH friend's personal Auto-Trade vs Ask Me First mode!
+        # 2. Friends handling: respect EACH friend's Pro status + Auto-Trade vs Ask Me First mode!
         for friend in AUTH_STORE.list_active_friends_with_creds():
+            if not friend.get("is_pro"):
+                continue
             pat = friend.get("_deriv_pat")
             app_id = friend.get("_deriv_app_id")
             if not pat or not app_id:
@@ -2006,6 +2008,27 @@ class RegistrationModeRequest(BaseModel):
     deriv_signup_url: str | None = None
 
 
+class MemberPlanUpdateRequest(BaseModel):
+    plan: str = Field(..., pattern="^(free|pro)$")
+    days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class ProOfferUpdateRequest(BaseModel):
+    price_label: str | None = Field(default=None, max_length=60)
+    payment_info: str | None = Field(default=None, max_length=600)
+    payment_url: str | None = Field(default=None, max_length=300)
+
+
+def _require_pro(user: dict[str, Any], feature: str = "this Pro feature") -> None:
+    if user.get("role") == "owner" or user.get("is_pro"):
+        return
+    offer = AUTH_STORE.get_pro_offer()
+    raise HTTPException(
+        status_code=403,
+        detail=f"Pro Plan ({offer['price_label']}) required for {feature}. Your free $10,000 Practice Wallet stays unlimited!",
+    )
+
+
 class UserSettingsUpdateRequest(BaseModel):
     active: bool | None = None
     risk_pct: float | None = Field(default=None, ge=0.25, le=2.0)
@@ -2148,6 +2171,7 @@ def auth_me(request: Request) -> dict[str, Any]:
         "user": user,
         "open_signup": AUTH_STORE.is_open_signup(),
         "deriv_signup_url": AUTH_STORE.get_deriv_signup_url(),
+        "pro_offer": AUTH_STORE.get_pro_offer(),
         "oauth_enabled": bool(oauth_id),
         "oauth_app_id": oauth_id or None,
         "telegram_bot_configured": NOTIFIER.bot_configured,
@@ -2175,6 +2199,7 @@ def deriv_oauth_config(request: Request) -> dict[str, Any]:
 def deriv_oauth_start_link(req: OAuthStartRequest, request: Request) -> dict[str, Any]:
     """Generate a short-lived signed OAuth launch URL (works seamlessly in Web & Android Custom Tabs)."""
     user = _require_user(request)
+    _require_pro(user, "connecting your Deriv account")
     oauth_id = _get_deriv_oauth_app_id()
     if not oauth_id:
         raise HTTPException(
@@ -2410,6 +2435,7 @@ async def deriv_oauth_callback(request: Request) -> Response:
 async def complete_my_broker_oauth(req: OAuthCompleteRequest, request: Request) -> dict[str, Any]:
     """Complete Deriv OAuth when Deriv redirects back to the root domain with `acct1`/`token1` params."""
     user = _require_user(request)
+    _require_pro(user, "connecting your Deriv account")
     oauth_id = _get_deriv_oauth_app_id()
     if not oauth_id:
         raise HTTPException(status_code=503, detail="Deriv OAuth App ID is not configured on the server.")
@@ -2536,9 +2562,39 @@ def update_registration_mode(req: RegistrationModeRequest, request: Request) -> 
     return {"open_signup": enabled, "deriv_signup_url": signup_url}
 
 
+@app.post("/api/admin/members/{member_id}/plan")
+def update_member_plan(member_id: str, req: MemberPlanUpdateRequest, request: Request) -> dict[str, Any]:
+    _require_owner(request)
+    updated = AUTH_STORE.set_user_plan(member_id, plan=req.plan, days=req.days)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Member not found.")
+    return {"member": updated}
+
+
+@app.post("/api/admin/pro-offer")
+def update_pro_offer(req: ProOfferUpdateRequest, request: Request) -> dict[str, Any]:
+    _require_owner(request)
+    offer = AUTH_STORE.set_pro_offer(
+        price_label=req.price_label,
+        payment_info=req.payment_info,
+        payment_url=req.payment_url,
+    )
+    return {"pro_offer": offer}
+
+
 @app.post("/api/me/settings")
 def update_my_settings(req: UserSettingsUpdateRequest, request: Request) -> dict[str, Any]:
     user = _require_user(request)
+    if not user.get("is_pro"):
+        wants_custom_risk = (
+            (req.risk_pct is not None and abs(float(req.risk_pct) - float(user.get("risk_pct", 0.5))) > 1e-6)
+            or (req.risk_mode is not None and req.risk_mode != str(user.get("risk_mode") or "pct"))
+            or (req.risk_usd is not None and abs(float(req.risk_usd) - float(user.get("risk_usd") or 0.0)) > 1e-6)
+            or (req.target_rr is not None and abs(float(req.target_rr) - float(user.get("target_rr") or 2.0)) > 1e-6)
+            or (req.telegram_chat_id is not None and req.telegram_chat_id.strip() != "")
+        )
+        if wants_custom_risk:
+            _require_pro(user, "custom risk, profit goals, and Telegram alerts")
     clean_mode = req.execution_mode
     if clean_mode is not None and clean_mode not in ("Demo Autonomous", "1-Tap Approval"):
         raise HTTPException(status_code=400, detail="Mode must be 'Demo Autonomous' or '1-Tap Approval'.")
@@ -2820,6 +2876,7 @@ async def act_on_my_pending_signal(signal_id: str, req: SignalActionRequest, req
 async def start_my_telegram_link(request: Request) -> dict[str, Any]:
     """Generate a 1-Tap Telegram deep link (`https://t.me/<Bot>?start=link_<token>`) so users never type Chat IDs."""
     user = _require_user(request)
+    _require_pro(user, "Telegram live alerts")
     if not NOTIFIER.bot_configured:
         raise HTTPException(status_code=503, detail="Telegram alerts bot is not configured on the server yet.")
     bot_user = await asyncio.to_thread(NOTIFIER.get_bot_username)
@@ -2842,6 +2899,7 @@ async def start_my_telegram_link(request: Request) -> dict[str, Any]:
 async def send_my_telegram_test(request: Request) -> dict[str, Any]:
     """Send an instant live chart snapshot test alert to confirm Telegram notifications work."""
     user = _require_user(request)
+    _require_pro(user, "Telegram live alerts")
     if not NOTIFIER.bot_configured:
         raise HTTPException(status_code=503, detail="Telegram alerts bot is not configured on the server.")
     chat_id = str(user.get("telegram_chat_id") or "").strip()
@@ -3035,6 +3093,7 @@ async def telegram_webhook(request: Request) -> dict[str, Any]:
 @app.post("/api/me/broker")
 def connect_my_broker(req: UserBrokerConnectRequest, request: Request) -> dict[str, Any]:
     user = _require_user(request)
+    _require_pro(user, "connecting your Deriv account")
     matched = _verify_deriv_credentials(req.deriv_pat, req.deriv_app_id, req.account_mode)
     updated = AUTH_STORE.update_user_broker(
         user_id=user["id"],
@@ -3553,6 +3612,7 @@ def get_state(request: Request = None) -> dict[str, Any]:
             "profit_lock_active": True,
             "open_signup": AUTH_STORE.is_open_signup(),
             "deriv_signup_url": AUTH_STORE.get_deriv_signup_url(),
+            "pro_offer": AUTH_STORE.get_pro_offer(),
             "members": [],
             "invite_codes": [],
             "current_user": None,
@@ -3596,6 +3656,7 @@ def get_state(request: Request = None) -> dict[str, Any]:
         "pending_signal": STATE.pending_signal,
         "open_signup": AUTH_STORE.is_open_signup(),
         "deriv_signup_url": AUTH_STORE.get_deriv_signup_url(),
+        "pro_offer": AUTH_STORE.get_pro_offer(),
         "members": AUTH_STORE.list_users(role="friend") if is_owner else [],
         "invite_codes": AUTH_STORE.list_invites(limit=20) if is_owner else [],
         "current_user": user,

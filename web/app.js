@@ -1264,19 +1264,53 @@ function renderState(state) {
         .join("")
     : `<div class="mt5-empty-row">No invite codes yet. Tap "+ Invite Code" to invite a friend.</div>`;
 
+  // Render Free vs Pro upgrade banner & Owner Pro offer inputs
+  const offer = state.pro_offer || {};
+  const proBan = document.getElementById("proUpgradeBanner");
+  if (proBan) {
+    const showUpgrade = Boolean(currentUser && currentUser.role !== "owner" && !currentUser.is_pro);
+    proBan.style.display = showUpgrade ? "flex" : "none";
+    if (showUpgrade) {
+      const tEl = document.getElementById("proBannerTitle");
+      const iEl = document.getElementById("proBannerInfo");
+      const lEl = document.getElementById("proBannerPayLink");
+      if (tEl) tEl.textContent = `Upgrade to Pro (${offer.price_label || "$15 / month"})`;
+      if (iEl) iEl.textContent = offer.payment_info || "";
+      if (lEl) {
+        if (offer.payment_url) {
+          lEl.href = offer.payment_url;
+          lEl.style.display = "inline-flex";
+        } else {
+          lEl.style.display = "none";
+        }
+      }
+    }
+  }
+  const pPriceIn = document.getElementById("ownerProPriceInput");
+  if (pPriceIn && document.activeElement !== pPriceIn && offer.price_label) pPriceIn.value = offer.price_label;
+  const pInfoIn = document.getElementById("ownerProInfoInput");
+  if (pInfoIn && document.activeElement !== pInfoIn && offer.payment_info != null) pInfoIn.value = offer.payment_info;
+  const pUrlIn = document.getElementById("ownerProUrlInput");
+  if (pUrlIn && document.activeElement !== pUrlIn && offer.payment_url != null) pUrlIn.value = offer.payment_url;
+
   document.getElementById("membersList").innerHTML = state.members.length
     ? state.members
-        .map(m => `<div class="member-row">
+        .map(m => {
+          const isPro = Boolean(m.is_pro);
+          const planLbl = m.pro_label || (isPro ? "Pro" : "Free");
+          return `<div class="member-row">
           <div>
-            <strong>${m.name}</strong>
+            <strong>${m.name}</strong> <span class="badge ${isPro ? "long" : "status"}" style="margin-left:4px;">${planLbl}</span>
             <div class="muted mono" style="font-size:11.5px;">${m.deriv_account_id || m.email} · ${(m.account_mode || "demo").toUpperCase()} · $${Number(m.deriv_balance || 0).toFixed(2)}</div>
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
-            <span class="badge cyan">${m.risk_pct}%</span>
-            <span class="badge ${m.broker_connected ? "long" : "status"}">${m.broker_connected ? "Linked" : "No Broker"}</span>
+            <button type="button" class="pill" onclick="setMemberPlan('${m.id}','free',null)" style="${!isPro ? "opacity:0.55;" : ""}">Free</button>
+            <button type="button" class="pill" onclick="setMemberPlan('${m.id}','pro',30)">+30d Pro</button>
+            <button type="button" class="pill" onclick="setMemberPlan('${m.id}','pro',null)">Lifetime</button>
             <button type="button" class="pill" onclick="toggleMember('${m.id}')">${m.active ? "Pause" : "Resume"}</button>
           </div>
-        </div>`)
+        </div>`;
+        })
         .join("")
     : `<div class="mt5-empty-row">No invited friends connected yet.</div>`;
 
@@ -2596,6 +2630,45 @@ async function init() {
     const curOpen = Boolean(latestState && latestState.open_signup);
     const val = (document.getElementById("ownerDerivSignupUrl")?.value || "").trim();
     saveRegMode(curOpen, val);
+  });
+
+  window.setMemberPlan = async (memberId, plan, days) => {
+    try {
+      const payload = { plan };
+      if (days != null) payload.days = days;
+      await api(`/api/admin/members/${encodeURIComponent(memberId)}/plan`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      renderState(await api("/api/state"));
+    } catch (err) {
+      alert("Plan update failed: " + extractApiError(err));
+    }
+  };
+  const saveProOfferBtn = document.getElementById("saveProOfferBtn");
+  if (saveProOfferBtn) saveProOfferBtn.addEventListener("click", async () => {
+    const fb = document.getElementById("proOfferFeedback");
+    try {
+      const r = await api("/api/admin/pro-offer", {
+        method: "POST",
+        body: JSON.stringify({
+          price_label: (document.getElementById("ownerProPriceInput")?.value || "").trim(),
+          payment_info: (document.getElementById("ownerProInfoInput")?.value || "").trim(),
+          payment_url: (document.getElementById("ownerProUrlInput")?.value || "").trim(),
+        }),
+      });
+      if (latestState) { latestState.pro_offer = r.pro_offer; renderState(latestState); }
+      if (fb) fb.textContent = "Saved Pro offer!";
+    } catch (err) {
+      if (fb) fb.textContent = extractApiError(err);
+    }
+  });
+  const proCopyEmailBtn = document.getElementById("proCopyEmailBtn");
+  if (proCopyEmailBtn) proCopyEmailBtn.addEventListener("click", () => {
+    if (!currentUser || !currentUser.email) return;
+    navigator.clipboard?.writeText(currentUser.email).catch(() => {});
+    proCopyEmailBtn.textContent = `Copied: ${currentUser.email}`;
+    setTimeout(() => { proCopyEmailBtn.textContent = "Copy My Account Email"; }, 2200);
   });
 
   const doLogout = async () => {
