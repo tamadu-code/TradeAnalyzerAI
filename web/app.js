@@ -224,6 +224,9 @@ function updateTopbarContext() {
 
 function setView(viewName) {
   currentView = viewName;
+  const isChart = viewName === "chart";
+  document.documentElement.classList.toggle("chart-mode", isChart);
+  document.body.classList.toggle("chart-mode", isChart);
   document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
   const target = document.getElementById(`view-${viewName}`);
   if (target) target.classList.add("active");
@@ -234,11 +237,12 @@ function setView(viewName) {
   closeDrawer();
   updateTopbarContext();
 
-  if (viewName === "chart") {
+  if (isChart) {
     ensureTvChart();
     if (tvChart) {
       requestAnimationFrame(() => {
         resizeWebCharts();
+        setTimeout(resizeWebCharts, 100);
       });
     }
     if (!liveWs) connectLiveChart(currentSymbol, currentTf);
@@ -385,20 +389,24 @@ function updateChartFooterSummary(analysisOverride) {
 }
 
 function resizeWebCharts() {
+  const stageEl = document.querySelector(".mt5-chart-stage");
   const mainEl = document.getElementById("tvChartContainer");
   const oscEl = document.getElementById("oscChartContainer");
   const showOsc = Boolean(showRsi || showMacd);
+  const stageW = stageEl ? Math.floor(stageEl.getBoundingClientRect().width) : 0;
   if (tvChart && mainEl) {
-    const w = Math.max(200, Math.floor(mainEl.clientWidth || 0));
-    const h = Math.max(160, Math.floor(mainEl.clientHeight || 0));
-    if (w > 0 && h > 0) {
+    const r = mainEl.getBoundingClientRect();
+    const w = Math.floor(stageW > 0 ? Math.min(r.width || stageW, stageW) : r.width);
+    const h = Math.floor(r.height);
+    if (w > 40 && h > 80) {
       try { tvChart.resize(w, h); } catch { /* ignore */ }
     }
   }
   if (oscChart && oscEl && showOsc) {
-    const w = Math.max(200, Math.floor(oscEl.clientWidth || (mainEl ? mainEl.clientWidth : 0)));
-    const h = Math.max(80, Math.floor(oscEl.clientHeight || 110));
-    if (w > 0 && h > 0) {
+    const r = oscEl.getBoundingClientRect();
+    const w = Math.floor(stageW > 0 ? Math.min(r.width || stageW, stageW) : r.width);
+    const h = Math.floor(r.height);
+    if (w > 40 && h > 40) {
       try { oscChart.resize(w, h); } catch { /* ignore */ }
     }
   }
@@ -424,8 +432,10 @@ function ensureTvChart() {
   const container = document.getElementById("tvChartContainer");
   if (!container || tvChart || typeof LightweightCharts === "undefined") return;
   const isLight = resolveEffectiveTheme() === "light";
+  const initRect = container.getBoundingClientRect();
   tvChart = LightweightCharts.createChart(container, {
-    autoSize: true,
+    width: Math.max(240, Math.floor(initRect.width || window.innerWidth)),
+    height: Math.max(200, Math.floor(initRect.height || 420)),
     layout: {
       background: { color: isLight ? "#FFFFFF" : "#0B0E11" },
       textColor: isLight ? "#6B7280" : "#848E9C",
@@ -470,7 +480,8 @@ function ensureTvChart() {
   const oscEl = document.getElementById("oscChartContainer");
   if (oscEl && !oscChart) {
     oscChart = LightweightCharts.createChart(oscEl, {
-      autoSize: true,
+      width: Math.max(240, Math.floor(initRect.width || window.innerWidth)),
+      height: 104,
       layout: {
         background: { color: isLight ? "#FFFFFF" : "#0B0E11" },
         textColor: isLight ? "#6B7280" : "#848E9C",
@@ -488,7 +499,14 @@ function ensureTvChart() {
       }
     });
   }
-  setTimeout(resizeWebCharts, 60);
+  const stageEl = document.querySelector(".mt5-chart-stage");
+  if (stageEl && typeof ResizeObserver !== "undefined") {
+    try {
+      new ResizeObserver(() => requestAnimationFrame(resizeWebCharts)).observe(stageEl);
+    } catch { /* ignore */ }
+  }
+  requestAnimationFrame(resizeWebCharts);
+  setTimeout(resizeWebCharts, 100);
 }
 
 function snapChartBarTime(epoch) {
@@ -518,7 +536,7 @@ function updateIndicatorOverlays() {
   }
   const oscEl = document.getElementById("oscChartContainer");
   if (oscEl) oscEl.style.display = (showRsi || showMacd) ? "block" : "none";
-  resizeWebCharts();
+  requestAnimationFrame(resizeWebCharts);
   if (!chartBars.length) return;
 
   const I = window.TTAIndicators;

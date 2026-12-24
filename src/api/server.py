@@ -3985,4 +3985,4 @@ def serve_index() -> FileResponse:
     index = WEB_DIR / "index.html"
     if not index.exists():
         raise HTTPException(status_code=404, detail="Web UI not built yet")
-    return FileResponse(index)
+    return FileResponse(index, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
