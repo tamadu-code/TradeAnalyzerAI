@@ -832,8 +832,9 @@ function updateSignalPriceLines() {
     );
   }
 
-  // Always show projected Stop Loss & Take Profit reference lines when no live trade is open on this symbol
-  if (!hasTradeSlTp && chartBars.length >= 15) {
+  // Always show projected Stop Loss & Take Profit reference lines for Owner when no live trade is open on this symbol
+  const isProtectedWebView = Boolean(latestAnalysis && latestAnalysis.symbol === currentSymbol && latestAnalysis.strategy === "ai_engine");
+  if (!hasTradeSlTp && !isProtectedWebView && chartBars.length >= 15) {
     const lastPx = Number(chartBars[chartBars.length - 1].close);
     let atr = (latestAnalysis && latestAnalysis.symbol === currentSymbol && latestAnalysis.m5_atr != null)
       ? Number(latestAnalysis.m5_atr)
@@ -2930,8 +2931,15 @@ async function init() {
         el.textContent = `${label}: ${u === "LONG" ? "UP" : u === "SHORT" ? "DOWN" : "FLAT"}`;
         el.className = `badge mono ${u === "LONG" ? "long" : u === "SHORT" ? "short" : "cyan"}`;
       };
-      setBias("chartH4Badge", "4H", analysis.h4_bias);
-      setBias("chartH1Badge", "1H", analysis.h1_bias);
+      const isProtectedWeb = Boolean(analysis && analysis.strategy === "ai_engine");
+      ["chartH4Badge", "chartH1Badge"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = isProtectedWeb ? "none" : "";
+      });
+      if (!isProtectedWeb) {
+        setBias("chartH4Badge", "4H", analysis.h4_bias);
+        setBias("chartH1Badge", "1H", analysis.h1_bias);
+      }
       if (live && live.scanners) {
         latestScanners = live.scanners;
         syncChartSymbolDropdown();

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>TradeAnalyzerAI Live Chart</title>
   <script src="/static/vendor/lightweight-charts.js"></script>
-  <script src="/static/indicators.js"></script>
+  <script src="/static/indicators.js?v=20261224l"></script>
   <style>
     :root { --bg:#0B0E11; --surf:#131722; --txt:#E6EDF3; --mut:#848E9C; --bd:#232A38; --blue:#2979FF; --green:#26A69A; --red:#F23645; }
     [data-theme="light"] { --bg:#FFFFFF; --surf:#F5F7FA; --txt:#111827; --mut:#6B7280; --bd:#E1E5EC; }
@@ -318,7 +318,9 @@
         } catch {}
       }
 
-      if (!hasTradeSlTp && bars.length >= 15) {
+      const anaForEst = (latestAnalysis && latestAnalysis.symbol === curSym) ? latestAnalysis : null;
+      const isProtectedView = Boolean(anaForEst && anaForEst.strategy === "ai_engine");
+      if (!hasTradeSlTp && !isProtectedView && bars.length >= 15) {
         const lastPx = Number(bars[bars.length - 1].close);
         let atr = (latestAnalysis && latestAnalysis.symbol === curSym && latestAnalysis.m5_atr != null)
           ? Number(latestAnalysis.m5_atr) : 0;
@@ -526,9 +528,16 @@
         }
         if (!resp.ok) { redrawZones(); return; }
         latestAnalysis = await resp.json();
-        setBiasBadge("bH4", "4H", latestAnalysis.h4_bias);
-        setBiasBadge("bH1", "1H", latestAnalysis.h1_bias);
-        if (latestAnalysis.indicators) setIndBadge(latestAnalysis.indicators);
+        const isProtected = latestAnalysis && latestAnalysis.strategy === "ai_engine";
+        ["bH4", "bH1", "bInd"].forEach(id => {
+          const el = document.getElementById(id);
+          if (el) el.style.display = isProtected ? "none" : "";
+        });
+        if (!isProtected) {
+          setBiasBadge("bH4", "4H", latestAnalysis.h4_bias);
+          setBiasBadge("bH1", "1H", latestAnalysis.h1_bias);
+          if (latestAnalysis.indicators) setIndBadge(latestAnalysis.indicators);
+        }
         if (latestAnalysis.strategy) {
           applyStrategyIndicators(latestAnalysis.strategy, latestAnalysis.secondary_strategy, false);
         }

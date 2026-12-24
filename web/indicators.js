@@ -192,6 +192,9 @@ window.TTAIndicators = (function () {
     if (secondaryStrategy && String(secondaryStrategy) !== String(primaryStrategy)) {
       applyOne(secondaryStrategy, false);
     }
+    if (String(primaryStrategy || "").trim().toLowerCase() === "ai_engine") {
+      return { flags: base, label: "Clean Chart" };
+    }
     if (!Object.values(base).some(Boolean)) {
       base.tl = true; base.ema = true;
       names.push("Default");
