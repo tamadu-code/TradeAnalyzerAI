@@ -16,6 +16,7 @@ import com.tradeanalyzer.app.data.LearningReport
 import com.tradeanalyzer.app.data.OpenTrade
 import com.tradeanalyzer.app.data.PendingSignalItem
 import com.tradeanalyzer.app.data.PlainEnglish
+import com.tradeanalyzer.app.data.ProOffer
 import com.tradeanalyzer.app.data.ScannerInfo
 import com.tradeanalyzer.app.data.SimTradeEvent
 import com.tradeanalyzer.app.data.SimulationProgress
