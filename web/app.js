@@ -1468,18 +1468,19 @@ async function loadDerivTrades(forceRefresh = false) {
           ? `<div class="mt5-row-sub mono mt5-pos">Trailing Floor Locked: +$${Number(t.trailing_floor_usd).toFixed(2)} (Peak +$${Number(t.trailing_peak_usd || 0).toFixed(2)})${t.momentum_guard_active ? " · Momentum Guard ON" : ""}</div>`
           : `<div class="mt5-row-sub mono">Break-Even locks at +$${(t.buy_price * armR).toFixed(2)} (+${armR}R) · Momentum Guard at +$${(t.buy_price * guardR).toFixed(2)} (+${guardR}R)</div>`;
         return `
-          <div class="mt5-row">
+          <div class="mt5-row" style="cursor:pointer;" title="Click to open ${friendlySymbol(t.symbol)} chart" onclick="openTradeChart('${t.symbol}')">
             <div class="mt5-row-left">
               <div class="mt5-row-top">
                 <span class="mt5-row-sym">${friendlySymbol(t.symbol)},</span>
                 <span class="mt5-row-dir ${isBuy ? "buy" : "sell"}">${isBuy ? "buy" : "sell"} $${t.buy_price.toFixed(2)}</span>
+                <span style="font-size:11px;color:var(--accent);font-weight:600;margin-left:4px;">Chart &rarr;</span>
               </div>
               <div class="mt5-row-sub mono">${entryStr} &rarr; ${curStr} &nbsp;·&nbsp; ${t.profit_percentage.toFixed(1)}%</div>
               ${trailLine}
             </div>
             <div class="mt5-row-right">
               <div class="mt5-row-pnl mono ${pnlCls}">${t.profit >= 0 ? "+" : "-"}$${Math.abs(t.profit).toFixed(2)}</div>
-              <button type="button" class="pill danger" onclick="closeDemoTrade(${t.contract_id}, this)">Close</button>
+              <button type="button" class="pill danger" onclick="event.stopPropagation(); closeDemoTrade(${t.contract_id}, this)">Close</button>
             </div>
           </div>`;
       }).join("")
@@ -2647,6 +2648,12 @@ async function init() {
     const val = (document.getElementById("ownerDerivSignupUrl")?.value || "").trim();
     saveRegMode(curOpen, val);
   });
+
+  window.openTradeChart = sym => {
+    if (!sym) return;
+    selectChartSymbol(sym);
+    setView("chart");
+  };
 
   window.setMemberPlan = async (memberId, plan, days) => {
     try {

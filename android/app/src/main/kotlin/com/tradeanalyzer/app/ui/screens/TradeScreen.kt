@@ -67,6 +67,7 @@ fun TradeScreen(
     onSignalAction: (String, String) -> Unit = { _, _ -> },
     onOpenSafety: () -> Unit,
     onResetPracticeWallet: () -> Unit = {},
+    onOpenChart: (String) -> Unit = {},
 ) {
     val c = LocalBrandColors.current
     val context = LocalContext.current
@@ -498,6 +499,7 @@ fun TradeScreen(
                 items(state.openTrades, key = { it.contractId }) { trade ->
                     Mt5OpenPositionRow(
                         trade = trade,
+                        onOpenChart = { onOpenChart(trade.symbol) },
                         onClose = { onCloseTrade(trade.contractId) },
                     )
                     HorizontalDivider(color = c.border, thickness = 0.8.dp)
@@ -662,6 +664,7 @@ private fun PendingApprovalCard(
 @Composable
 private fun Mt5OpenPositionRow(
     trade: OpenTrade,
+    onOpenChart: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     val c = LocalBrandColors.current
@@ -676,6 +679,7 @@ private fun Mt5OpenPositionRow(
         modifier = Modifier
             .fillMaxWidth()
             .background(c.bg)
+            .clickable { onOpenChart() }
             .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -701,6 +705,12 @@ private fun Mt5OpenPositionRow(
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
                 )
+                Text(
+                    text = "Chart →",
+                    color = c.mt5Blue,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
             Text(
                 text = "$entryStr → $curStr  (${"%.1f".format(trade.profitPct)}%)",
@@ -719,7 +729,7 @@ private fun Mt5OpenPositionRow(
                 )
             } else {
                 Text(
-                    text = "Trailing arms +$${"%.2f".format(trade.buyPrice)} · Momentum Guard +$${"%.2f".format(trade.buyPrice * trade.momentumGuardR)}",
+                    text = "Break-Even locks +$${"%.2f".format(trade.buyPrice * 1.40)} · Momentum Guard +$${"%.2f".format(trade.buyPrice * trade.momentumGuardR)}",
                     color = c.textMuted,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,

@@ -427,6 +427,10 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                         onSignalAction = vm::actOnPendingSignal,
                                         onOpenSafety = { showSafetyScreen = true },
                                         onResetPracticeWallet = vm::resetPracticeWallet,
+                                        onOpenChart = { sym ->
+                                            vm.selectSymbol(sym)
+                                            currentTab = Mt5Tab.CHART
+                                        },
                                     )
                                     Mt5Tab.HISTORY -> HistoryScreen(
                                         state = state,
