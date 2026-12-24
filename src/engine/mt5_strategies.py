@@ -1257,6 +1257,7 @@ class MT5H4BreakoutRetestConfig:
     """Zero-lookahead H4 Horizontal Support/Resistance Breakout & Retest configuration."""
 
     retest_tf: str = "H4"              # "H4", "H1", "M15", or "M5"
+    break_tf: str = "H4"               # "H4" (classic), or "H1" / "M15" / "M5" (fast intraday breakout of H4 level)
     pivot_left: int = 2
     pivot_right: int = 2
     min_touches: int = 1
@@ -1269,6 +1270,12 @@ class MT5H4BreakoutRetestConfig:
     max_pierce_atr: float = 0.60
     use_h4_trend_filter: bool = True
     strict_h4_trend: bool = False
+    require_h1_align: bool = False
+    fast_break_margin_atr: float = 0.25
+    fast_break_min_body_atr: float = 0.50
+    fast_retest_tol_atr: float = 0.40
+    fast_max_pierce_atr: float = 0.80
+    fast_retest_window_bars: int = 12
     min_h4_adx: float = 0.0
     killzone_start_utc: int = 0
     killzone_end_utc: int = 24
@@ -1300,6 +1307,10 @@ class MT5H4BreakoutRetestEngine:
         self._h4_adx = IncrementalADX(14)
         self._h4_close: float | None = None
 
+        self._h1_ema_fast = IncrementalEMA(20)
+        self._h1_ema_slow = IncrementalEMA(50)
+        self._h1_close_val: float | None = None
+
         self._h1_atr = IncrementalATR(14)
         self._m15_atr = IncrementalATR(14)
         self._m5_atr = IncrementalATR(14)
@@ -1309,6 +1320,7 @@ class MT5H4BreakoutRetestEngine:
         self._h4_idx = 0
         self.zones: list[H4SRZone] = []
         self.pending_retests: list[PendingH4Retest] = []
+        self._fast_pending: list[dict[str, object]] = []
 
         self._cur_day: str | None = None
         self._trades_today = 0
@@ -1564,9 +1576,223 @@ class MT5H4BreakoutRetestEngine:
         if len(self.pending_retests) > 4:
             self.pending_retests = self.pending_retests[-4:]
 
+    @property
+    def h1_real_trend(self) -> Direction:
+        f, s = self._h1_ema_fast.value, self._h1_ema_slow.value
+        if f is None or s is None or self._h1_close_val is None:
+            return Direction.NEUTRAL
+        if f > s and self._h1_close_val > s:
+            return Direction.LONG
+        if f < s and self._h1_close_val < s:
+            return Direction.SHORT
+        return Direction.NEUTRAL
+
+    def _fast_trend_allows(self, direction: Direction) -> bool:
+        if not self._trend_allows(direction):
+            return False
+        if self.cfg.require_h1_align:
+            if self.h1_real_trend != direction or self.h4_trend != direction:
+                return False
+        return True
+
+    def _check_fast_breakout(self, bar: Candle, close_ep: int, local_atr: float) -> None:
+        if local_atr <= 0.0 or not self.zones:
+            return
+        margin = self.cfg.fast_break_margin_atr * local_atr
+        min_body = self.cfg.fast_break_min_body_atr * local_atr
+        for z in self.zones:
+            if z.broken or z.touches < self.cfg.min_touches:
+                continue
+            if (
+                z.kind == "RESISTANCE"
+                and bar.is_bullish
+                and bar.open <= z.price + 0.50 * local_atr
+                and bar.close > z.price + margin
+                and bar.body >= min_body
+                and self._fast_trend_allows(Direction.LONG)
+            ):
+                z.broken = True
+                self._fast_pending.append(
+                    {
+                        "direction": Direction.LONG,
+                        "level": z.price,
+                        "break_atr": local_atr,
+                        "zone_touches": z.touches,
+                        "armed_epoch": close_ep,
+                        "bars_left": self.cfg.fast_retest_window_bars,
+                    }
+                )
+            elif (
+                z.kind == "SUPPORT"
+                and bar.is_bearish
+                and bar.open >= z.price - 0.50 * local_atr
+                and bar.close < z.price - margin
+                and bar.body >= min_body
+                and self._fast_trend_allows(Direction.SHORT)
+            ):
+                z.broken = True
+                self._fast_pending.append(
+                    {
+                        "direction": Direction.SHORT,
+                        "level": z.price,
+                        "break_atr": local_atr,
+                        "zone_touches": z.touches,
+                        "armed_epoch": close_ep,
+                        "bars_left": self.cfg.fast_retest_window_bars,
+                    }
+                )
+        if len(self._fast_pending) > 4:
+            self._fast_pending = self._fast_pending[-4:]
+
+    def _check_fast_retest(self, bar: Candle, bar_close_ep: int, local_atr: float, tf_name: str) -> None:
+        if not self._fast_pending or local_atr <= 0.0:
+            return
+        dt = datetime.fromtimestamp(bar_close_ep, tz=timezone.utc)
+        day_str = dt.strftime("%Y-%m-%d")
+        if day_str != self._cur_day:
+            self._cur_day = day_str
+            self._trades_today = 0
+        if not (self.cfg.killzone_start_utc <= dt.hour < self.cfg.killzone_end_utc):
+            return
+        if self._trades_today >= self.cfg.max_trades_per_day:
+            return
+
+        b_tf = self.cfg.break_tf.upper()
+        remaining: list[dict[str, object]] = []
+        triggered = False
+        for setup in self._fast_pending:
+            armed_ep = int(setup["armed_epoch"])  # type: ignore[arg-type]
+            if bar.epoch < armed_ep:
+                remaining.append(setup)
+                continue
+            bars_left = int(setup["bars_left"]) - 1  # type: ignore[arg-type]
+            setup["bars_left"] = bars_left
+            if bars_left <= 0:
+                continue
+
+            lvl = float(setup["level"])  # type: ignore[arg-type]
+            ref_atr = max(local_atr, float(setup["break_atr"]))  # type: ignore[arg-type]
+            tol = self.cfg.fast_retest_tol_atr * ref_atr
+            max_pierce = self.cfg.fast_max_pierce_atr * ref_atr
+            direction = setup["direction"]
+            z_touches = int(setup["zone_touches"])  # type: ignore[arg-type]
+
+            if direction == Direction.LONG and bar.close < lvl - max_pierce:
+                continue
+            if direction == Direction.SHORT and bar.close > lvl + max_pierce:
+                continue
+            if triggered:
+                remaining.append(setup)
+                continue
+
+            sig: TradeSignal | None = None
+            if direction == Direction.LONG:
+                touched = bar.low <= lvl + tol and bar.low >= lvl - max_pierce
+                lower_wick = min(bar.open, bar.close) - bar.low
+                rejected = bar.close > lvl and (bar.is_bullish or lower_wick >= max(bar.body, 1e-9))
+                if touched and rejected:
+                    entry = bar.close
+                    sl = min(bar.low, lvl) - self.cfg.sl_buffer_atr * local_atr
+                    sl_dist = entry - sl
+                    if self.cfg.min_sl_atr * local_atr <= sl_dist <= self.cfg.max_sl_atr * local_atr:
+                        sig = TradeSignal(
+                            symbol=self.symbol,
+                            direction=Direction.LONG,
+                            entry_price=entry,
+                            stop_loss=sl,
+                            tp1=entry + self.tm.tp1_r * sl_dist,
+                            tp2=entry + self.tm.tp2_r * sl_dist,
+                            timestamp=bar_close_ep,
+                            reason=f"H4 Resistance {b_tf}-Breakout & {tf_name} Retest Bounce at {lvl:.4f} (H4+H1 LONG)",
+                            confluence_score=84 if z_touches >= 2 else 80,
+                            metadata={
+                                "strategy": "h4_breakout_retest",
+                                "break_tf": b_tf,
+                                "retest_tf": tf_name,
+                                "h4_level": lvl,
+                                "zone_touches": z_touches,
+                            },
+                        )
+            elif direction == Direction.SHORT:
+                touched = bar.high >= lvl - tol and bar.high <= lvl + max_pierce
+                upper_wick = bar.high - max(bar.open, bar.close)
+                rejected = bar.close < lvl and (bar.is_bearish or upper_wick >= max(bar.body, 1e-9))
+                if touched and rejected:
+                    entry = bar.close
+                    sl = max(bar.high, lvl) + self.cfg.sl_buffer_atr * local_atr
+                    sl_dist = sl - entry
+                    if self.cfg.min_sl_atr * local_atr <= sl_dist <= self.cfg.max_sl_atr * local_atr:
+                        sig = TradeSignal(
+                            symbol=self.symbol,
+                            direction=Direction.SHORT,
+                            entry_price=entry,
+                            stop_loss=sl,
+                            tp1=entry - self.tm.tp1_r * sl_dist,
+                            tp2=entry - self.tm.tp2_r * sl_dist,
+                            timestamp=bar_close_ep,
+                            reason=f"H4 Support {b_tf}-Breakdown & {tf_name} Retest Rejection at {lvl:.4f} (H4+H1 SHORT)",
+                            confluence_score=84 if z_touches >= 2 else 80,
+                            metadata={
+                                "strategy": "h4_breakout_retest",
+                                "break_tf": b_tf,
+                                "retest_tf": tf_name,
+                                "h4_level": lvl,
+                                "zone_touches": z_touches,
+                            },
+                        )
+            if sig is not None:
+                self._pending_signal = sig
+                self._trades_today += 1
+                triggered = True
+            else:
+                remaining.append(setup)
+        self._fast_pending = remaining
+
+    def _on_h4_zones_only(self, h4: Candle) -> None:
+        idx = self._h4_idx
+        self._h4_idx += 1
+        self._h4_ema_fast.update(h4.close)
+        self._h4_ema_slow.update(h4.close)
+        h4_atr = self._h4_atr.update(h4)
+        self._h4_adx.update(h4)
+        self._h4_close = h4.close
+        self._h4_win.append((idx, h4))
+        if len(self._h4_win) == self._h4_win.maxlen and h4_atr is not None and h4_atr > 0.0:
+            center_pos = self.cfg.pivot_left
+            c_idx, c_bar = self._h4_win[center_pos]
+            is_sh = all(
+                c_bar.high >= b.high for pos, (_, b) in enumerate(self._h4_win) if pos != center_pos
+            ) and any(
+                c_bar.high > b.high for pos, (_, b) in enumerate(self._h4_win) if pos != center_pos
+            )
+            is_sl = all(
+                c_bar.low <= b.low for pos, (_, b) in enumerate(self._h4_win) if pos != center_pos
+            ) and any(
+                c_bar.low < b.low for pos, (_, b) in enumerate(self._h4_win) if pos != center_pos
+            )
+            if is_sh:
+                self._add_or_merge_zone("RESISTANCE", c_bar.high, c_idx, h4_atr)
+            if is_sl:
+                self._add_or_merge_zone("SUPPORT", c_bar.low, c_idx, h4_atr)
+        self.zones = [
+            z for z in self.zones if (not z.broken) and (idx - z.last_h4_idx) <= self.cfg.max_zone_age_h4
+        ]
+
     def on_h1_close(self, h1_candle: Candle) -> Direction:
+        self._h1_ema_fast.update(h1_candle.close)
+        self._h1_ema_slow.update(h1_candle.close)
+        self._h1_close_val = h1_candle.close
         h1_atr = self._h1_atr.update(h1_candle)
         h1_close_ep = h1_candle.close_epoch if h1_candle.close_epoch is not None else h1_candle.epoch + 3600
+        b_tf = self.cfg.break_tf.upper()
+        if b_tf != "H4":
+            if self.cfg.retest_tf.upper() == "H1" and h1_atr is not None and h1_atr > 0.0:
+                self._check_fast_retest(h1_candle, h1_close_ep, h1_atr, "H1")
+            if b_tf == "H1" and h1_atr is not None and h1_atr > 0.0:
+                self._check_fast_breakout(h1_candle, h1_close_ep, h1_atr)
+            for h4 in self._h4_agg.update(h1_candle):
+                self._on_h4_zones_only(h4)
+            return self.h4_trend
         if self.cfg.retest_tf.upper() == "H1" and h1_atr is not None and h1_atr > 0.0:
             self._check_retest_candle(h1_candle, h1_close_ep, h1_atr, "H1")
         for h4 in self._h4_agg.update(h1_candle):
@@ -1575,15 +1801,28 @@ class MT5H4BreakoutRetestEngine:
 
     def on_m15_close(self, bar: Candle) -> list:
         m15_atr = self._m15_atr.update(bar)
+        close_ep = bar.close_epoch if bar.close_epoch is not None else bar.epoch + 900
+        b_tf = self.cfg.break_tf.upper()
+        if b_tf != "H4":
+            if self.cfg.retest_tf.upper() == "M15" and m15_atr is not None and m15_atr > 0.0:
+                self._check_fast_retest(bar, close_ep, m15_atr, "M15")
+            if b_tf == "M15" and m15_atr is not None and m15_atr > 0.0:
+                self._check_fast_breakout(bar, close_ep, m15_atr)
+            return []
         if self.cfg.retest_tf.upper() == "M15" and m15_atr is not None and m15_atr > 0.0:
-            close_ep = bar.close_epoch if bar.close_epoch is not None else bar.epoch + 900
             self._check_retest_candle(bar, close_ep, m15_atr, "M15")
         return []
 
     def on_m5_close(self, m5_candle: Candle) -> TradeSignal | None:
         m5_atr = self._m5_atr.update(m5_candle)
-        if self.cfg.retest_tf.upper() == "M5" and m5_atr is not None and m5_atr > 0.0:
-            close_ep = m5_candle.close_epoch if m5_candle.close_epoch is not None else m5_candle.epoch + 300
+        close_ep = m5_candle.close_epoch if m5_candle.close_epoch is not None else m5_candle.epoch + 300
+        b_tf = self.cfg.break_tf.upper()
+        if b_tf != "H4":
+            if self.cfg.retest_tf.upper() == "M5" and m5_atr is not None and m5_atr > 0.0:
+                self._check_fast_retest(m5_candle, close_ep, m5_atr, "M5")
+            if b_tf == "M5" and m5_atr is not None and m5_atr > 0.0:
+                self._check_fast_breakout(m5_candle, close_ep, m5_atr)
+        elif self.cfg.retest_tf.upper() == "M5" and m5_atr is not None and m5_atr > 0.0:
             self._check_retest_candle(m5_candle, close_ep, m5_atr, "M5")
         if self._pending_signal is not None:
             sig = self._pending_signal

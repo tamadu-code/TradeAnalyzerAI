@@ -774,11 +774,21 @@ class AutonomousLearner:
         r_tf = str(src.get("retest_tf", "H4")).upper()
         if r_tf not in ("H4", "H1", "M15", "M5"):
             r_tf = "H4"
+        b_tf = str(src.get("break_tf", "H4")).upper()
+        if b_tf not in ("H4", "H1", "M15", "M5"):
+            b_tf = "H4"
         return (
             MT5H4BreakoutRetestConfig(
                 retest_tf=r_tf,
+                break_tf=b_tf,
                 use_h4_trend_filter=bool(src.get("use_h4_trend_filter", True)),
+                require_h1_align=bool(src.get("require_h1_align", False)),
                 break_min_body_atr=float(src.get("break_min_body_atr", 0.40)),
+                fast_break_margin_atr=float(src.get("fast_break_margin_atr", 0.25)),
+                fast_break_min_body_atr=float(src.get("fast_break_min_body_atr", 0.50)),
+                fast_retest_tol_atr=float(src.get("fast_retest_tol_atr", 0.40)),
+                fast_max_pierce_atr=float(src.get("fast_max_pierce_atr", 0.80)),
+                fast_retest_window_bars=int(src.get("fast_retest_window_bars", 12)),
                 killzone_start_utc=int(src.get("killzone_start_utc", 7 if is_fx else 0)),
                 killzone_end_utc=int(src.get("killzone_end_utc", 17 if is_fx else 24)),
             ),
@@ -864,12 +874,22 @@ class AutonomousLearner:
             r_tf = str(src.get("retest_tf", "H4")).upper()
             if r_tf not in ("H4", "H1", "M15", "M5"):
                 r_tf = "H4"
+            b_tf = str(src.get("break_tf", "H4")).upper()
+            if b_tf not in ("H4", "H1", "M15", "M5"):
+                b_tf = "H4"
             return MT5H4BreakoutRetestEngine(
                 symbol=symbol,
                 config=MT5H4BreakoutRetestConfig(
                     retest_tf=r_tf,
+                    break_tf=b_tf,
                     use_h4_trend_filter=bool(src.get("use_h4_trend_filter", True)),
+                    require_h1_align=bool(src.get("require_h1_align", False)),
                     break_min_body_atr=float(src.get("break_min_body_atr", 0.40)),
+                    fast_break_margin_atr=float(src.get("fast_break_margin_atr", 0.25)),
+                    fast_break_min_body_atr=float(src.get("fast_break_min_body_atr", 0.50)),
+                    fast_retest_tol_atr=float(src.get("fast_retest_tol_atr", 0.40)),
+                    fast_max_pierce_atr=float(src.get("fast_max_pierce_atr", 0.80)),
+                    fast_retest_window_bars=int(src.get("fast_retest_window_bars", 12)),
                     killzone_start_utc=kz_s,
                     killzone_end_utc=kz_e,
                 ),
