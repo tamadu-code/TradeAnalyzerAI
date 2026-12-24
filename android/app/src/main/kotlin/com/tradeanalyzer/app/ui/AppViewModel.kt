@@ -51,7 +51,7 @@ data class AppUiState(
     val tradingAccountMode: String = "demo",
     val account: AccountSummary = AccountSummary(connected = false),
     val selectedSymbol: String = "cryBTCUSD",
-    val selectedTimeframe: String = "M5",
+    val selectedTimeframe: String = "M15",
     val candles: List<CandlePoint> = emptyList(),
     val scanners: Map<String, ScannerInfo> = emptyMap(),
     val openTrades: List<OpenTrade> = emptyList(),
@@ -87,6 +87,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private var pollJob: Job? = null
     private var networkCallbackRegistered = false
+    private var tfManualOverride = false
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -491,7 +492,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectSymbol(symbol: String) {
-        _ui.update { it.copy(selectedSymbol = symbol) }
+        tfManualOverride = false
+        val targetTf = _ui.value.scanners[symbol]?.setupTimeframe
+            ?: if (symbol == "cryETHUSD") "H1" else "M15"
+        _ui.update { it.copy(selectedSymbol = symbol, selectedTimeframe = targetTf) }
         viewModelScope.launch {
             runCatching { api.getCandles(symbol, 200) }.onSuccess { bars ->
                 _ui.update { it.copy(candles = bars) }
@@ -500,6 +504,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTimeframe(tf: String) {
+        tfManualOverride = true
         _ui.update { it.copy(selectedTimeframe = tf) }
     }
 
@@ -554,7 +559,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             runCatching { api.getLiveScanners(sym) }.onSuccess { sc ->
                 anySuccess = true
-                _ui.update { it.copy(scanners = sc) }
+                _ui.update { prev ->
+                    val autoTf = sc[prev.selectedSymbol]?.setupTimeframe
+                    if (!tfManualOverride && !autoTf.isNullOrBlank() && autoTf != prev.selectedTimeframe) {
+                        prev.copy(scanners = sc, selectedTimeframe = autoTf)
+                    } else {
+                        prev.copy(scanners = sc)
+                    }
+                }
             }
             runCatching { api.getMyPendingSignals() }.onSuccess { pending ->
                 anySuccess = true

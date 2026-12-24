@@ -122,6 +122,8 @@ data class ScannerInfo(
     val activeZones: Int,
     val lastPrice: Double?,
     val secondaryStrategy: String? = null,
+    val setupTimeframe: String = "M15",
+    val setupTimeframeLabel: String = "M15",
 )
 
 data class JournalEntry(

@@ -52,6 +52,8 @@ class LiveScannerStatus:
     symbol: str
     strategy: str = "lsf"
     secondary_strategy: str | None = None
+    setup_timeframe: str = "M15"
+    setup_timeframe_label: str = "M15"
     running: bool = False
     warmed_up: bool = False
     h1_bias: str = "NEUTRAL"
@@ -178,7 +180,14 @@ class LiveLSFScanner:
         self._ctx_m15_close: float | None = None
         self._recent_m5: deque[Candle] = deque(maxlen=300)
 
-        self.status = LiveScannerStatus(symbol=symbol, strategy=strategy, secondary_strategy=self.secondary_strategy)
+        setup_tf, setup_tf_label = self._compute_setup_timeframe()
+        self.status = LiveScannerStatus(
+            symbol=symbol,
+            strategy=strategy,
+            secondary_strategy=self.secondary_strategy,
+            setup_timeframe=setup_tf,
+            setup_timeframe_label=setup_tf_label,
+        )
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
 
@@ -188,6 +197,34 @@ class LiveLSFScanner:
         self._pending_limit_signal: TradeSignal | None = None
         self._pending_limit_bars_left: int = 0
         self.analysis_log: list[dict[str, Any]] = []
+
+    def _compute_setup_timeframe(self) -> tuple[str, str]:
+        """Return (primary_chart_tf, display_label) matching the exact candle TF this scanner evaluates for entries."""
+        def _tf_for(eng: Any) -> str:
+            if isinstance(eng, MT5H4BreakoutRetestEngine):
+                return str(eng.cfg.retest_tf or "M15").upper()
+            if isinstance(eng, ForexTrendPullbackEngine):
+                return str(eng.cfg.entry_tf or "H1").upper()
+            if isinstance(eng, LSFEngine):
+                return "M5"
+            return "M15"
+
+        if isinstance(self.engine, MultiStrategyEnsembleEngine):
+            tfs: list[str] = []
+            for _, sub in self.engine.members:
+                t = _tf_for(sub)
+                if t not in tfs:
+                    tfs.append(t)
+            if not tfs:
+                return ("M15", "M15")
+            if len(tfs) == 1:
+                return (tfs[0], tfs[0])
+            primary = "M15" if "M15" in tfs else tfs[0]
+            ordered = [primary] + [t for t in tfs if t != primary]
+            return (primary, " + ".join(ordered))
+
+        tf = _tf_for(self.engine)
+        return (tf, tf)
 
     def _log_event(self, stage: str, message: str, epoch: int | None = None) -> None:
         ts = (
@@ -488,6 +525,8 @@ class LiveLSFScanner:
                 "symbol": self.symbol,
                 "strategy": self.strategy,
                 "secondary_strategy": self.secondary_strategy,
+                "setup_timeframe": self.status.setup_timeframe,
+                "setup_timeframe_label": self.status.setup_timeframe_label,
                 "warmed_up": self.status.warmed_up,
                 "h1_bias": dna_ctx["h1_bias"] if dna_ctx["h1_bias"] != "NEUTRAL" else bias,
                 "h4_bias": dna_ctx["h4_bias"],
@@ -521,6 +560,8 @@ class LiveLSFScanner:
             return {
                 "symbol": self.symbol,
                 "strategy": self.strategy,
+                "setup_timeframe": self.status.setup_timeframe,
+                "setup_timeframe_label": self.status.setup_timeframe_label,
                 "warmed_up": self.status.warmed_up,
                 "h1_bias": self.engine.h4_trend.value,
                 "h4_bias": dna_ctx["h4_bias"],
@@ -562,6 +603,8 @@ class LiveLSFScanner:
             return {
                 "symbol": self.symbol,
                 "strategy": self.strategy,
+                "setup_timeframe": self.status.setup_timeframe,
+                "setup_timeframe_label": self.status.setup_timeframe_label,
                 "warmed_up": self.status.warmed_up,
                 "h1_bias": self.engine.h4_bias.value,
                 "h4_bias": dna_ctx["h4_bias"],
@@ -613,6 +656,9 @@ class LiveLSFScanner:
 
         return {
             "symbol": self.symbol,
+            "strategy": self.strategy,
+            "setup_timeframe": self.status.setup_timeframe,
+            "setup_timeframe_label": self.status.setup_timeframe_label,
             "warmed_up": self.status.warmed_up,
             "h1_bias": self.engine.h1_bias.value,
             "h4_bias": dna_ctx["h4_bias"],

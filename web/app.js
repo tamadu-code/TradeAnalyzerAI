@@ -1,6 +1,7 @@
 let allReports = [];
 let currentSymbol = "R_10";
-let currentTf = "M5";
+let currentTf = "M15";
+let tfManualOverride = false;
 let currentView = "quotes";
 let tvChart = null;
 let oscChart = null;
@@ -412,15 +413,45 @@ function resizeWebCharts() {
   }
 }
 
+function syncChartTimeframeToBot(setupTf, setupLabel, forceAuto = false) {
+  const tf = (setupTf || "M15").toUpperCase();
+  const lbl = setupLabel || tf;
+  const badge = document.getElementById("chartBotTfBadge");
+  if (badge) {
+    badge.textContent = `BOT: ${lbl}`;
+    badge.title = `Bot watches ${lbl} candles for trade setups on ${friendlySymbol(currentSymbol)}`;
+  }
+  const tfSel = document.getElementById("chartTfSelect");
+  if (tfSel) {
+    Array.from(tfSel.options).forEach(opt => {
+      const base = opt.dataset.baseLabel || opt.textContent.replace(" ★ Bot", "");
+      opt.dataset.baseLabel = base;
+      opt.textContent = opt.value === tf ? `${base} ★ Bot` : base;
+    });
+  }
+  if ((forceAuto || !tfManualOverride) && currentTf !== tf) {
+    currentTf = tf;
+    if (tfSel) tfSel.value = tf;
+    connectLiveChart(currentSymbol, currentTf);
+  }
+}
+
 function selectChartSymbol(sym) {
   currentSymbol = sym;
   webIndManualOverride = false;
+  tfManualOverride = false;
   lastWebAutoStratKey = "";
   const sel = document.getElementById("chartSymbolSelect");
   if (sel) sel.value = sym;
+  const sc = latestScanners && latestScanners[sym];
+  const targetTf = (sc && sc.setup_timeframe) ? String(sc.setup_timeframe).toUpperCase() : (sym === "cryETHUSD" ? "H1" : "M15");
+  const targetLabel = (sc && sc.setup_timeframe_label) ? String(sc.setup_timeframe_label) : targetTf;
+  currentTf = targetTf;
+  const tfSel = document.getElementById("chartTfSelect");
+  if (tfSel) tfSel.value = currentTf;
+  syncChartTimeframeToBot(targetTf, targetLabel, true);
   renderQuotesList();
   connectLiveChart(currentSymbol, currentTf);
-  const sc = latestScanners && latestScanners[sym];
   if (sc && sc.strategy) {
     applyWebStrategyIndicators(sc.strategy, sc.secondary_strategy, true);
   }
@@ -1722,7 +1753,8 @@ async function init() {
   const tfSel = document.getElementById("chartTfSelect");
   if (tfSel) {
     tfSel.addEventListener("change", () => {
-      currentTf = tfSel.value || "M5";
+      tfManualOverride = true;
+      currentTf = tfSel.value || "M15";
       connectLiveChart(currentSymbol, currentTf);
     });
   }
@@ -2738,6 +2770,9 @@ async function init() {
       latestAnalysis = analysis;
       if (analysis && analysis.strategy) {
         applyWebStrategyIndicators(analysis.strategy, analysis.secondary_strategy, false);
+      }
+      if (analysis && analysis.setup_timeframe) {
+        syncChartTimeframeToBot(analysis.setup_timeframe, analysis.setup_timeframe_label, false);
       }
       const setBias = (elId, label, b) => {
         const el = document.getElementById(elId);

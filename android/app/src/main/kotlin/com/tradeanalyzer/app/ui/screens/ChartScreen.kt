@@ -101,6 +101,8 @@ fun ChartScreen(
     } else {
         friendlyStrat(scanner?.strategy)
     }
+    val botTf = scanner?.setupTimeframe ?: if (state.selectedSymbol == "cryETHUSD") "H1" else "M15"
+    val botTfLabel = scanner?.setupTimeframeLabel ?: botTf
 
     Column(
         modifier = Modifier
@@ -112,6 +114,8 @@ fun ChartScreen(
             title = "${spec.code} · ${state.selectedTimeframe}",
             onOpenDrawer = onOpenDrawer,
             actions = {
+                Mt5TagPill(text = "BOT $botTfLabel", color = c.mt5Blue)
+                Spacer(Modifier.width(4.dp))
                 Mt5TagPill(text = "LIVE WS", color = c.mt5Green)
                 IconButton(
                     onClick = {
@@ -237,13 +241,14 @@ fun ChartScreen(
                 ) {
                     CHART_TFS.forEach { (tfCode, tfLabel) ->
                         val active = tfCode == state.selectedTimeframe
+                        val isBotTf = tfCode == botTf
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    text = "$tfCode · $tfLabel",
-                                    color = if (active) c.mt5Blue else c.textPrimary,
+                                    text = if (isBotTf) "$tfCode · $tfLabel (Bot)" else "$tfCode · $tfLabel",
+                                    color = if (active) c.mt5Blue else if (isBotTf) c.mt5Green else c.textPrimary,
                                     fontSize = 13.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    fontWeight = if (active || isBotTf) FontWeight.Bold else FontWeight.Medium,
                                     fontFamily = FontFamily.Monospace,
                                 )
                             },
@@ -401,7 +406,7 @@ fun ChartScreen(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "$strategyLabel · Trend: ${PlainEnglish.trendLabel(scanner?.bias ?: "NEUTRAL")}",
+                    text = "$strategyLabel · Bot watches $botTfLabel · ${PlainEnglish.trendLabel(scanner?.bias ?: "NEUTRAL")}",
                     color = c.textPrimary,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
