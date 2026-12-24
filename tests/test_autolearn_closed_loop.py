@@ -1137,3 +1137,37 @@ def test_post_exit_shadow_tracker_verdicts_and_scoreboard(tmp_path: Path) -> Non
     assert summary["closed_too_early"] == 1
     assert summary["stalled"] == 1
     assert summary["watching"] == 0
+
+    # Manual close helper wires cached open trade into 4h post-exit watch cleanly
+    from src.api import server as srv
+    orig_dna = srv.LEARNER.dna_recorder
+    orig_cache = srv._DERIV_TRADES_CACHE.get("data")
+    try:
+        srv.LEARNER.dna_recorder = rec
+        srv._DERIV_TRADES_CACHE["data"] = {
+            "open_trades": [
+                {
+                    "contract_id": 104,
+                    "symbol": "frxEURUSD",
+                    "contract_type": "MULTUP",
+                    "buy_price": 10.0,
+                    "entry_spot": 1.0700,
+                    "current_spot": 1.0730,
+                    "stop_loss_price": 1.0660,
+                    "take_profit_price": 1.0780,
+                    "profit": 6.0,
+                }
+            ]
+        }
+        srv._start_manual_close_post_exit_watch(104, sold_for=16.0)
+        assert "104" in rec.records
+        assert rec.records["104"]["post_exit"]["exit_kind"] == "MANUAL_CLOSE"
+        assert rec.records["104"]["post_exit"]["locked_pnl_usd"] == 6.0
+        ev_m = rec.update_post_exit_watches({"frxEURUSD": (1.0790, 1.0725, 1.0785)}, now_epoch=t0 + 1800)
+        assert len(ev_m) == 1 and ev_m[0]["verdict"] == "CLOSED_TOO_EARLY"
+        dm = rec.get_diagnosis(104)
+        assert dm["post_exit_badge"] == "Closed Too Early"
+        assert any("closed this trade manually" in w for w in dm["why_it_happened"])
+    finally:
+        srv.LEARNER.dna_recorder = orig_dna
+        srv._DERIV_TRADES_CACHE["data"] = orig_cache

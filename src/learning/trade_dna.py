@@ -190,22 +190,24 @@ def build_plain_english_diagnosis(
     post_exit_badge: str | None = None
     if post_exit:
         post_exit_verdict = str(post_exit.get("verdict") or "WATCHING").upper()
+        is_manual = str(post_exit.get("exit_kind") or "").upper() == "MANUAL_CLOSE"
+        close_actor = "you closed this trade manually" if is_manual else "the bot locked your profit early"
         if post_exit_verdict == "GOOD_SAVE":
             post_exit_badge = "Good Save"
             why.append(
-                "What Happened Next: Good Save — after the bot locked your profit early, price reversed all the way past your old Safety Stop. Closing early saved you from a full loss."
+                f"What Happened Next: Good Save — after {close_actor}, price reversed all the way past your old Safety Stop. Closing early saved you from a full loss."
             )
             facts.append({"label": "What Happened Next", "value": "Good Save (Avoided Full Loss)"})
         elif post_exit_verdict == "CLOSED_TOO_EARLY":
             post_exit_badge = "Closed Too Early"
             why.append(
-                "What Happened Next: Closed Too Early — after locking profit early, price bounced back and reached your original full Take-Profit within 4 hours."
+                f"What Happened Next: Closed Too Early — after {close_actor}, price moved on to hit your original full Take-Profit within 4 hours."
             )
             facts.append({"label": "What Happened Next", "value": "Closed Too Early (Later Hit Full TP)"})
         elif post_exit_verdict == "STALLED_IN_RANGE":
             post_exit_badge = "Stalled in Range"
             why.append(
-                "What Happened Next: Stalled in Range — price drifted sideways for 4 hours after exit without reaching your original full target."
+                f"What Happened Next: Stalled in Range — after {close_actor}, price drifted sideways for 4 hours without reaching your original full target."
             )
             facts.append({"label": "What Happened Next", "value": "Stalled in Range (4h)"})
         else:

@@ -1533,17 +1533,18 @@ async def _profit_lock_watcher() -> None:
                 ev_v = ev["verdict"]
                 locked_p = ev["locked_pnl_usd"]
                 stake_v = ev["stake_usd"]
+                manual_tag = " (Manual Close)" if str(ev.get("exit_kind") or "").upper() == "MANUAL_CLOSE" else ""
                 if ev_v == "GOOD_SAVE":
                     _notify_owner(
-                        f"✅ <b>Post-Exit Check · Good Save</b>\n"
+                        f"✅ <b>Post-Exit Check{manual_tag} · Good Save</b>\n"
                         f"{ev_sym} later reversed past your old Safety Stop — "
-                        f"locking <b>${locked_p:+.2f}</b> early saved you from a <b>-${stake_v:.2f}</b> loss."
+                        f"closing at <b>${locked_p:+.2f}</b> saved you from a <b>-${stake_v:.2f}</b> loss."
                     )
                 elif ev_v == "CLOSED_TOO_EARLY":
                     _notify_owner(
-                        f"👀 <b>Post-Exit Check · Closed Too Early</b>\n"
-                        f"{ev_sym} bounced back and hit your original full Take-Profit within 4h "
-                        f"(after locking <b>${locked_p:+.2f}</b>). Logged for threshold tuning."
+                        f"👀 <b>Post-Exit Check{manual_tag} · Closed Too Early</b>\n"
+                        f"{ev_sym} later hit your original full Take-Profit within 4h "
+                        f"(after closing at <b>${locked_p:+.2f}</b>)."
                     )
 
             # Protect invited friends' open positions every 3rd cycle (~15s) using warm executors
@@ -2916,13 +2917,48 @@ def get_trade_diagnosis(contract_id: str) -> dict[str, Any]:
     }
 
 
+def _start_manual_close_post_exit_watch(cid_int: int, sold_for: Any = None) -> None:
+    """Start 4-hour post-exit shadow tracking for a manually closed owner position using cached snapshot."""
+    cached_open = (_DERIV_TRADES_CACHE.get("data") or {}).get("open_trades", [])
+    snap = next((t for t in cached_open if t.get("contract_id") is not None and int(t["contract_id"]) == cid_int), None)
+    if not snap:
+        return
+    sym = str(snap.get("symbol") or "")
+    direction = "LONG" if str(snap.get("contract_type", "")).upper() == "MULTUP" else "SHORT"
+    stake = float(snap.get("buy_price", 0.0) or 0.0)
+    if sold_for is not None and stake > 0.0:
+        locked_pnl = round(float(sold_for) - stake, 2)
+    else:
+        locked_pnl = float(snap.get("profit", 0.0) or 0.0)
+    exit_spot = snap.get("current_spot")
+    if exit_spot is None and sym in SCANNERS:
+        exit_spot = SCANNERS[sym].status.last_price
+    LEARNER.dna_recorder.start_post_exit_watch(
+        cid_int,
+        symbol=sym,
+        direction=direction,
+        exit_kind="MANUAL_CLOSE",
+        entry_spot=snap.get("entry_spot"),
+        exit_spot=exit_spot,
+        orig_sl_price=snap.get("stop_loss_price"),
+        orig_tp_price=snap.get("take_profit_price"),
+        locked_pnl_usd=locked_pnl,
+    )
+
+
 @app.post("/api/deriv/trades/close-all")
 async def close_all_deriv_demo_trades(request: Request) -> dict[str, Any]:
     _require_owner(request)
     try:
         res = await EXECUTOR.close_all_demo_contracts()
-        closed_ids = {int(c["contract_id"]) for c in res.get("closed", []) if c.get("contract_id") is not None}
-        for cid_int in closed_ids:
+        closed_map = {
+            int(c["contract_id"]): c.get("sold_for")
+            for c in res.get("closed", [])
+            if c.get("contract_id") is not None
+        }
+        closed_ids = set(closed_map.keys())
+        for cid_int, sold_for in closed_map.items():
+            _start_manual_close_post_exit_watch(cid_int, sold_for=sold_for)
             _PROFIT_LOCK_PEAKS.pop(cid_int, None)
             _NOTIFIED_CLOSED_CIDS.add(cid_int)
         if _DERIV_TRADES_CACHE.get("data") is not None:
@@ -2957,6 +2993,7 @@ async def close_deriv_demo_trade(contract_id: int, request: Request) -> dict[str
     try:
         res = await EXECUTOR.close_demo_contract(contract_id)
         cid_int = int(contract_id)
+        _start_manual_close_post_exit_watch(cid_int, sold_for=res.get("sold_for"))
         _PROFIT_LOCK_PEAKS.pop(cid_int, None)
         _NOTIFIED_CLOSED_CIDS.add(cid_int)
         # Immediately evict closed contract from cached open_trades so UI never flickers stale rows
