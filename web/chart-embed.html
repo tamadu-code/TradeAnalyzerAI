@@ -333,9 +333,41 @@
       }
     }
 
-    function redrawIndicators() {
+    function padToBars(seriesData) {
+      if (!bars.length || !seriesData || !seriesData.length) return seriesData || [];
+      const firstT = seriesData[0].time;
+      const out = [];
+      for (let i = 0; i < bars.length; i++) {
+        const t = bars[i].time;
+        if (t < firstT) out.push({ time: t });
+        else break;
+      }
+      return out.concat(seriesData);
+    }
+
+    function fitLatestBars(barsToShow = 85) {
+      if (!chart || !bars.length) return;
+      const n = bars.length;
+      const range = n > barsToShow ? { from: n - barsToShow, to: n + 5 } : { from: -2, to: n + 4 };
+      try { chart.timeScale().setVisibleLogicalRange(range); } catch {}
+      try { chart.priceScale("right").applyOptions({ autoScale: true }); } catch {}
+      if (oscChart && (indState.rsi || indState.macd)) {
+        try { oscChart.timeScale().setVisibleLogicalRange(range); } catch {}
+      }
+    }
+
+    function clearAllOverlays() {
+      clearSeries(chart, overlaySeries);
+      clearSeries(chart, tlSeries);
+      if (oscChart) clearSeries(oscChart, oscSeries);
+      priceLines.forEach(pl => { try { candleSeries && candleSeries.removePriceLine(pl); } catch {} });
+      priceLines = [];
+      lastTlSig = "";
+    }
+
+    function redrawIndicators(preserveRange = true) {
       if (!chart || !bars.length || !window.TTAIndicators) return;
-      const prevRange = chart.timeScale().getVisibleLogicalRange();
+      const prevRange = preserveRange ? chart.timeScale().getVisibleLogicalRange() : null;
       clearSeries(chart, overlaySeries);
 
       const I = window.TTAIndicators;
@@ -386,26 +418,34 @@
           if (indState.rsi) {
             const rsi = I.calcRSI(bars, 14);
             const s = oscChart.addLineSeries({ color: "#A855F7", lineWidth: 2, title: "RSI 14", priceLineVisible: false });
-            s.setData(rsi);
+            s.setData(padToBars(rsi));
             s.createPriceLine({ price: 70, color: "rgba(242,54,69,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
             s.createPriceLine({ price: 30, color: "rgba(38,166,154,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
             oscSeries.push(s);
           } else if (indState.macd) {
             const m = I.calcMACD(bars, 12, 26, 9);
             const hs = oscChart.addHistogramSeries({ priceLineVisible: false });
-            hs.setData(m.hist);
+            hs.setData(padToBars(m.hist));
             const ms = oscChart.addLineSeries({ color: "#2979FF", lineWidth: 1, priceLineVisible: false });
-            ms.setData(m.macd);
+            ms.setData(padToBars(m.macd));
             const ss = oscChart.addLineSeries({ color: "#F59E0B", lineWidth: 1, priceLineVisible: false });
-            ss.setData(m.signal);
+            ss.setData(padToBars(m.signal));
             oscSeries.push(hs, ms, ss);
           }
         } catch {}
       }
-      if (prevRange) {
+      const n = bars.length;
+      const validRange = prevRange
+        && Number.isFinite(prevRange.from)
+        && Number.isFinite(prevRange.to)
+        && prevRange.from < n - 3
+        && prevRange.to > 3;
+      if (preserveRange && validRange) {
         try { chart.timeScale().setVisibleLogicalRange(prevRange); } catch {}
         try { chart.priceScale("right").applyOptions({ autoScale: true }); } catch {}
         if (showOsc) { try { oscChart.timeScale().setVisibleLogicalRange(prevRange); } catch {} }
+      } else {
+        fitLatestBars(85);
       }
     }
 
@@ -521,15 +561,14 @@
         }
       }
       if (!appliedRange) {
-        if (n > 85) {
-          chart.timeScale().setVisibleLogicalRange({ from: n - 85, to: n + 5 });
-        } else {
-          chart.timeScale().fitContent();
-        }
+        fitLatestBars(85);
       }
       try { chart.priceScale("right").applyOptions({ autoScale: true }); } catch {}
       updateHud(bars[n - 1]);
-      redrawIndicators();
+      redrawIndicators(appliedRange);
+      if (!appliedRange) {
+        setTimeout(() => fitLatestBars(85), 60);
+      }
     }
 
     async function loadRestCandles(symbol, tf, preserveZoom = false) {
@@ -567,8 +606,11 @@
       if (liveWs) { liveWs.onclose = null; liveWs.close(); liveWs = null; }
       if (restFallbackTimer) { clearInterval(restFallbackTimer); restFallbackTimer = null; }
       wsConnected = false;
-      lastTlSig = "";
       bars = [];
+      clearAllOverlays();
+      if (candleSeries) {
+        try { candleSeries.setData([]); } catch {}
+      }
       setStatus(`Loading ${symbol.replace(/^frx|^cry/, "")} ${tf}...`);
 
       const dec = decOf(symbol);
