@@ -1017,3 +1017,123 @@ def test_chart_snapshot_png_rendering_and_telegram_chart_command(monkeypatch) ->
 
     asyncio.run(srv.telegram_webhook(_FakeReq({"message": {"chat": {"id": 555}, "text": "/chart BTC"}})))
     assert sent_photos and sent_photos[0][1] is not None and "Bitcoin" in sent_photos[0][2]
+
+
+def test_h1_seed_warms_up_h4_trend_and_adx_immediately() -> None:
+    cfg = load_config()
+    sc = LiveLSFScanner(config=cfg, symbol="frxEURUSD", strategy="forex_trend_pullback")
+
+    # 260 rising H1 candles (~65 H4 bars) followed by 60 M5 candles (only 5 hours!)
+    base_h1 = 1_750_000_000 - (1_750_000_000 % 14400)
+    h1_raw = []
+    px = 1.0500
+    for i in range(260):
+        px += 0.00025
+        h1_raw.append({
+            "epoch": base_h1 + i * 3600,
+            "open": px - 0.0001,
+            "high": px + 0.0004,
+            "low": px - 0.0003,
+            "close": px,
+        })
+
+    m5_start = base_h1 + 255 * 3600
+    m5_raw = []
+    for j in range(60):
+        px += 0.00002
+        m5_raw.append({
+            "epoch": m5_start + j * 300,
+            "open": px - 0.00005,
+            "high": px + 0.0001,
+            "low": px - 0.0001,
+            "close": px,
+        })
+
+    sc.warmup_from_candles(m5_raw, h1_raw_candles=h1_raw)
+    assert sc.status.warmed_up is True
+    # H4 trend and ADX MUST be immediately populated (not stuck on NEUTRAL/None!)
+    assert sc.status.h4_bias == "LONG"
+    assert sc.status.h4_adx is not None and sc.status.h4_adx > 0
+    assert sc.status.h1_bias == "LONG"
+
+
+def test_post_exit_shadow_tracker_verdicts_and_scoreboard(tmp_path: Path) -> None:
+    from src.learning.trade_dna import TradeDNARecorder
+
+    rec = TradeDNARecorder(store_path=tmp_path / "post_exit_dna.json")
+    t0 = 1_760_000_000
+
+    # Trade 1: LONG exited early at +$10 (entry 100, exit 105, orig SL 90, orig TP 120) -> later reverses to SL 89 => GOOD_SAVE
+    rec.record_entry(contract_id=101, symbol="frxXAUUSD", direction="LONG", stake_usd=100.0, tp_usd=200.0)
+    rec.start_post_exit_watch(
+        101,
+        symbol="frxXAUUSD",
+        direction="LONG",
+        exit_kind="TRAILING_STOP",
+        entry_spot=100.0,
+        exit_spot=105.0,
+        orig_sl_price=90.0,
+        orig_tp_price=120.0,
+        locked_pnl_usd=10.0,
+        now_epoch=t0,
+    )
+
+    # Trade 2: SHORT exited early at +$15 (entry 200, exit 192, orig SL 210, orig TP 180) -> later hits TP 179 => CLOSED_TOO_EARLY
+    rec.record_entry(contract_id=102, symbol="R_10", direction="SHORT", stake_usd=100.0, tp_usd=200.0)
+    rec.start_post_exit_watch(
+        102,
+        symbol="R_10",
+        direction="SHORT",
+        exit_kind="MOMENTUM_GUARD",
+        entry_spot=200.0,
+        exit_spot=192.0,
+        orig_sl_price=210.0,
+        orig_tp_price=180.0,
+        locked_pnl_usd=15.0,
+        now_epoch=t0,
+    )
+
+    # Trade 3: LONG stays sideways past 4h timeout => STALLED_IN_RANGE
+    rec.record_entry(contract_id=103, symbol="cryBTCUSD", direction="LONG", stake_usd=100.0, tp_usd=200.0)
+    rec.start_post_exit_watch(
+        103,
+        symbol="cryBTCUSD",
+        direction="LONG",
+        exit_kind="TRAILING_STOP",
+        entry_spot=50000.0,
+        exit_spot=50200.0,
+        orig_sl_price=49500.0,
+        orig_tp_price=51000.0,
+        locked_pnl_usd=8.0,
+        now_epoch=t0,
+    )
+
+    # Tick 1 (1h later): Gold crashes past 90 (GOOD_SAVE), R_10 drops to 179 (CLOSED_TOO_EARLY), BTC still watching
+    ev1 = rec.update_post_exit_watches(
+        {
+            "frxXAUUSD": (104.0, 89.0, 91.0),
+            "R_10": (194.0, 179.0, 181.0),
+            "cryBTCUSD": (50300.0, 50100.0, 50250.0),
+        },
+        now_epoch=t0 + 3600,
+    )
+    verdicts_1 = {e["contract_id"]: e["verdict"] for e in ev1}
+    assert verdicts_1 == {"101": "GOOD_SAVE", "102": "CLOSED_TOO_EARLY"}
+
+    # Tick 2 (4.5h later): BTC resolves as STALLED_IN_RANGE
+    ev2 = rec.update_post_exit_watches({"cryBTCUSD": (50350.0, 50150.0, 50220.0)}, now_epoch=t0 + 16200)
+    assert len(ev2) == 1 and ev2[0]["verdict"] == "STALLED_IN_RANGE"
+
+    # Plain-English diagnosis & summary scoreboard reflect all three
+    d1 = rec.get_diagnosis(101)
+    assert d1["post_exit_verdict"] == "GOOD_SAVE"
+    assert d1["post_exit_badge"] == "Good Save"
+    d2 = rec.get_diagnosis(102)
+    assert d2["post_exit_verdict"] == "CLOSED_TOO_EARLY"
+    assert d2["post_exit_badge"] == "Closed Too Early"
+
+    summary = rec.compute_post_exit_summary()
+    assert summary["good_saves"] == 1
+    assert summary["closed_too_early"] == 1
+    assert summary["stalled"] == 1
+    assert summary["watching"] == 0

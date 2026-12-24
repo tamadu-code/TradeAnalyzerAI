@@ -648,8 +648,17 @@ class LiveLSFScanner:
                 pass
         self.status.running = False
 
-    def warmup_from_candles(self, raw_candles: list[dict[str, Any]]) -> None:
-        """Warm up H1, M15, and M5 state from historical Deriv candles (excluding forming bar)."""
+    def warmup_from_candles(
+        self,
+        raw_candles: list[dict[str, Any]],
+        h1_raw_candles: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Warm up H4, H1, M15, and M5 state from historical Deriv candles (excluding forming bar).
+
+        When `h1_raw_candles` (e.g. 300-400 H1 bars = 75-100 H4 bars) is provided, all closed H1 bars
+        older than the M5 window are replayed first so H4 EMA(50) & ADX(14) are 100% live immediately
+        after startup (bypassing Deriv's 2,000-bar cap on M5 `ticks_history`).
+        """
         if len(raw_candles) < 20:
             return
         # Exclude the very last candle because it may still be forming
@@ -674,6 +683,35 @@ class LiveLSFScanner:
         m5_list = dataframe_to_candles(m5_df, "M5")
         m15_list = dataframe_to_candles(m15_df, "M15")
         h1_list = dataframe_to_candles(h1_df, "H1")
+
+        # Pre-seed H1/H4 indicators & strategies from deeper H1 history strictly before the M5 window
+        first_h1_ep = int(h1_list[0].epoch) if h1_list else int(m5_list[0].epoch)
+        if h1_raw_candles and len(h1_raw_candles) >= 2:
+            pre_h1_sorted = sorted(h1_raw_candles[:-1], key=lambda c: int(c["epoch"]))
+            for hc in pre_h1_sorted:
+                ep = int(hc["epoch"])
+                if ep >= first_h1_ep:
+                    break
+                h1_c = Candle(
+                    epoch=ep,
+                    open=float(hc["open"]),
+                    high=float(hc["high"]),
+                    low=float(hc["low"]),
+                    close=float(hc["close"]),
+                    timeframe="H1",
+                    close_epoch=ep + 3600,
+                )
+                self.engine.on_h1_close(h1_c)
+                if self._tl_overlay is not self.engine:
+                    self._tl_overlay.on_h1_close(h1_c)
+                self._ctx_h1_fast.update(h1_c.close)
+                self._ctx_h1_slow.update(h1_c.close)
+                self._ctx_h1_close = h1_c.close
+                for h4_c in self._ctx_h4_agg.update(h1_c):
+                    self._ctx_h4_fast.update(h4_c.close)
+                    self._ctx_h4_slow.update(h4_c.close)
+                    self._ctx_h4_adx.update(h4_c)
+                    self._ctx_h4_close = h4_c.close
 
         m15_i = 0
         h1_i = 0
@@ -1077,6 +1115,29 @@ class LiveLSFScanner:
             ping_task: asyncio.Task[None] | None = None
             try:
                 async with websockets.connect(url, ping_interval=20, ping_timeout=20) as ws:
+                    # On initial cold start, fetch ~400 H1 bars (~75-100 H4 bars) FIRST so H4 EMA(50) & ADX(14) wake up immediately
+                    h1_seed: list[dict[str, Any]] | None = None
+                    if not self.status.warmed_up:
+                        try:
+                            await ws.send(
+                                json.dumps(
+                                    {
+                                        "ticks_history": self.symbol,
+                                        "style": "candles",
+                                        "granularity": 3600,
+                                        "count": 400,
+                                        "end": "latest",
+                                        "req_id": 1001,
+                                    }
+                                )
+                            )
+                            raw_h1 = await asyncio.wait_for(ws.recv(), timeout=15.0)
+                            h1_msg = json.loads(raw_h1)
+                            if isinstance(h1_msg.get("candles"), list):
+                                h1_seed = h1_msg["candles"]
+                        except Exception as h1_exc:
+                            logger.warning("LiveLSFScanner (%s) H1 seed skipped: %s", self.symbol, h1_exc)
+
                     req_count = 20 if self.status.warmed_up else warmup_count
                     await ws.send(
                         json.dumps(
@@ -1087,6 +1148,7 @@ class LiveLSFScanner:
                                 "count": req_count,
                                 "end": "latest",
                                 "subscribe": 1,
+                                "req_id": 1002,
                             }
                         )
                     )
@@ -1110,7 +1172,7 @@ class LiveLSFScanner:
                             break
                         if "candles" in data:
                             if not self.status.warmed_up:
-                                self.warmup_from_candles(data["candles"])
+                                self.warmup_from_candles(data["candles"], h1_raw_candles=h1_seed)
                             else:
                                 self.catchup_from_candles(data["candles"])
                         elif "ohlc" in data:

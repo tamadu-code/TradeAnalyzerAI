@@ -1219,6 +1219,10 @@ async function loadDerivTrades(forceRefresh = false) {
         const p = parseShortcodeParts(t.shortcode);
         const isWin = t.profit >= 0;
         const cid = String(t.contract_id || "");
+        const diag = t.diagnosis || {};
+        const peBadge = diag.post_exit_badge
+          ? ` · <span class="${diag.post_exit_verdict === "GOOD_SAVE" ? "mt5-pos" : (diag.post_exit_verdict === "CLOSED_TOO_EARLY" ? "mt5-neg" : "")}">${diag.post_exit_badge}</span>`
+          : "";
         return `
           <div class="mt5-row clickable" onclick="window.openTradeDiagnosis('${cid}')">
             <div class="mt5-row-left">
@@ -1226,7 +1230,7 @@ async function loadDerivTrades(forceRefresh = false) {
                 <span class="mt5-row-sym">${p.sym},</span>
                 <span class="mt5-row-dir ${p.dir}">${p.dirLabel} $${t.buy_price.toFixed(2)}</span>
               </div>
-              <div class="mt5-row-sub mono">Return $${t.sell_price.toFixed(2)} · ${isWin ? "Profit Goal" : "Stop Protected"}</div>
+              <div class="mt5-row-sub mono">Return $${t.sell_price.toFixed(2)} · ${isWin ? "Profit Goal" : "Stop Protected"}${peBadge}</div>
               <div class="diag-tap-hint">Tap for plain-English diagnosis &rsaquo;</div>
             </div>
             <div class="mt5-row-right">

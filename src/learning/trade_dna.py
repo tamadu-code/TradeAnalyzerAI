@@ -185,6 +185,32 @@ def build_plain_english_diagnosis(
         {"label": "Direction", "value": dir_txt},
         {"label": "Result", "value": f"{'WIN' if won else 'LOSS'} ({pnl_sign} · {r_str})"},
     ]
+    post_exit = rec.get("post_exit") if isinstance(rec.get("post_exit"), dict) else None
+    post_exit_verdict: str | None = None
+    post_exit_badge: str | None = None
+    if post_exit:
+        post_exit_verdict = str(post_exit.get("verdict") or "WATCHING").upper()
+        if post_exit_verdict == "GOOD_SAVE":
+            post_exit_badge = "Good Save"
+            why.append(
+                "What Happened Next: Good Save — after the bot locked your profit early, price reversed all the way past your old Safety Stop. Closing early saved you from a full loss."
+            )
+            facts.append({"label": "What Happened Next", "value": "Good Save (Avoided Full Loss)"})
+        elif post_exit_verdict == "CLOSED_TOO_EARLY":
+            post_exit_badge = "Closed Too Early"
+            why.append(
+                "What Happened Next: Closed Too Early — after locking profit early, price bounced back and reached your original full Take-Profit within 4 hours."
+            )
+            facts.append({"label": "What Happened Next", "value": "Closed Too Early (Later Hit Full TP)"})
+        elif post_exit_verdict == "STALLED_IN_RANGE":
+            post_exit_badge = "Stalled in Range"
+            why.append(
+                "What Happened Next: Stalled in Range — price drifted sideways for 4 hours after exit without reaching your original full target."
+            )
+            facts.append({"label": "What Happened Next", "value": "Stalled in Range (4h)"})
+        else:
+            post_exit_badge = "Watching 4h..."
+            facts.append({"label": "What Happened Next", "value": "Still watching price (4h check)"})
     if has_dna:
         strat_code = str(rec.get("strategy", "unknown"))
         facts.append({"label": "Strategy Used", "value": _STRATEGY_LABELS.get(strat_code, strat_code)})
@@ -218,6 +244,8 @@ def build_plain_english_diagnosis(
         "why_it_happened": why,
         "what_bot_learned": what_learned,
         "facts": facts,
+        "post_exit_verdict": post_exit_verdict,
+        "post_exit_badge": post_exit_badge,
     }
 
 
@@ -405,6 +433,194 @@ class TradeDNARecorder:
             self._save()
         return updated
 
+    def start_post_exit_watch(
+        self,
+        contract_id: int | str,
+        *,
+        symbol: str,
+        direction: str,
+        exit_kind: str,
+        entry_spot: float | None,
+        exit_spot: float | None,
+        orig_sl_price: float | None,
+        orig_tp_price: float | None,
+        locked_pnl_usd: float,
+        watch_hours: float = 4.0,
+        now_epoch: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Start a 4-hour post-exit shadow watch after an early Trailing Stop / Momentum Guard close."""
+        if entry_spot is None or exit_spot is None or orig_sl_price is None or orig_tp_price is None:
+            return None
+        cid = str(contract_id)
+        rec = self.records.get(cid)
+        if rec is None:
+            rec = self.record_entry(
+                contract_id=cid,
+                symbol=symbol,
+                direction=direction,
+                stake_usd=max(1.0, abs(float(locked_pnl_usd))),
+                tp_usd=max(2.0, abs(float(locked_pnl_usd)) * 2.0),
+                ticket_role=exit_kind,
+            )
+        now = int(now_epoch if now_epoch is not None else time.time())
+        watch: dict[str, Any] = {
+            "active": True,
+            "exit_kind": str(exit_kind),
+            "exit_epoch": now,
+            "watch_until_epoch": now + int(max(1.0, float(watch_hours)) * 3600),
+            "entry_spot": float(entry_spot),
+            "exit_spot": float(exit_spot),
+            "orig_sl_price": float(orig_sl_price),
+            "orig_tp_price": float(orig_tp_price),
+            "locked_pnl_usd": round(float(locked_pnl_usd), 2),
+            "best_after_spot": float(exit_spot),
+            "worst_after_spot": float(exit_spot),
+            "hit_orig_tp": False,
+            "hit_orig_sl": False,
+            "resolved_epoch": None,
+            "verdict": "WATCHING",
+        }
+        rec["post_exit"] = watch
+        self._save()
+        return watch
+
+    def update_post_exit_watches(
+        self,
+        market_bars: dict[str, tuple[float, float, float]],
+        now_epoch: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Update active post-exit watches with live `(high, low, close)` per symbol.
+
+        Returns a list of newly resolved watch summaries (`contract_id`, `symbol`, `verdict`,
+        `locked_pnl_usd`, `stake_usd`, `exit_kind`) so the server can send Telegram follow-ups.
+        """
+        now = int(now_epoch if now_epoch is not None else time.time())
+        resolved_events: list[dict[str, Any]] = []
+        changed = False
+
+        for cid, rec in self.records.items():
+            pe = rec.get("post_exit")
+            if not isinstance(pe, dict) or not pe.get("active"):
+                continue
+            sym = str(rec.get("symbol") or "")
+            bar = market_bars.get(sym)
+            direction = str(rec.get("direction") or "").upper()
+            entry_spot = float(pe["entry_spot"])
+            orig_tp = float(pe["orig_tp_price"])
+            orig_sl = float(pe["orig_sl_price"])
+
+            if bar is not None:
+                hi, lo, cl = float(bar[0]), float(bar[1]), float(bar[2])
+                if direction == "LONG":
+                    if hi > float(pe.get("best_after_spot", hi)):
+                        pe["best_after_spot"] = hi
+                        changed = True
+                    if lo < float(pe.get("worst_after_spot", lo)):
+                        pe["worst_after_spot"] = lo
+                        changed = True
+                    if hi >= orig_tp:
+                        pe["hit_orig_tp"] = True
+                        pe["verdict"] = "CLOSED_TOO_EARLY"
+                        pe["active"] = False
+                        pe["resolved_epoch"] = now
+                        changed = True
+                    elif lo <= orig_sl:
+                        pe["hit_orig_sl"] = True
+                        pe["verdict"] = "GOOD_SAVE"
+                        pe["active"] = False
+                        pe["resolved_epoch"] = now
+                        changed = True
+                elif direction == "SHORT":
+                    if lo < float(pe.get("best_after_spot", lo)):
+                        pe["best_after_spot"] = lo
+                        changed = True
+                    if hi > float(pe.get("worst_after_spot", hi)):
+                        pe["worst_after_spot"] = hi
+                        changed = True
+                    if lo <= orig_tp:
+                        pe["hit_orig_tp"] = True
+                        pe["verdict"] = "CLOSED_TOO_EARLY"
+                        pe["active"] = False
+                        pe["resolved_epoch"] = now
+                        changed = True
+                    elif hi >= orig_sl:
+                        pe["hit_orig_sl"] = True
+                        pe["verdict"] = "GOOD_SAVE"
+                        pe["active"] = False
+                        pe["resolved_epoch"] = now
+                        changed = True
+
+                # 4-hour timeout resolution if neither full TP nor full SL was touched
+                if pe.get("active") and now >= int(pe.get("watch_until_epoch", 0)):
+                    reversed_past_entry = (cl < entry_spot) if direction == "LONG" else (cl > entry_spot)
+                    pe["verdict"] = "GOOD_SAVE" if reversed_past_entry else "STALLED_IN_RANGE"
+                    pe["active"] = False
+                    pe["resolved_epoch"] = now
+                    changed = True
+            elif now >= int(pe.get("watch_until_epoch", 0)):
+                pe["verdict"] = "STALLED_IN_RANGE"
+                pe["active"] = False
+                pe["resolved_epoch"] = now
+                changed = True
+
+            if not pe.get("active") and pe.get("resolved_epoch") == now:
+                resolved_events.append(
+                    {
+                        "contract_id": cid,
+                        "symbol": sym,
+                        "direction": direction,
+                        "verdict": pe["verdict"],
+                        "exit_kind": pe.get("exit_kind", "TRAILING_STOP"),
+                        "locked_pnl_usd": float(pe.get("locked_pnl_usd", 0.0)),
+                        "stake_usd": float(rec.get("stake_usd", 0.0) or 0.0),
+                    }
+                )
+
+        if changed:
+            self._save()
+        return resolved_events
+
+    def compute_post_exit_summary(self) -> dict[str, Any]:
+        """Summarize how early Trailing Stop / Momentum Guard exits performed after closing."""
+        watching = 0
+        good_saves = 0
+        closed_too_early = 0
+        stalled = 0
+        for rec in self.records.values():
+            pe = rec.get("post_exit")
+            if not isinstance(pe, dict):
+                continue
+            v = str(pe.get("verdict") or "WATCHING").upper()
+            if v == "GOOD_SAVE":
+                good_saves += 1
+            elif v == "CLOSED_TOO_EARLY":
+                closed_too_early += 1
+            elif v == "STALLED_IN_RANGE":
+                stalled += 1
+            else:
+                watching += 1
+
+        resolved = good_saves + closed_too_early + stalled
+        if resolved < 3:
+            rec_txt = "Gathering live data — once 3+ early exits finish their 4-hour check, a clear verdict will appear here."
+        elif closed_too_early >= max(3, int(good_saves * 1.5)):
+            rec_txt = (
+                f"{closed_too_early} early exits later hit full TP vs {good_saves} saves — "
+                "consider widening Break-Even slightly so more winners reach full target."
+            )
+        else:
+            rec_txt = (
+                f"Early profit-lock is working well: {good_saves} Good Saves (avoided reversals) "
+                f"vs {closed_too_early} Closed Too Early."
+            )
+        return {
+            "watching": watching,
+            "good_saves": good_saves,
+            "closed_too_early": closed_too_early,
+            "stalled": stalled,
+            "recommendation": rec_txt,
+        }
+
     def compute_dna_tweaks(self, min_trades_per_symbol: int = 8) -> dict[str, Any]:
         """Derive bounded, plain-English rule tweaks from diagnosed closed live trades."""
         by_sym: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -489,6 +705,7 @@ class TradeDNARecorder:
             "diagnosis_counts": dict(tag_counts),
             "symbol_tweaks": symbol_tweaks,
             "dna_lessons": lessons,
+            "post_exit_summary": self.compute_post_exit_summary(),
             "recent_dna_trades": recent,
         }
 

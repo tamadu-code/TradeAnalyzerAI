@@ -1398,6 +1398,17 @@ async def _evaluate_and_protect_open_trades(
                 await exec_inst.close_demo_contract(cid_int)
                 if track_dna:
                     LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=True)
+                    LEARNER.dna_recorder.start_post_exit_watch(
+                        cid_int,
+                        symbol=sym,
+                        direction=direction,
+                        exit_kind="TRAILING_STOP",
+                        entry_spot=tr.get("entry_spot"),
+                        exit_spot=tr.get("current_spot"),
+                        orig_sl_price=tr.get("stop_loss_price"),
+                        orig_tp_price=tr.get("take_profit_price"),
+                        locked_pnl_usd=profit,
+                    )
                     _NOTIFIED_CLOSED_CIDS.add(cid_int)
                     _DERIV_TRADES_CACHE["ts"] = 0.0
                     _DERIV_ACC_CACHE["ts"] = 0.0
@@ -1418,6 +1429,17 @@ async def _evaluate_and_protect_open_trades(
                 await exec_inst.close_demo_contract(cid_int)
                 if track_dna:
                     LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=True)
+                    LEARNER.dna_recorder.start_post_exit_watch(
+                        cid_int,
+                        symbol=sym,
+                        direction=direction,
+                        exit_kind="MOMENTUM_GUARD",
+                        entry_spot=tr.get("entry_spot"),
+                        exit_spot=tr.get("current_spot"),
+                        orig_sl_price=tr.get("stop_loss_price"),
+                        orig_tp_price=tr.get("take_profit_price"),
+                        locked_pnl_usd=profit,
+                    )
                     _NOTIFIED_CLOSED_CIDS.add(cid_int)
                     _DERIV_TRADES_CACHE["ts"] = 0.0
                     _DERIV_ACC_CACHE["ts"] = 0.0
@@ -1496,6 +1518,33 @@ async def _profit_lock_watcher() -> None:
             book["open_trades"] = _enrich_open_trades_with_trailing(still_open, default_rr=owner_rr)
             _DERIV_TRADES_CACHE["ts"] = time.time()
             _DERIV_TRADES_CACHE["data"] = book
+
+            # Update "What Happened Next" 4-hour shadow watches on early-closed trades
+            market_bars: dict[str, tuple[float, float, float]] = {}
+            for sym_k, sc_k in SCANNERS.items():
+                cf = sc_k._current_forming
+                if cf is not None:
+                    market_bars[sym_k] = (float(cf.high), float(cf.low), float(cf.close))
+                elif sc_k.status.last_price is not None:
+                    lp = float(sc_k.status.last_price)
+                    market_bars[sym_k] = (lp, lp, lp)
+            for ev in LEARNER.dna_recorder.update_post_exit_watches(market_bars):
+                ev_sym = friendly_symbol(ev["symbol"])
+                ev_v = ev["verdict"]
+                locked_p = ev["locked_pnl_usd"]
+                stake_v = ev["stake_usd"]
+                if ev_v == "GOOD_SAVE":
+                    _notify_owner(
+                        f"✅ <b>Post-Exit Check · Good Save</b>\n"
+                        f"{ev_sym} later reversed past your old Safety Stop — "
+                        f"locking <b>${locked_p:+.2f}</b> early saved you from a <b>-${stake_v:.2f}</b> loss."
+                    )
+                elif ev_v == "CLOSED_TOO_EARLY":
+                    _notify_owner(
+                        f"👀 <b>Post-Exit Check · Closed Too Early</b>\n"
+                        f"{ev_sym} bounced back and hit your original full Take-Profit within 4h "
+                        f"(after locking <b>${locked_p:+.2f}</b>). Logged for threshold tuning."
+                    )
 
             # Protect invited friends' open positions every 3rd cycle (~15s) using warm executors
             friend_active_cids: set[int] = set()
