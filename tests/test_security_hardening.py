@@ -48,12 +48,21 @@ def test_unauthenticated_endpoints_blocked_and_redacted(tmp_path: Path, monkeypa
     req = _fake_request()
 
     with pytest.raises(HTTPException) as exc1:
-        srv.get_deriv_demo_account(request=req)
+        srv.get_deriv_demo_account_endpoint(request=req)
     assert exc1.value.status_code == 401
 
     with pytest.raises(HTTPException) as exc2:
-        asyncio.run(srv.get_deriv_demo_trades(request=req))
+        asyncio.run(srv.get_deriv_demo_trades_endpoint(request=req))
     assert exc2.value.status_code == 401
+
+    # Per-user "my account" endpoints must also reject logged-out callers
+    with pytest.raises(HTTPException) as exc_me1:
+        srv.get_my_deriv_account(request=req)
+    assert exc_me1.value.status_code == 401
+
+    with pytest.raises(HTTPException) as exc_me2:
+        asyncio.run(srv.get_my_deriv_trades(request=req))
+    assert exc_me2.value.status_code == 401
 
     with pytest.raises(HTTPException) as exc3:
         srv.get_trade_diagnosis("12345", request=req)
@@ -79,6 +88,23 @@ def test_unauthenticated_endpoints_blocked_and_redacted(tmp_path: Path, monkeypa
     # /api/live/status does not leak live_trades to unauthenticated callers
     ls = srv.get_live_scanner_status(request=req, symbol="cryBTCUSD")
     assert ls["live_trades"] == []
+
+
+def test_signed_in_owner_my_account_does_not_hit_auth_guard(tmp_path: Path, monkeypatch) -> None:
+    """Regression: /api/me/deriv/account for a signed-in owner must reach the internal fetch (no 401)."""
+    store = _setup_owner_store(tmp_path, monkeypatch)
+    owner = store.authenticate("owner@test.app", "StrongPassword123!")
+    assert owner is not None
+    monkeypatch.setattr(srv, "_get_current_user", lambda _r: owner)
+    monkeypatch.setattr(
+        srv,
+        "get_deriv_demo_account",
+        lambda refresh=False: {"connected": True, "account_id": "VRTC123", "balance": 9000.0},
+    )
+    acc = srv.get_my_deriv_account(request=_fake_request())
+    assert acc["connected"] is True
+    assert acc["account_id"] == "VRTC123"
+    assert "risk_shield" in acc
 
 
 def test_login_bruteforce_rate_limit_blocks_after_6_failures(tmp_path: Path, monkeypatch) -> None:

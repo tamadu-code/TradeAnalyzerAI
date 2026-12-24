@@ -3249,6 +3249,8 @@ def reset_my_practice_wallet(request: Request) -> dict[str, Any]:
 @app.get("/api/me/deriv/account")
 def get_my_deriv_account(request: Request, refresh: bool = False) -> dict[str, Any]:
     user = _get_current_user(request)
+    if user is None and AUTH_STORE.has_owner():
+        raise HTTPException(status_code=401, detail="Please sign in to continue.")
     if user is None or user["role"] == "owner":
         acc = dict(get_deriv_demo_account(refresh=refresh))
         o_pct, o_mode, o_usd, o_rr = _get_owner_risk_prefs()
@@ -3308,6 +3310,8 @@ def get_my_deriv_account(request: Request, refresh: bool = False) -> dict[str, A
 @app.get("/api/me/deriv/trades")
 async def get_my_deriv_trades(request: Request, refresh: bool = False) -> dict[str, Any]:
     user = _get_current_user(request)
+    if user is None and AUTH_STORE.has_owner():
+        raise HTTPException(status_code=401, detail="Please sign in to continue.")
     if user is None or user["role"] == "owner":
         return await get_deriv_demo_trades(refresh=refresh)
     creds = AUTH_STORE.get_user_broker_credentials(user["id"])
@@ -3352,8 +3356,13 @@ _DERIV_ACC_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 
 
 @app.get("/api/deriv/account")
-def get_deriv_demo_account(request: Request, refresh: bool = False) -> dict[str, Any]:
+def get_deriv_demo_account_endpoint(request: Request, refresh: bool = False) -> dict[str, Any]:
     _require_owner(request)
+    return get_deriv_demo_account(refresh=refresh)
+
+
+def get_deriv_demo_account(refresh: bool = False) -> dict[str, Any]:
+    """Internal owner Deriv account fetch (auth enforced by the calling endpoint)."""
     import time
 
     now = time.time()
@@ -3377,8 +3386,13 @@ _DERIV_TRADES_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 
 
 @app.get("/api/deriv/trades")
-async def get_deriv_demo_trades(request: Request, refresh: bool = False) -> dict[str, Any]:
+async def get_deriv_demo_trades_endpoint(request: Request, refresh: bool = False) -> dict[str, Any]:
     _require_owner(request)
+    return await get_deriv_demo_trades(refresh=refresh)
+
+
+async def get_deriv_demo_trades(refresh: bool = False) -> dict[str, Any]:
+    """Internal owner Deriv trades fetch (auth enforced by the calling endpoint)."""
     import time
 
     now = time.time()
