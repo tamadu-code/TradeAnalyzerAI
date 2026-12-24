@@ -1176,10 +1176,11 @@ async function loadDerivTrades(forceRefresh = false) {
         const entryStr = t.entry_spot != null ? Number(t.entry_spot).toFixed(dec) : "—";
         const curStr = t.current_spot != null ? Number(t.current_spot).toFixed(dec) : "—";
         const pnlCls = t.profit >= 0 ? "mt5-pos" : "mt5-neg";
-        const guardR = Number(t.momentum_guard_r || 1.5);
+        const armR = Number(t.trailing_arm_r || 0.55);
+        const guardR = Number(t.momentum_guard_r || 0.75);
         const trailLine = t.trailing_active && t.trailing_floor_usd != null
           ? `<div class="mt5-row-sub mono mt5-pos">Trailing Floor Locked: +$${Number(t.trailing_floor_usd).toFixed(2)} (Peak +$${Number(t.trailing_peak_usd || 0).toFixed(2)})${t.momentum_guard_active ? " · Momentum Guard ON" : ""}</div>`
-          : `<div class="mt5-row-sub mono">Trailing arms at +$${t.buy_price.toFixed(2)} (+1R) · Momentum Guard at +$${(t.buy_price * guardR).toFixed(2)} (+${guardR}R)</div>`;
+          : `<div class="mt5-row-sub mono">Break-Even locks at +$${(t.buy_price * armR).toFixed(2)} (+${armR}R) · Momentum Guard at +$${(t.buy_price * guardR).toFixed(2)} (+${guardR}R)</div>`;
         return `
           <div class="mt5-row">
             <div class="mt5-row-left">
@@ -1311,6 +1312,8 @@ window.closeDemoTrade = async function(contractId, btnEl) {
   if (btnEl) { btnEl.disabled = true; btnEl.textContent = "Closing..."; }
   try {
     await api(`/api/deriv/trades/${contractId}/close`, { method: "POST" });
+    const row = btnEl ? btnEl.closest(".mt5-row") : null;
+    if (row) row.remove();
     await Promise.all([loadDerivTrades(true), refreshAccountHeaderFn(true)]);
   } catch (e) {
     if (btnEl) { btnEl.disabled = false; btnEl.textContent = "Close"; }

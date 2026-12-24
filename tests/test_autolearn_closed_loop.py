@@ -633,13 +633,17 @@ def test_smooth_stepped_trailing_stop_floor_tiers() -> None:
     from src.api.server import compute_trailing_floor_r
 
     assert compute_trailing_floor_r(0.0) is None
-    assert compute_trailing_floor_r(0.95) is None
-    assert compute_trailing_floor_r(1.00) == 0.15
-    assert compute_trailing_floor_r(1.45) == 0.15
-    assert compute_trailing_floor_r(1.50) == 0.85
-    assert compute_trailing_floor_r(1.95) == 0.85
-    assert compute_trailing_floor_r(2.00) == 1.45
-    assert compute_trailing_floor_r(2.80) == 2.25
+    assert compute_trailing_floor_r(0.50) is None
+    assert compute_trailing_floor_r(0.55) == 0.05
+    assert compute_trailing_floor_r(0.75) == 0.05
+    assert compute_trailing_floor_r(0.80) == 0.35
+    assert compute_trailing_floor_r(0.91) == 0.35
+    assert compute_trailing_floor_r(1.00) == 0.55
+    assert compute_trailing_floor_r(1.45) == 0.55
+    assert compute_trailing_floor_r(1.50) == 1.00
+    assert compute_trailing_floor_r(1.95) == 1.00
+    assert compute_trailing_floor_r(2.00) == 1.50
+    assert compute_trailing_floor_r(2.80) == 2.30
 
 
 def test_smart_top2_multi_strategy_ensemble_scanner_and_simulator() -> None:
@@ -714,7 +718,7 @@ def test_auto_risk_shield_fixed_usd_and_pct_modes() -> None:
     assert s50["max_drawdown_kill_usd"] == 15.0
     assert s50["max_open_trades"] == 2
     assert s50["default_target_usd"] == 6.0
-    assert s50["momentum_watch_usd"] == 4.5
+    assert s50["momentum_watch_usd"] == 2.25
     assert s50["high_risk_warning"] is not None
 
     # 2. $50 account requesting $20 fixed -> dynamically capped at 6% ($3.00)
@@ -739,22 +743,22 @@ def test_auto_risk_shield_fixed_usd_and_pct_modes() -> None:
     assert s1000["max_open_trades"] == 5
 
 
-def test_failing_momentum_profit_exit_only_activates_above_1_5r() -> None:
+def test_failing_momentum_profit_exit_activates_early_at_0_75r() -> None:
     from src.api.server import should_close_failing_momentum
 
     bearish_ind = {"total_votes": 5, "bull_votes": 1, "bear_votes": 4, "supertrend": "DOWN"}
     bullish_ind = {"total_votes": 5, "bull_votes": 4, "bear_votes": 1, "supertrend": "UP"}
 
-    # Below +1.50R -> NEVER panics even if 4/5 indicators flip
-    close_early, _ = should_close_failing_momentum(cur_r=1.20, peak_r=1.40, direction="LONG", ind_summary=bearish_ind)
+    # Below +0.75R on 1:2 -> does NOT panic prematurely
+    close_early, _ = should_close_failing_momentum(cur_r=0.55, peak_r=0.65, direction="LONG", ind_summary=bearish_ind)
     assert close_early is False
 
-    # Above +1.50R with strong trend still intact -> let runner continue to 1:2!
-    close_ok, _ = should_close_failing_momentum(cur_r=1.60, peak_r=1.65, direction="LONG", ind_summary=bullish_ind)
+    # Above +0.75R with strong trend still intact -> let runner continue to 1:2!
+    close_ok, _ = should_close_failing_momentum(cur_r=0.90, peak_r=0.95, direction="LONG", ind_summary=bullish_ind)
     assert close_ok is False
 
-    # Above +1.50R ($3+ on $2 risk) and 4/5 indicators collapse -> close in profit!
-    close_mom, reason = should_close_failing_momentum(cur_r=1.45, peak_r=1.60, direction="LONG", ind_summary=bearish_ind)
+    # Above +0.75R (e.g. +0.85R peak) and 4/5 indicators collapse -> bank profit before reversal!
+    close_mom, reason = should_close_failing_momentum(cur_r=0.65, peak_r=0.85, direction="LONG", ind_summary=bearish_ind)
     assert close_mom is True
     assert reason is not None and "collapsed" in reason.lower()
 
@@ -783,29 +787,111 @@ def test_auth_store_persists_risk_mode_and_fixed_usd(tmp_path: Path) -> None:
 def test_custom_target_rr_scales_shield_and_momentum_guard() -> None:
     from src.api.server import compute_auto_risk_shield, should_close_failing_momentum
 
-    # Custom 1:3 on $100 risking $2 -> $6 target, Momentum Guard arms at 75% = +2.25R ($4.50)
+    # Custom 1:3 on $100 risking $2 -> $6 target, Momentum Guard arms at 37.5% = +1.12R ($2.25)
     s3 = compute_auto_risk_shield(balance=100.0, risk_pct=2.0, risk_mode="pct", role="owner", target_rr=3.0)
     assert s3["target_rr"] == 3.0
     assert s3["default_target_usd"] == 6.0
-    assert s3["momentum_watch_r"] == 2.25
-    assert s3["momentum_watch_usd"] == 4.5
+    assert s3["momentum_watch_r"] == 1.12
+    assert s3["momentum_watch_usd"] == 2.24
 
-    # Custom 1:1.5 on $100 risking $2 -> $3 target, Momentum Guard arms at +1.15R ($2.30)
+    # Custom 1:1.5 on $100 risking $2 -> $3 target, Momentum Guard arms at +0.70R ($1.40)
     s15 = compute_auto_risk_shield(balance=100.0, risk_pct=2.0, risk_mode="pct", role="owner", target_rr=1.5)
     assert s15["target_rr"] == 1.5
     assert s15["default_target_usd"] == 3.0
-    assert s15["momentum_watch_r"] == 1.15
+    assert s15["momentum_watch_r"] == 0.70
 
     bearish_ind = {"total_votes": 5, "bull_votes": 1, "bear_votes": 4, "supertrend": "DOWN"}
-    # On 1:3, peak +1.80R is BELOW +2.25R -> does NOT close early
-    c_early, _ = should_close_failing_momentum(cur_r=1.70, peak_r=1.80, direction="LONG", ind_summary=bearish_ind, target_rr=3.0)
+    # On 1:3, peak +0.95R is BELOW +1.12R -> does NOT close early
+    c_early, _ = should_close_failing_momentum(cur_r=0.85, peak_r=0.95, direction="LONG", ind_summary=bearish_ind, target_rr=3.0)
     assert c_early is False
-    # On 1:3, peak +2.35R / cur +2.10R with 4/5 flipped -> closes in profit!
-    c_hit, _ = should_close_failing_momentum(cur_r=2.10, peak_r=2.35, direction="LONG", ind_summary=bearish_ind, target_rr=3.0)
+    # On 1:3, peak +1.25R / cur +1.05R with 4/5 flipped -> closes in profit!
+    c_hit, _ = should_close_failing_momentum(cur_r=1.05, peak_r=1.25, direction="LONG", ind_summary=bearish_ind, target_rr=3.0)
     assert c_hit is True
-    # On 1:1.5, peak +1.25R / cur +1.05R with 4/5 flipped -> closes in profit!
-    c_fast, _ = should_close_failing_momentum(cur_r=1.05, peak_r=1.25, direction="LONG", ind_summary=bearish_ind, target_rr=1.5)
+    # On 1:1.5, peak +0.75R / cur +0.55R with 4/5 flipped -> closes in profit!
+    c_fast, _ = should_close_failing_momentum(cur_r=0.55, peak_r=0.75, direction="LONG", ind_summary=bearish_ind, target_rr=1.5)
     assert c_fast is True
+
+
+def test_dynamic_multiplier_matching_and_rate_limit_safe_polling(tmp_path: Path) -> None:
+    import asyncio
+    from src.api import server as srv
+    from src.data.deriv_account import DerivDemoClient
+    from src.learning.trade_dna import TradeDNARecorder
+    from src.live.executor import DerivDemoExecutor, select_multiplier_for_sl
+
+    # 1. Dynamic Multiplier matching aligns Deriv SL/TP to strategy chart levels
+    # GBPUSD tight 18.8-pip SL (0.147%) -> selects 500x (instead of 100x which stretched SL to 128 pips)
+    assert select_multiplier_for_sl("frxGBPUSD", entry_price=1.27587, stop_loss=1.27775) == 500
+    # XAUUSD 0.32% SL -> selects 300x
+    assert select_multiplier_for_sl("frxXAUUSD", entry_price=3604.66, stop_loss=3616.20) == 300
+    # R_10 tight 0.10% SL -> selects 1000x
+    assert select_multiplier_for_sl("R_10", entry_price=4974.64, stop_loss=4969.66) == 1000
+    # R_75 0.80% SL -> selects 100x
+    assert select_multiplier_for_sl("R_75", entry_price=43157.0, stop_loss=43502.0) == 100
+    # Wide 1.2% SL -> stays safely on base tier 100x
+    assert select_multiplier_for_sl("frxEURUSD", entry_price=1.0700, stop_loss=1.0830) == 100
+
+    # 2. Peak profit survives container restarts by hydrating from persisted Trade DNA MFE
+    orig_dna = srv.LEARNER.dna_recorder
+    try:
+        dna = TradeDNARecorder(store_path=tmp_path / "restart_dna.json")
+        dna.record_entry(contract_id=77701, symbol="frxXAUUSD", direction="SHORT", stake_usd=100.0, tp_usd=200.0)
+        dna.update_open_excursion(77701, 88.0)  # +0.88R peak persisted to disk
+        srv.LEARNER.dna_recorder = dna
+        srv._PROFIT_LOCK_PEAKS.pop(77701, None)  # simulate fresh container restart (empty RAM)
+
+        # Even if current profit dropped to +0.30R during restart, recovered peak is +0.88R -> floor +0.35R!
+        recovered = srv._effective_peak_r(77701, cur_r=0.30, stake=100.0)
+        assert recovered == 0.88
+        assert srv.compute_trailing_floor_r(recovered) == 0.35
+    finally:
+        srv.LEARNER.dna_recorder = orig_dna
+        srv._PROFIT_LOCK_PEAKS.pop(77701, None)
+
+    # 3. Executor caches `portfolio` & `profit_table` across 5s ticks and evicts instantly on close
+    client = DerivDemoClient(env={"DERIV_PAT": "pat_dummy", "DERIV_APP_ID": "1089"})
+    ex = DerivDemoExecutor(demo_client=client, account_mode="demo", allow_real=False)
+    ex._demo_account = {"account_id": "DOT1", "currency": "USD", "account_type": "demo", "balance": 1000.0}
+
+    rpc_calls: list[str] = []
+
+    async def _fake_rpc(payload: dict, timeout: float = 12.0) -> dict:
+        if "portfolio" in payload:
+            rpc_calls.append("portfolio")
+            return {"portfolio": {"contracts": [{"contract_id": 555, "symbol": "R_10", "contract_type": "MULTUP", "buy_price": 100.0, "purchase_time": 1000}]}}
+        if "proposal_open_contract" in payload:
+            rpc_calls.append("poc")
+            return {"proposal_open_contract": {"contract_id": 555, "underlying_symbol": "R_10", "profit": 60.0, "profit_percentage": 60.0, "is_sold": 0, "status": "open", "is_valid_to_sell": 1}}
+        if "profit_table" in payload:
+            rpc_calls.append("profit_table")
+            return {"profit_table": {"transactions": []}}
+        if "sell" in payload:
+            rpc_calls.append("sell")
+            return {"sell": {"contract_id": 555, "sold_for": 160.0, "balance_after": 1060.0}}
+        return {}
+
+    ex._rpc = _fake_rpc  # type: ignore[method-assign]
+
+    async def _run_poll_test() -> None:
+        b1 = await ex.get_demo_trades(limit=25, portfolio_ttl=60.0, profit_table_ttl=60.0)
+        assert len(b1["open_trades"]) == 1
+        assert rpc_calls.count("portfolio") == 1
+        assert rpc_calls.count("profit_table") == 1
+
+        # Second & third 5s ticks MUST NOT call `portfolio` or `profit_table`, ONLY `poc`!
+        await ex.get_demo_trades(limit=25, portfolio_ttl=60.0, profit_table_ttl=60.0)
+        await ex.get_demo_trades(limit=25, portfolio_ttl=60.0, profit_table_ttl=60.0)
+        assert rpc_calls.count("portfolio") == 1
+        assert rpc_calls.count("profit_table") == 1
+        assert rpc_calls.count("poc") == 3
+
+        # Manual close immediately evicts #555 from cached open contracts without needing `portfolio`
+        await ex.close_demo_contract(555)
+        b4 = await ex.get_demo_trades(limit=25, portfolio_ttl=60.0, profit_table_ttl=60.0)
+        assert b4["open_trades"] == []
+        assert rpc_calls.count("portfolio") == 1
+
+    asyncio.run(_run_poll_test())
 
 
 def test_telegram_deep_link_webhook_and_inline_skip(tmp_path: Path, monkeypatch) -> None:

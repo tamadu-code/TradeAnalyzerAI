@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -10,6 +12,8 @@ import websockets
 
 from src.data.deriv_account import DERIV_V3_WS_BASE, DerivDemoClient
 from src.models import Direction
+
+logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LIVE_LOG_PATH = PROJECT_ROOT / "data" / "live_trades.jsonl"
@@ -29,6 +33,55 @@ DEFAULT_MULTIPLIERS: dict[str, int] = {
     "cryBTCUSD": 100,
     "cryETHUSD": 100,
 }
+
+# Verified Deriv Multiplier tiers capped to keep commission reasonable (<= ~12% of stake)
+SUPPORTED_MULTIPLIERS: dict[str, list[int]] = {
+    "R_10": [400, 1000, 2000],
+    "R_25": [160, 400, 800],
+    "R_50": [80, 200, 400],
+    "R_75": [50, 100, 200],
+    "R_100": [40, 100, 200],
+    "frxEURUSD": [100, 200, 300, 500],
+    "frxGBPUSD": [100, 200, 300, 500],
+    "frxUSDJPY": [100, 200, 300, 500],
+    "frxGBPJPY": [100, 200, 300, 500],
+    "frxEURJPY": [100, 200, 300, 500],
+    "frxXAUUSD": [100, 200, 300, 500],
+    "cryBTCUSD": [100, 200, 300],
+    "cryETHUSD": [100, 200, 300],
+}
+
+
+def select_multiplier_for_sl(
+    symbol: str,
+    entry_price: float | None = None,
+    stop_loss: float | None = None,
+) -> int:
+    """Pick the Deriv Multiplier tier whose 100%-stake SL distance best matches the strategy's chart SL.
+
+    On Deriv Multipliers with `stop_loss_usd == stake`, SL price distance is approx `0.94 / multiplier`
+    (accounting for ~6% average Multiplier commission). Choosing the highest supported tier `<= ideal * 1.15`
+    aligns Deriv's actual SL/TP with the strategy's M5/M15/H1 structure instead of stretching TP 3x-7x too far.
+    """
+    tiers = SUPPORTED_MULTIPLIERS.get(symbol)
+    if not tiers:
+        return DEFAULT_MULTIPLIERS.get(symbol, 100)
+    if entry_price is None or stop_loss is None:
+        return DEFAULT_MULTIPLIERS.get(symbol, tiers[0])
+    entry = float(entry_price)
+    sl = float(stop_loss)
+    if entry <= 0.0:
+        return DEFAULT_MULTIPLIERS.get(symbol, tiers[0])
+    sl_pct = abs(entry - sl) / entry
+    if sl_pct <= 0.0:
+        return DEFAULT_MULTIPLIERS.get(symbol, tiers[0])
+
+    ideal = 0.94 / sl_pct
+    chosen = tiers[0]
+    for m in sorted(tiers):
+        if m <= ideal * 1.15:
+            chosen = m
+    return chosen
 
 
 class DerivDemoExecutor:
@@ -51,6 +104,19 @@ class DerivDemoExecutor:
         self._lock = asyncio.Lock()
         self._demo_account: dict[str, Any] | None = None
         self._req_seq: int = 0
+        self._last_rpc_ts: float = 0.0
+        # Rate-limit-safe caches: avoid hammering Deriv's strict `portfolio` / `profit_table` quotas
+        self._cached_portfolio_contracts: list[dict[str, Any]] = []
+        self._last_portfolio_ts: float = 0.0
+        self._portfolio_backoff_until: float = 0.0
+        self._cached_closed_trades: list[dict[str, Any]] = []
+        self._last_profit_table_ts: float = 0.0
+        self._profit_table_backoff_until: float = 0.0
+
+    def invalidate_caches(self) -> None:
+        """Force fresh portfolio and profit-table sync on next read (respecting rate-limit backoff)."""
+        self._last_portfolio_ts = 0.0
+        self._last_profit_table_ts = 0.0
 
     def set_account_mode(self, mode: str, allow_real: bool = False) -> None:
         """Switch between Demo (default) and Real account (closes existing WS cleanly)."""
@@ -58,6 +124,12 @@ class DerivDemoExecutor:
         self.account_mode = target
         self.allow_real = bool(allow_real)
         self._demo_account = None
+        self._cached_portfolio_contracts = []
+        self._cached_closed_trades = []
+        self._last_portfolio_ts = 0.0
+        self._last_profit_table_ts = 0.0
+        self._portfolio_backoff_until = 0.0
+        self._profit_table_backoff_until = 0.0
 
     def _extract_ws_url(self, otp_payload: dict[str, Any]) -> str:
         data = otp_payload.get("data", otp_payload)
@@ -145,6 +217,7 @@ class DerivDemoExecutor:
                         msg = json.loads(raw)
                         got_id = msg.get("req_id")
                         if got_id is None or int(got_id) == req_id:
+                            self._last_rpc_ts = time.time()
                             return msg
                         # Discard stale/out-of-order frame from a prior timed-out request
                 except Exception:
@@ -163,6 +236,18 @@ class DerivDemoExecutor:
         try:
             async with self._lock:
                 await self._ensure_ws()
+        except Exception:
+            pass
+
+    async def keepalive_ping(self, idle_seconds: float = 20.0) -> None:
+        """Send Deriv application-level `{"ping": 1}` when idle so the warm trade WS never drops silently."""
+        now = time.time()
+        if self._ws is None or self._ws.state.name != "OPEN":
+            return
+        if (now - self._last_rpc_ts) < idle_seconds:
+            return
+        try:
+            await self._rpc({"ping": 1}, timeout=5.0)
         except Exception:
             pass
 
@@ -225,6 +310,7 @@ class DerivDemoExecutor:
             raise RuntimeError(f"Deriv Buy Error: {buy_resp['error'].get('message')}")
 
         buy = buy_resp["buy"]
+        cid = buy.get("contract_id")
         record = {
             "utc": datetime.now(tz=timezone.utc).isoformat(),
             "account_id": demo["account_id"],
@@ -232,7 +318,7 @@ class DerivDemoExecutor:
             "symbol": symbol,
             "direction": direction.upper(),
             "contract_type": contract_type,
-            "contract_id": buy.get("contract_id"),
+            "contract_id": cid,
             "buy_price": buy.get("buy_price"),
             "stop_loss_usd": sl_usd,
             "take_profit_usd": tp_usd,
@@ -240,6 +326,20 @@ class DerivDemoExecutor:
             "balance_after": buy.get("balance_after"),
             "longcode": buy.get("longcode", ""),
         }
+        # Track the new open contract immediately so the 5s watcher monitors it without needing a `portfolio` call
+        if cid is not None:
+            cid_int = int(cid)
+            if not any(int(c.get("contract_id", -1)) == cid_int for c in self._cached_portfolio_contracts):
+                self._cached_portfolio_contracts.append(
+                    {
+                        "contract_id": cid_int,
+                        "symbol": symbol,
+                        "contract_type": contract_type,
+                        "buy_price": float(buy.get("buy_price", stake)),
+                        "purchase_time": int(buy.get("purchase_time") or time.time()),
+                        "currency": demo["currency"],
+                    }
+                )
         self._append_log(record)
         return record
 
@@ -251,40 +351,97 @@ class DerivDemoExecutor:
         tp1_r: float = 1.0,
         tp2_r: float = 2.0,
         multiplier: int | None = None,
+        entry_price: float | None = None,
+        stop_loss: float | None = None,
     ) -> list[dict[str, Any]]:
         """Execute 1 single position targeting full TP2 with active Stepped Trailing Stop protection.
 
-        Saves half the Deriv Multiplier commission vs opening 2 tickets, keeps the full 100%
-        position size running to TP2 (+50% larger full winners), while the cloud trailing watcher
-        automatically locks Break-Even (+0.15R) at +1.0R and trails smoothly up to TP2.
+        Automatically matches Deriv's Multiplier tier to the strategy's chart SL distance when
+        `entry_price` & `stop_loss` are provided, so Deriv's actual TP & SL match the real setup.
         """
         total = round(max(1.0, float(total_risk_usd)), 2)
+        eff_mult = (
+            multiplier
+            if multiplier is not None
+            else select_multiplier_for_sl(symbol, entry_price=entry_price, stop_loss=stop_loss)
+        )
         rec = await self.execute_demo_trade(
             symbol=symbol,
             direction=direction,
             stake_usd=total,
             stop_loss_usd=total,
             take_profit_usd=round(total * max(1.5, float(tp2_r)), 2),
-            multiplier=multiplier,
+            multiplier=eff_mult,
         )
         rec["ticket_role"] = "SINGLE_TRAILING_STOP"
         return [rec]
 
-    async def get_demo_trades(self, limit: int = 25) -> dict[str, Any]:
-        demo = self._get_cached_demo()
-        port_resp = await self._rpc({"portfolio": 1})
-        if "error" in port_resp:
-            raise RuntimeError(f"Deriv Portfolio Error: {port_resp['error'].get('message')}")
-        contracts = port_resp.get("portfolio", {}).get("contracts", [])
+    async def get_demo_trades(
+        self,
+        limit: int = 25,
+        *,
+        portfolio_ttl: float = 60.0,
+        profit_table_ttl: float = 60.0,
+        force_portfolio: bool = False,
+        force_profit_table: bool = False,
+    ) -> dict[str, Any]:
+        """Fetch live open P&L and closed history while strictly respecting Deriv's `portfolio` rate limit.
 
+        `portfolio` and `profit_table` are refreshed at most once per TTL (default 60s) or on explicit
+        open/close events, while live P&L for known open contracts is refreshed every cycle via lightweight
+        `proposal_open_contract` calls (which also immediately detect when Deriv closes a contract).
+        """
+        demo = self._get_cached_demo()
+        now = time.time()
+
+        # 1. Refresh `portfolio` only when stale (or forced) and not in rate-limit backoff
+        need_portfolio = (
+            force_portfolio
+            or self._last_portfolio_ts == 0.0
+            or (now - self._last_portfolio_ts) >= max(15.0, float(portfolio_ttl))
+        )
+        if need_portfolio and now >= self._portfolio_backoff_until:
+            port_resp = await self._rpc({"portfolio": 1})
+            if "error" in port_resp:
+                msg = str(port_resp["error"].get("message", "Unknown portfolio error"))
+                code = str(port_resp["error"].get("code", ""))
+                if "rate limit" in msg.lower() or code == "RateLimit":
+                    self._portfolio_backoff_until = now + 65.0
+                    logger.warning("Deriv `portfolio` rate-limited; backing off 65s and using cached contract IDs.")
+                    if self._last_portfolio_ts == 0.0 and not self._cached_portfolio_contracts:
+                        raise RuntimeError(f"Deriv Portfolio Error: {msg}")
+                else:
+                    raise RuntimeError(f"Deriv Portfolio Error: {msg}")
+            else:
+                self._cached_portfolio_contracts = list(port_resp.get("portfolio", {}).get("contracts", []))
+                self._last_portfolio_ts = now
+
+        contracts = list(self._cached_portfolio_contracts)
+
+        # 2. Poll lightweight `proposal_open_contract` for each open contract (fast, real-time P&L)
         open_trades: list[dict[str, Any]] = []
+        still_open_stubs: list[dict[str, Any]] = []
+        detected_close = False
         for c in contracts:
             cid = c.get("contract_id")
             detail: dict[str, Any] = {}
             if cid is not None:
-                poc = await self._rpc({"proposal_open_contract": 1, "contract_id": cid})
+                poc = await self._rpc({"proposal_open_contract": 1, "contract_id": int(cid)})
+                if "error" in poc:
+                    err_msg = str(poc["error"].get("message", ""))
+                    if "rate limit" in err_msg.lower():
+                        logger.warning("Deriv `proposal_open_contract` rate-limited for #%s", cid)
+                        still_open_stubs.append(c)
+                        continue
                 detail = poc.get("proposal_open_contract", {}) or {}
 
+            # Detect immediately if Deriv closed the trade via SL/TP since last `portfolio` sync
+            status_str = str(detail.get("status", "")).lower()
+            if bool(detail.get("is_sold")) or status_str in ("won", "lost", "sold"):
+                detected_close = True
+                continue
+
+            still_open_stubs.append(c)
             limit_ord = detail.get("limit_order") or {}
             sl_info = limit_ord.get("stop_loss") or {}
             tp_info = limit_ord.get("take_profit") or {}
@@ -292,57 +449,88 @@ class DerivDemoExecutor:
                 {
                     "contract_id": cid,
                     "symbol": detail.get("underlying_symbol") or detail.get("underlying") or c.get("symbol") or "—",
-                    "contract_type": c.get("contract_type", "—"),
-                    "buy_price": float(c.get("buy_price", 0.0)),
+                    "contract_type": c.get("contract_type") or detail.get("contract_type") or "—",
+                    "buy_price": float(c.get("buy_price", detail.get("buy_price", 0.0)) or 0.0),
                     "entry_spot": float(detail["entry_spot"]) if detail.get("entry_spot") is not None else None,
                     "current_spot": float(detail["current_spot"]) if detail.get("current_spot") is not None else None,
                     "stop_loss_price": float(sl_info["value"]) if sl_info.get("value") is not None else None,
                     "take_profit_price": float(tp_info["value"]) if tp_info.get("value") is not None else None,
                     "stop_loss_usd": sl_info.get("order_amount"),
                     "take_profit_usd": tp_info.get("order_amount"),
-                    "profit": float(detail.get("profit", 0.0)),
-                    "profit_percentage": float(detail.get("profit_percentage", 0.0)),
-                    "purchase_time": int(c.get("purchase_time", 0)),
+                    "profit": float(detail.get("profit", 0.0) or 0.0),
+                    "profit_percentage": float(detail.get("profit_percentage", 0.0) or 0.0),
+                    "purchase_time": int(c.get("purchase_time", detail.get("purchase_time", 0)) or 0),
                     "currency": c.get("currency", demo["currency"]),
                     "is_valid_to_sell": bool(detail.get("is_valid_to_sell", 1)),
                 }
             )
 
-        pt_resp = await self._rpc(
-            {"profit_table": 1, "description": 1, "limit": limit, "sort": "DESC"}
+        if detected_close:
+            self._cached_portfolio_contracts = still_open_stubs
+
+        # 3. Refresh `profit_table` only when stale, forced, or when a contract just closed
+        need_pt = (
+            force_profit_table
+            or detected_close
+            or self._last_profit_table_ts == 0.0
+            or (now - self._last_profit_table_ts) >= max(15.0, float(profit_table_ttl))
         )
-        if "error" in pt_resp:
-            raise RuntimeError(f"Deriv Profit Table Error: {pt_resp['error'].get('message')}")
-        txs = pt_resp.get("profit_table", {}).get("transactions", [])
-        closed_trades = [
-            {
-                "contract_id": t.get("contract_id"),
-                "shortcode": t.get("shortcode", "—"),
-                "buy_price": float(t.get("buy_price", 0.0)),
-                "sell_price": float(t.get("sell_price", 0.0)),
-                "profit": round(float(t.get("sell_price", 0.0)) - float(t.get("buy_price", 0.0)), 2),
-                "purchase_time": int(t.get("purchase_time", 0)),
-                "sell_time": int(t.get("sell_time", 0)),
-            }
-            for t in txs
-        ]
+        if need_pt and now >= self._profit_table_backoff_until:
+            pt_resp = await self._rpc(
+                {"profit_table": 1, "description": 1, "limit": limit, "sort": "DESC"}
+            )
+            if "error" in pt_resp:
+                msg = str(pt_resp["error"].get("message", "Unknown profit_table error"))
+                code = str(pt_resp["error"].get("code", ""))
+                if "rate limit" in msg.lower() or code == "RateLimit":
+                    self._profit_table_backoff_until = now + 65.0
+                    logger.warning("Deriv `profit_table` rate-limited; backing off 65s.")
+                elif not self._cached_closed_trades:
+                    raise RuntimeError(f"Deriv Profit Table Error: {msg}")
+            else:
+                txs = pt_resp.get("profit_table", {}).get("transactions", [])
+                self._cached_closed_trades = [
+                    {
+                        "contract_id": t.get("contract_id"),
+                        "shortcode": t.get("shortcode", "—"),
+                        "buy_price": float(t.get("buy_price", 0.0)),
+                        "sell_price": float(t.get("sell_price", 0.0)),
+                        "profit": round(float(t.get("sell_price", 0.0)) - float(t.get("buy_price", 0.0)), 2),
+                        "purchase_time": int(t.get("purchase_time", 0)),
+                        "sell_time": int(t.get("sell_time", 0)),
+                    }
+                    for t in txs
+                ]
+                self._last_profit_table_ts = now
+
         return {
             "account_id": demo["account_id"],
             "open_trades": open_trades,
-            "closed_trades": closed_trades,
+            "closed_trades": list(self._cached_closed_trades),
         }
 
     async def close_demo_contract(self, contract_id: int) -> dict[str, Any]:
         """Close one open Demo contract over the persistent warm WebSocket (~150ms)."""
-        resp = await self._rpc({"sell": int(contract_id), "price": 0})
+        cid_int = int(contract_id)
+        resp = await self._rpc({"sell": cid_int, "price": 0}, timeout=6.0)
         if "error" in resp:
             raise RuntimeError(f"Deriv Sell Error: {resp['error'].get('message')}")
+        self._cached_portfolio_contracts = [
+            c for c in self._cached_portfolio_contracts if int(c.get("contract_id", -1)) != cid_int
+        ]
+        self._last_profit_table_ts = 0.0
         return resp.get("sell", {})
 
     async def close_all_demo_contracts(self) -> dict[str, Any]:
         """Close ALL currently open Demo contracts over the warm WebSocket."""
-        port_resp = await self._rpc({"portfolio": 1})
-        contracts = port_resp.get("portfolio", {}).get("contracts", [])
+        now = time.time()
+        contracts = list(self._cached_portfolio_contracts)
+        if now >= self._portfolio_backoff_until:
+            port_resp = await self._rpc({"portfolio": 1})
+            if "error" not in port_resp:
+                contracts = list(port_resp.get("portfolio", {}).get("contracts", []))
+                self._cached_portfolio_contracts = list(contracts)
+                self._last_portfolio_ts = now
         closed: list[dict[str, Any]] = []
         errors: list[str] = []
         for c in contracts:

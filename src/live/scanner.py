@@ -4,6 +4,7 @@ import asyncio
 from collections import deque
 import json
 import logging
+import random
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -985,6 +986,78 @@ class LiveLSFScanner:
         self.status.h1_ema_trend = self.engine.h1_ema_trend.value
         self.status.active_m15_pools = len(self.engine.m15_liquidity.pools)
 
+    def catchup_from_candles(self, raw_candles: list[dict[str, Any]]) -> int:
+        """Replay any closed M5 bars missed during a brief reconnect gap without emitting stale signals."""
+        if not raw_candles or len(raw_candles) < 2:
+            return 0
+        last_ep = int(self.status.last_m5_epoch or 0)
+        closed_raw = sorted(raw_candles[:-1], key=lambda c: int(c["epoch"]))
+        replayed = 0
+        for c in closed_raw:
+            ep = int(c["epoch"])
+            if ep <= last_ep:
+                continue
+            bar = Candle(
+                epoch=ep,
+                open=float(c["open"]),
+                high=float(c["high"]),
+                low=float(c["low"]),
+                close=float(c["close"]),
+                timeframe="M5",
+                close_epoch=ep + 300,
+            )
+            self._recent_m5.append(bar)
+            self.status.last_m5_epoch = ep
+            ce = bar.close_epoch or (ep + 300)
+            self._m15_bucket.append(bar)
+            if ce % 900 == 0:
+                m15_bar = self._aggregate(self._m15_bucket, "M15", 900)
+                self._m15_bucket.clear()
+                self.engine.on_m15_close(m15_bar)
+                if self._tl_overlay is not self.engine:
+                    self._tl_overlay.on_m15_close(m15_bar)
+                self._ctx_m15_rsi.update(m15_bar.close)
+                self._ctx_m15_atr.update(m15_bar)
+                self._ctx_m15_ema20.update(m15_bar.close)
+                self._ctx_m15_ema50.update(m15_bar.close)
+                self._ctx_m15_ema200.update(m15_bar.close)
+                self._ctx_m15_st.update(m15_bar)
+                self._ctx_m15_bb.update(m15_bar.close)
+                self._ctx_m15_macd.update(m15_bar.close)
+                self._ctx_m15_close = m15_bar.close
+            self._h1_bucket.append(bar)
+            if ce % 3600 == 0:
+                h1_bar = self._aggregate(self._h1_bucket, "H1", 3600)
+                self._h1_bucket.clear()
+                self.engine.on_h1_close(h1_bar)
+                if self._tl_overlay is not self.engine:
+                    self._tl_overlay.on_h1_close(h1_bar)
+                self._ctx_h1_fast.update(h1_bar.close)
+                self._ctx_h1_slow.update(h1_bar.close)
+                self._ctx_h1_close = h1_bar.close
+                for h4_c in self._ctx_h4_agg.update(h1_bar):
+                    self._ctx_h4_fast.update(h4_c.close)
+                    self._ctx_h4_slow.update(h4_c.close)
+                    self._ctx_h4_adx.update(h4_c)
+                    self._ctx_h4_close = h4_c.close
+            self.engine.on_m5_close(bar)
+            replayed += 1
+
+        last = raw_candles[-1]
+        self._current_forming = Candle(
+            epoch=int(last["epoch"]),
+            open=float(last["open"]),
+            high=float(last["high"]),
+            low=float(last["low"]),
+            close=float(last["close"]),
+            timeframe="M5",
+            close_epoch=int(last["epoch"]) + 300,
+        )
+        self.status.last_price = self._current_forming.close
+        if replayed:
+            self._sync_telemetry()
+        return replayed
+
     async def _run_loop(self) -> None:
         self.status.running = True
         url = self.config.deriv.ws_url
@@ -996,37 +1069,64 @@ class LiveLSFScanner:
             )
             else 800
         )
+        # Stagger initial connections slightly so all 13 scanners never stampede Deriv at once
+        await asyncio.sleep(random.uniform(0.15, 1.8))
+        backoff_sec = 5.0
+
         while not self._stop_event.is_set():
+            ping_task: asyncio.Task[None] | None = None
             try:
                 async with websockets.connect(url, ping_interval=20, ping_timeout=20) as ws:
+                    req_count = 20 if self.status.warmed_up else warmup_count
                     await ws.send(
                         json.dumps(
                             {
                                 "ticks_history": self.symbol,
                                 "style": "candles",
                                 "granularity": 300,
-                                "count": warmup_count,
+                                "count": req_count,
                                 "end": "latest",
                                 "subscribe": 1,
                             }
                         )
                     )
                     self.status.last_error = None
+                    backoff_sec = 5.0
+
+                    async def _app_ping() -> None:
+                        while not self._stop_event.is_set():
+                            await asyncio.sleep(20.0)
+                            await ws.send(json.dumps({"ping": 1}))
+
+                    ping_task = asyncio.create_task(_app_ping())
                     async for raw in ws:
                         if self._stop_event.is_set():
                             break
                         data = json.loads(raw)
+                        if data.get("msg_type") == "ping" or "pong" in data:
+                            continue
                         if "error" in data:
                             self.status.last_error = data["error"].get("message", "Deriv error")
                             break
-                        if "candles" in data and not self.status.warmed_up:
-                            self.warmup_from_candles(data["candles"])
+                        if "candles" in data:
+                            if not self.status.warmed_up:
+                                self.warmup_from_candles(data["candles"])
+                            else:
+                                self.catchup_from_candles(data["candles"])
                         elif "ohlc" in data:
                             self.process_ohlc_tick(data["ohlc"])
             except asyncio.CancelledError:
                 break
             except Exception as exc:
                 self.status.last_error = str(exc)
-                logger.warning("LiveLSFScanner reconnecting after error: %s", exc)
-                await asyncio.sleep(5.0)
+                logger.warning("LiveLSFScanner (%s) reconnecting in %.0fs: %s", self.symbol, backoff_sec, exc)
+                await asyncio.sleep(backoff_sec + random.uniform(0.2, 1.2))
+                backoff_sec = min(30.0, backoff_sec * 1.5)
+            finally:
+                if ping_task is not None:
+                    ping_task.cancel()
+                    try:
+                        await ping_task
+                    except BaseException:
+                        pass
         self.status.running = False

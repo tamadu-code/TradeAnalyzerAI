@@ -64,7 +64,7 @@ from src.learning.analyzer import (
 )
 from src.learning.autolearn import AutonomousLearner, is_forex_symbol
 from src.live.chart_snapshot import FRIENDLY_STRATEGIES, render_chart_snapshot
-from src.live.executor import DerivDemoExecutor
+from src.live.executor import DerivDemoExecutor, select_multiplier_for_sl
 from src.live.notifier import AlertNotifier, friendly_direction, friendly_symbol
 from src.live.scanner import LiveLSFScanner
 from src.models import TradeSignal
@@ -87,11 +87,43 @@ _PROFIT_LOCK_TASK: asyncio.Task[None] | None = None
 _LEARNING_LOCK = asyncio.Lock()
 _LIVE_GUARDIANS: dict[str, RiskGuardian] = {}
 _PROFIT_LOCK_PEAKS: dict[int, float] = {}
+_FRIEND_EXECUTORS: dict[str, DerivDemoExecutor] = {}
+_FRIEND_EXECUTOR_KEYS: dict[str, tuple[str, str, str]] = {}
 _TELEGRAM_LINK_CODES: dict[str, dict[str, Any]] = {}
 _NOTIFIED_CLOSED_CIDS: set[int] = set()
 _CLOSED_ALERT_SEEDED: bool = False
 _SHIELD_ALERTS_SENT: set[tuple[str, str, str]] = set()
 SESSION_COOKIE_NAME = "tta_session"
+
+
+def _get_friend_executor(
+    user_id: str,
+    pat: str,
+    app_id: str,
+    account_mode: str = "demo",
+) -> DerivDemoExecutor:
+    """Return a cached, warm DerivDemoExecutor for a friend (avoids cold OTP handshakes & rate limits)."""
+    key = (str(pat), str(app_id), str(account_mode or "demo").lower())
+    existing = _FRIEND_EXECUTORS.get(user_id)
+    if existing is not None and _FRIEND_EXECUTOR_KEYS.get(user_id) == key:
+        return existing
+    if existing is not None:
+        try:
+            asyncio.create_task(existing.close())
+        except RuntimeError:
+            pass
+    client = DerivDemoClient(
+        env={
+            "DERIV_API_BASE": "https://api.derivws.com/trading/v1/options",
+            "DERIV_PAT": pat,
+            "DERIV_APP_ID": app_id,
+            "DERIV_ACCOUNT_MODE": "demo",
+        }
+    )
+    inst = DerivDemoExecutor(demo_client=client, account_mode="demo", allow_real=False)
+    _FRIEND_EXECUTORS[user_id] = inst
+    _FRIEND_EXECUTOR_KEYS[user_id] = key
+    return inst
 
 
 def _get_owner_telegram_chat_id() -> str | None:
@@ -288,7 +320,7 @@ def compute_auto_risk_shield(
     clamped_pct = round(max(0.25, min(max_pct, float(risk_pct or 0.5))), 2)
     req_usd = round(max(0.0, float(risk_usd or 0.0)), 2)
     rr = round(max(1.5, min(4.0, float(target_rr or 2.0))), 2)
-    momentum_watch_r = round(max(1.15, rr * 0.75), 2)
+    momentum_watch_r = round(max(0.70, rr * 0.375), 2)
 
     was_capped = False
     max_fixed_usd = round(max(1.0, bal * 0.06), 2) if bal > 0 else max(1.0, req_usd or 1.0)
@@ -745,7 +777,7 @@ async def _auto_execute_demo(
             )
         else:
             owner_risk_pct, owner_risk_mode, owner_risk_usd, owner_target_rr = _get_owner_risk_prefs()
-            live_book = await EXECUTOR.get_demo_trades(limit=25)
+            live_book = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=30.0, profit_table_ttl=60.0)
             closed_list = live_book.get("closed_trades", [])
             sync_closed_demo_trades(closed_list)
             if LEARNER.dna_recorder.finalize_closed_trades(closed_list) > 0:
@@ -787,6 +819,8 @@ async def _auto_execute_demo(
                     total_risk_usd=risk_usd,
                     tp1_r=owner_tp1_r,
                     tp2_r=owner_tp2_r,
+                    entry_price=float(sig.entry_price),
+                    stop_loss=float(sig.stop_loss),
                 )
                 for rec in recs:
                     if rec.get("contract_id") is not None:
@@ -803,11 +837,13 @@ async def _auto_execute_demo(
                     sym_name = friendly_symbol(sig.symbol)
                     dir_txt = friendly_direction(sig.direction.value)
                     mode_tag = "REAL" if allow_real else "DEMO"
+                    used_mult = recs[0].get("multiplier")
+                    mult_tag = f" · {used_mult}x" if used_mult else ""
                     _notify_owner(
                         f"🚀 <b>Trade Opened ({mode_tag})</b>\n"
-                        f"<b>{dir_txt}</b> · {sym_name}\n"
+                        f"<b>{dir_txt}</b> · {sym_name}{mult_tag}\n"
                         f"Risking: <b>${risk_usd:.2f}</b> · Target: <b>1:{owner_tp2_r:g} (+${risk_usd * owner_tp2_r:.2f})</b>\n"
-                        f"Trailing Stop arms at +${risk_usd:.2f} · Momentum Guard at +${risk_usd * owner_shield['momentum_watch_r']:.2f}",
+                        f"Break-Even locks at +${risk_usd * 0.55:.2f} (+0.55R) · Momentum Guard at +${risk_usd * owner_shield['momentum_watch_r']:.2f}",
                         photo_bytes=setup_png,
                     )
             else:
@@ -833,26 +869,17 @@ async def _auto_execute_demo(
                     )
                 continue
 
-            f_exec: DerivDemoExecutor | None = None
             try:
                 f_mode = str(friend.get("account_mode", "demo")).lower()
-                f_client = DerivDemoClient(
-                    env={
-                        "DERIV_API_BASE": "https://api.derivws.com/trading/v1/options",
-                        "DERIV_PAT": pat,
-                        "DERIV_APP_ID": app_id,
-                        "DERIV_ACCOUNT_MODE": f_mode,
-                    }
-                )
-                f_exec = DerivDemoExecutor(demo_client=f_client, account_mode="demo", allow_real=False)
-                f_accounts = f_client.get_accounts()
+                f_exec = _get_friend_executor(friend["id"], pat, app_id, account_mode=f_mode)
+                f_accounts = f_exec.client.get_accounts()
                 target_acc = next(
                     (a for a in f_accounts if a.get("account_id") == friend.get("deriv_account_id")),
                     None,
                 )
                 if target_acc and str(target_acc.get("account_type", "")).lower() == "demo":
                     f_bal = float(target_acc.get("balance", 0.0))
-                    f_book = await f_exec.get_demo_trades(limit=10)
+                    f_book = await f_exec.get_demo_trades(limit=10, portfolio_ttl=30.0, profit_table_ttl=60.0)
                     f_risk_pct = min(1.0, max(0.25, float(friend.get("risk_pct", 0.5))))
                     f_risk_mode = str(friend.get("risk_mode") or "pct")
                     f_risk_usd = float(friend.get("risk_usd") or 0.0)
@@ -887,6 +914,8 @@ async def _auto_execute_demo(
                         total_risk_usd=f_risk,
                         tp1_r=f_tp1_r,
                         tp2_r=f_tp2_r,
+                        entry_price=float(sig.entry_price),
+                        stop_loss=float(sig.stop_loss),
                     )
                     if friend.get("telegram_chat_id"):
                         sym_name = friendly_symbol(sig.symbol)
@@ -903,9 +932,6 @@ async def _auto_execute_demo(
             except Exception as f_exc:
                 logger.warning("Friend execution skipped for %s: %s", friend.get("id"), f_exc)
                 continue
-            finally:
-                if f_exec is not None:
-                    await f_exec.close()
 
         _DERIV_TRADES_CACHE["ts"] = 0.0
         _DERIV_ACC_CACHE["ts"] = 0.0
@@ -1123,7 +1149,7 @@ async def _run_full_learning_cycle(refresh_candles: bool = True) -> dict[str, An
             cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
             symbols = list(LIVE_SYMBOL_PROFILES.keys())
             try:
-                live_book = await EXECUTOR.get_demo_trades(limit=50)
+                live_book = await EXECUTOR.get_demo_trades(limit=50, portfolio_ttl=60.0, profit_table_ttl=60.0)
                 sync_closed_demo_trades(live_book.get("closed_trades", []))
             except Exception as exc:
                 logger.warning("Closed demo trade sync skipped during learning cycle: %s", exc)
@@ -1197,20 +1223,27 @@ async def _periodic_autonomous_learning() -> None:
 
 
 def compute_trailing_floor_r(peak_r: float) -> float | None:
-    """Compute stepped + dynamic trailing profit floor (in R multiples) for a single open position.
+    """Compute stepped + dynamic trailing profit floor (in R multiples) for an open position.
 
-    - Peak < +1.00R : None (Deriv built-in SL protects downside)
-    - +1.00R..1.49R : +0.15R (TP1 Break-Even+ Lock — trade is risk-free)
-    - +1.50R..1.99R : +0.85R (Locks solid profit on runner)
-    - Peak >= +2.00R: smoothly trails 0.55R behind peak (minimum +1.40R) all the way to TP2
+    Protects profitable trades early so strong winners never turn into full losses:
+    - Peak < +0.55R : None (Deriv built-in SL protects downside; room to breathe)
+    - +0.55R..0.79R : +0.05R (Early Break-Even+ Lock — trade can no longer lose)
+    - +0.80R..0.99R : +0.35R (Locks solid profit on strong moves before +1R)
+    - +1.00R..1.49R : +0.55R (Locks over half of risk at +1R)
+    - +1.50R..1.99R : +1.00R (Locks a full +1.0R win on runners)
+    - Peak >= +2.00R: smoothly trails 0.50R behind peak (minimum +1.45R) all the way to TP2
     """
-    if peak_r < 1.00:
+    if peak_r < 0.55:
         return None
+    if peak_r < 0.80:
+        return 0.05
+    if peak_r < 1.00:
+        return 0.35
     if peak_r < 1.50:
-        return 0.15
+        return 0.55
     if peak_r < 2.00:
-        return 0.85
-    return round(max(1.40, peak_r - 0.55), 2)
+        return 1.00
+    return round(max(1.45, peak_r - 0.50), 2)
 
 
 def should_close_failing_momentum(
@@ -1220,17 +1253,17 @@ def should_close_failing_momentum(
     ind_summary: dict[str, Any] | None,
     target_rr: float = 2.0,
 ) -> tuple[bool, str | None]:
-    """Detect dying momentum on a profitable trade and exit early in profit.
+    """Detect dying momentum on a profitable trade and bank gains early before reversal.
 
-    Automatically scales to 75% of the user's chosen Risk-to-Reward target (minimum +1.15R):
-    - On 1:1.5 -> watches once peak >= +1.15R (closes while profit >= +0.85R)
-    - On 1:2.0 -> watches once peak >= +1.50R (closes while profit >= +1.15R)
-    - On 1:3.0 -> watches once peak >= +2.25R (closes while profit >= +1.90R)
-    Requires clear live indicator reversal (4+/5 flipped, SuperTrend + 3/5 flipped, or -0.35R fade with 2+ opposed).
+    Automatically scales to 37.5% of the user's chosen Risk-to-Reward target (minimum +0.70R):
+    - On 1:1.5 -> watches once peak >= +0.70R (closes while profit >= +0.35R)
+    - On 1:2.0 -> watches once peak >= +0.75R (closes while profit >= +0.40R)
+    - On 1:3.0 -> watches once peak >= +1.12R (closes while profit >= +0.77R)
+    Requires clear live indicator reversal (4+/5 flipped, SuperTrend + 3/5 flipped, or -0.30R fade with 2+ opposed).
     """
     rr = round(max(1.5, min(4.0, float(target_rr or 2.0))), 2)
-    watch_r = round(max(1.15, rr * 0.75), 2)
-    min_lock_r = round(max(0.85, watch_r - 0.35), 2)
+    watch_r = round(max(0.70, rr * 0.375), 2)
+    min_lock_r = round(max(0.25, watch_r - 0.35), 2)
     if peak_r < watch_r or cur_r < min_lock_r:
         return (False, None)
     if not ind_summary:
@@ -1252,7 +1285,7 @@ def should_close_failing_momentum(
         return (True, f"Momentum collapsed ({oppose}/{total} live indicators flipped against {dir_u})")
     if oppose >= 3 and st_opposed:
         return (True, f"SuperTrend reversed + {oppose}/{total} indicators turned against {dir_u}")
-    if cur_r <= (peak_r - 0.35) and oppose >= 2:
+    if cur_r <= (peak_r - 0.30) and oppose >= 2:
         return (True, f"Profit faded from +{peak_r:.2f}R to +{cur_r:.2f}R while {oppose}/{total} indicators rolled over")
     return (False, None)
 
@@ -1267,9 +1300,24 @@ def _position_target_rr(tr: dict[str, Any], default_rr: float) -> float:
     return round(max(1.5, min(4.0, float(default_rr or 2.0))), 2)
 
 
-def _enrich_open_trades_with_trailing(open_trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _effective_peak_r(cid_int: int, cur_r: float, stake: float) -> float:
+    """Return peak R for `cid_int`, restoring persisted Trade DNA MFE across container restarts."""
+    mem_peak = _PROFIT_LOCK_PEAKS.get(cid_int, 0.0)
+    dna_peak = 0.0
+    rec = LEARNER.dna_recorder.records.get(str(cid_int))
+    if rec is not None and stake > 0.01:
+        dna_mfe = float(rec.get("mfe_usd", 0.0) or 0.0)
+        if dna_mfe > 0.0:
+            dna_peak = dna_mfe / stake
+    return max(mem_peak, dna_peak, cur_r, 0.0)
+
+
+def _enrich_open_trades_with_trailing(
+    open_trades: list[dict[str, Any]],
+    default_rr: float | None = None,
+) -> list[dict[str, Any]]:
     """Attach live Trailing Stop peak, locked profit floor & Momentum Guard state to every open position."""
-    default_rr = _get_owner_risk_prefs()[3]
+    eff_default_rr = float(default_rr) if default_rr is not None else _get_owner_risk_prefs()[3]
     out: list[dict[str, Any]] = []
     for tr in open_trades:
         item = dict(tr)
@@ -1277,11 +1325,12 @@ def _enrich_open_trades_with_trailing(open_trades: list[dict[str, Any]]) -> list
         stake = max(0.01, float(item.get("buy_price", 1.0) or 1.0))
         profit = float(item.get("profit", 0.0) or 0.0)
         cur_r = profit / stake
-        peak_r = max(_PROFIT_LOCK_PEAKS.get(int(cid), 0.0), cur_r) if cid is not None else max(0.0, cur_r)
+        peak_r = _effective_peak_r(int(cid), cur_r, stake) if cid is not None else max(0.0, cur_r)
         floor_r = compute_trailing_floor_r(peak_r)
-        pos_rr = _position_target_rr(item, default_rr)
-        watch_r = round(max(1.15, pos_rr * 0.75), 2)
+        pos_rr = _position_target_rr(item, eff_default_rr)
+        watch_r = round(max(0.70, pos_rr * 0.375), 2)
         item["trailing_active"] = floor_r is not None
+        item["trailing_arm_r"] = 0.55
         item["momentum_guard_r"] = watch_r
         item["momentum_guard_active"] = peak_r >= watch_r
         item["trailing_peak_usd"] = round(peak_r * stake, 2)
@@ -1291,15 +1340,113 @@ def _enrich_open_trades_with_trailing(open_trades: list[dict[str, Any]]) -> list
     return out
 
 
+async def _evaluate_and_protect_open_trades(
+    exec_inst: DerivDemoExecutor,
+    open_trades: list[dict[str, Any]],
+    default_rr: float,
+    notify_fn,
+    *,
+    track_dna: bool = False,
+) -> set[int]:
+    """Run Stepped Trailing Stop & Momentum Guard across open positions on one Deriv executor."""
+    active_cids: set[int] = set()
+    for tr in open_trades:
+        cid = tr.get("contract_id")
+        if cid is None:
+            continue
+        cid_int = int(cid)
+        active_cids.add(cid_int)
+        stake = max(0.01, float(tr.get("buy_price", 1.0)))
+        profit = float(tr.get("profit", 0.0))
+        sym = str(tr.get("symbol", ""))
+        direction = "LONG" if str(tr.get("contract_type", "")).upper() == "MULTUP" else "SHORT"
+        sc = SCANNERS.get(sym)
+
+        if track_dna and str(cid_int) not in LEARNER.dna_recorder.records:
+            dna_ctx = sc.get_market_dna_context() if sc is not None else {"symbol": sym, "strategy": "live"}
+            tp_val = float(tr.get("take_profit_usd") or (stake * default_rr))
+            LEARNER.dna_recorder.record_entry(
+                contract_id=cid_int,
+                symbol=sym,
+                direction=direction,
+                stake_usd=stake,
+                tp_usd=abs(tp_val),
+                ticket_role="LIVE_TRACKED",
+                dna_context=dna_ctx,
+            )
+
+        cur_r = profit / stake
+        peak_r = _effective_peak_r(cid_int, cur_r, stake)
+        _PROFIT_LOCK_PEAKS[cid_int] = peak_r
+
+        floor_r = compute_trailing_floor_r(peak_r)
+        if track_dna:
+            LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=(floor_r is not None))
+
+        ind_summary = sc.get_indicator_summary() if sc is not None else None
+        pos_rr = _position_target_rr(tr, default_rr)
+        mom_close, mom_reason = should_close_failing_momentum(cur_r, peak_r, direction, ind_summary, target_rr=pos_rr)
+
+        if floor_r is not None and cur_r <= floor_r and tr.get("is_valid_to_sell", True):
+            floor_usd = round(floor_r * stake, 2)
+            peak_usd = round(peak_r * stake, 2)
+            lock_reason = (
+                f"Trailing Stop hit (+{floor_r:.2f}R / +${floor_usd:.2f} floor "
+                f"after peaking +{peak_r:.2f}R / +${peak_usd:.2f})"
+            )
+            try:
+                await exec_inst.close_demo_contract(cid_int)
+                if track_dna:
+                    LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=True)
+                    _NOTIFIED_CLOSED_CIDS.add(cid_int)
+                    _DERIV_TRADES_CACHE["ts"] = 0.0
+                    _DERIV_ACC_CACHE["ts"] = 0.0
+                active_cids.discard(cid_int)
+                _PROFIT_LOCK_PEAKS.pop(cid_int, None)
+                notify_fn(
+                    f"🔒 <b>Trailing Stop Locked Profit</b>\n"
+                    f"{friendly_symbol(sym)} · Closed <b>${profit:+.2f}</b>\n{lock_reason}"
+                )
+            except Exception as close_exc:
+                logger.warning("Trailing-stop close failed for #%s: %s", cid_int, close_exc)
+        elif mom_close and tr.get("is_valid_to_sell", True):
+            peak_usd = round(peak_r * stake, 2)
+            exit_msg = (
+                f"Secured +${profit:.2f} (+{cur_r:.2f}R after peaking +${peak_usd:.2f}): {mom_reason}"
+            )
+            try:
+                await exec_inst.close_demo_contract(cid_int)
+                if track_dna:
+                    LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=True)
+                    _NOTIFIED_CLOSED_CIDS.add(cid_int)
+                    _DERIV_TRADES_CACHE["ts"] = 0.0
+                    _DERIV_ACC_CACHE["ts"] = 0.0
+                active_cids.discard(cid_int)
+                _PROFIT_LOCK_PEAKS.pop(cid_int, None)
+                if sc is not None and track_dna:
+                    sc._log_event("MOMENTUM EXIT", exit_msg)
+                notify_fn(
+                    f"⚡ <b>Momentum Guard Secured Profit</b>\n"
+                    f"{friendly_symbol(sym)} · Closed <b>${profit:+.2f}</b>\n{exit_msg}"
+                )
+            except Exception as close_exc:
+                logger.warning("Momentum-exit close failed for #%s: %s", cid_int, close_exc)
+    return active_cids
+
+
 async def _profit_lock_watcher() -> None:
-    """Active 4s watcher: runs Stepped Trailing Stop + Momentum Guard + closed-trade Telegram alerts."""
+    """Rate-limit-safe 5s watcher: protects Owner & Friends with Trailing Stop + Momentum Guard."""
     global _CLOSED_ALERT_SEEDED
+    cycle_num = 0
     while True:
         try:
-            await asyncio.sleep(4)
+            await asyncio.sleep(5)
+            cycle_num += 1
             if STATE.emergency_stop:
                 continue
-            book = await EXECUTOR.get_demo_trades(limit=25)
+
+            await EXECUTOR.keepalive_ping(idle_seconds=20.0)
+            book = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=60.0, profit_table_ttl=60.0)
             open_trades = book.get("open_trades", [])
             closed_trades = book.get("closed_trades", [])
             sync_closed_demo_trades(closed_trades)
@@ -1335,98 +1482,64 @@ async def _profit_lock_watcher() -> None:
                         f"{summary}"
                     )
 
-            active_cids: set[int] = set()
-            for tr in open_trades:
-                cid = tr.get("contract_id")
-                if cid is None:
-                    continue
-                cid_int = int(cid)
-                active_cids.add(cid_int)
-                stake = max(0.01, float(tr.get("buy_price", 1.0)))
-                profit = float(tr.get("profit", 0.0))
-
-                # Auto-backfill pre-existing open contracts so Trade DNA always tracks every open position
-                if str(cid_int) not in LEARNER.dna_recorder.records:
-                    sym = str(tr.get("symbol", ""))
-                    sc = SCANNERS.get(sym)
-                    dna_ctx = sc.get_market_dna_context() if sc is not None else {"symbol": sym, "strategy": "live"}
-                    direction = "LONG" if str(tr.get("contract_type", "")).upper() == "MULTUP" else "SHORT"
-                    tp_val = float(tr.get("take_profit_usd") or (stake * 2.0))
-                    LEARNER.dna_recorder.record_entry(
-                        contract_id=cid_int,
-                        symbol=sym,
-                        direction=direction,
-                        stake_usd=stake,
-                        tp_usd=abs(tp_val),
-                        ticket_role="LIVE_TRACKED",
-                        dna_context=dna_ctx,
-                    )
-
-                cur_r = profit / stake
-                peak_r = max(_PROFIT_LOCK_PEAKS.get(cid_int, 0.0), cur_r)
-                _PROFIT_LOCK_PEAKS[cid_int] = peak_r
-
-                floor_r = compute_trailing_floor_r(peak_r)
-                LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=(floor_r is not None))
-
-                sym = str(tr.get("symbol", ""))
-                direction = "LONG" if str(tr.get("contract_type", "")).upper() == "MULTUP" else "SHORT"
-                sc = SCANNERS.get(sym)
-                ind_summary = sc.get_indicator_summary() if sc is not None else None
-                pos_rr = _position_target_rr(tr, _get_owner_risk_prefs()[3])
-                mom_close, mom_reason = should_close_failing_momentum(cur_r, peak_r, direction, ind_summary, target_rr=pos_rr)
-
-                if floor_r is not None and cur_r <= floor_r and tr.get("is_valid_to_sell", True):
-                    floor_usd = round(floor_r * stake, 2)
-                    peak_usd = round(peak_r * stake, 2)
-                    lock_reason = (
-                        f"Trailing Stop hit (+{floor_r:.2f}R / +${floor_usd:.2f} floor "
-                        f"after peaking +{peak_r:.2f}R / +${peak_usd:.2f})"
-                    )
-                    try:
-                        await EXECUTOR.close_demo_contract(cid_int)
-                        LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=True)
-                        _NOTIFIED_CLOSED_CIDS.add(cid_int)
-                        _DERIV_TRADES_CACHE["ts"] = 0.0
-                        _DERIV_ACC_CACHE["ts"] = 0.0
-                        _notify_owner(
-                            f"🔒 <b>Trailing Stop Locked Profit</b>\n"
-                            f"{friendly_symbol(sym)} · Closed <b>${profit:+.2f}</b>\n{lock_reason}"
-                        )
-                    except Exception as close_exc:
-                        logger.warning("Trailing-stop close failed for #%s: %s", cid_int, close_exc)
-                elif mom_close and tr.get("is_valid_to_sell", True):
-                    peak_usd = round(peak_r * stake, 2)
-                    exit_msg = (
-                        f"Secured +${profit:.2f} (+{cur_r:.2f}R after peaking +${peak_usd:.2f}): {mom_reason}"
-                    )
-                    try:
-                        await EXECUTOR.close_demo_contract(cid_int)
-                        LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=True)
-                        _NOTIFIED_CLOSED_CIDS.add(cid_int)
-                        if sc is not None:
-                            sc._log_event("MOMENTUM EXIT", exit_msg)
-                        _DERIV_TRADES_CACHE["ts"] = 0.0
-                        _DERIV_ACC_CACHE["ts"] = 0.0
-                        _notify_owner(
-                            f"⚡ <b>Momentum Guard Secured Profit</b>\n"
-                            f"{friendly_symbol(sym)} · Closed <b>${profit:+.2f}</b>\n{exit_msg}"
-                        )
-                    except Exception as close_exc:
-                        logger.warning("Momentum-exit close failed for #%s: %s", cid_int, close_exc)
+            owner_rr = _get_owner_risk_prefs()[3]
+            active_cids = await _evaluate_and_protect_open_trades(
+                EXECUTOR,
+                open_trades,
+                default_rr=owner_rr,
+                notify_fn=_notify_owner,
+                track_dna=True,
+            )
 
             # Share fresh verified snapshot (with live trailing floors) with REST endpoint
-            book["open_trades"] = _enrich_open_trades_with_trailing(open_trades)
+            still_open = [t for t in open_trades if t.get("contract_id") is not None and int(t["contract_id"]) in active_cids]
+            book["open_trades"] = _enrich_open_trades_with_trailing(still_open, default_rr=owner_rr)
             _DERIV_TRADES_CACHE["ts"] = time.time()
             _DERIV_TRADES_CACHE["data"] = book
 
-            # Prune closed contract IDs from peak memory
-            for stale_cid in [k for k in _PROFIT_LOCK_PEAKS if k not in active_cids]:
-                _PROFIT_LOCK_PEAKS.pop(stale_cid, None)
+            # Protect invited friends' open positions every 3rd cycle (~15s) using warm executors
+            friend_active_cids: set[int] = set()
+            if cycle_num % 3 == 0:
+                for friend in AUTH_STORE.list_active_friends_with_creds():
+                    pat = friend.get("_deriv_pat")
+                    app_id = friend.get("_deriv_app_id")
+                    if not pat or not app_id:
+                        continue
+                    try:
+                        f_exec = _get_friend_executor(
+                            friend["id"], pat, app_id, account_mode=str(friend.get("account_mode", "demo"))
+                        )
+                        f_book = await f_exec.get_demo_trades(limit=10, portfolio_ttl=90.0, profit_table_ttl=120.0)
+                        f_open = f_book.get("open_trades", [])
+                        if f_open:
+                            f_rr = round(max(1.5, min(4.0, float(friend.get("target_rr") or 2.0))), 2)
+                            f_chat = str(friend.get("telegram_chat_id") or "").strip()
+
+                            def _notify_f(msg: str, _cid: str = f_chat) -> None:
+                                if _cid:
+                                    NOTIFIER.send_to_bg(_cid, msg)
+
+                            f_cids = await _evaluate_and_protect_open_trades(
+                                f_exec,
+                                f_open,
+                                default_rr=f_rr,
+                                notify_fn=_notify_f,
+                                track_dna=False,
+                            )
+                            friend_active_cids.update(f_cids)
+                    except Exception as f_exc:
+                        logger.warning("Friend profit-lock watch skipped for %s: %s", friend.get("id"), f_exc)
+
+            # Prune closed contract IDs from peak memory (only on cycles where friends were also checked, or if no friends)
+            if cycle_num % 3 == 0 or not _FRIEND_EXECUTORS:
+                keep_cids = active_cids | friend_active_cids
+                for stale_cid in [k for k in _PROFIT_LOCK_PEAKS if k not in keep_cids]:
+                    _PROFIT_LOCK_PEAKS.pop(stale_cid, None)
         except asyncio.CancelledError:
             break
-        except Exception:
-            await asyncio.sleep(10)
+        except Exception as exc:
+            logger.warning("Profit-lock watcher error (backing off 20s): %s", exc)
+            await asyncio.sleep(20)
 
 
 async def _register_telegram_webhook() -> None:
@@ -1467,6 +1580,10 @@ async def lifespan(_app: FastAPI):
         for sc in SCANNERS.values():
             await sc.stop()
         SCANNERS.clear()
+        for f_exec in list(_FRIEND_EXECUTORS.values()):
+            await f_exec.close()
+        _FRIEND_EXECUTORS.clear()
+        _FRIEND_EXECUTOR_KEYS.clear()
         await EXECUTOR.close()
 
 
@@ -2220,7 +2337,7 @@ async def _execute_pending_signal_for_user(
 
     if user.get("role") == "owner":
         owner_risk_pct, owner_risk_mode, owner_risk_usd, owner_target_rr = _get_owner_risk_prefs()
-        live_book = await EXECUTOR.get_demo_trades(limit=25)
+        live_book = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=30.0, profit_table_ttl=60.0)
         allow_real = STATE.trading_account_mode == "real"
         owner_acc = _get_owner_deriv_client().get_active_account(
             account_mode=STATE.trading_account_mode, allow_real=allow_real
@@ -2257,6 +2374,8 @@ async def _execute_pending_signal_for_user(
             total_risk_usd=risk_usd,
             tp1_r=owner_tp1_r,
             tp2_r=owner_tp2_r,
+            entry_price=float(sig.get("entry") or 0.0) or None,
+            stop_loss=float(sig.get("stop_loss") or 0.0) or None,
         )
         for rec in recs:
             if rec.get("contract_id") is not None:
@@ -2284,66 +2403,57 @@ async def _execute_pending_signal_for_user(
     creds = AUTH_STORE.get_user_broker_credentials(uid)
     if not creds or not creds.get("deriv_pat") or not creds.get("deriv_app_id"):
         raise HTTPException(status_code=400, detail="Please connect your Deriv Demo account first.")
-    f_client = DerivDemoClient(
-        env={
-            "DERIV_API_BASE": "https://api.derivws.com/trading/v1/options",
-            "DERIV_PAT": creds["deriv_pat"],
-            "DERIV_APP_ID": creds["deriv_app_id"],
-            "DERIV_ACCOUNT_MODE": "demo",
-        }
+    f_exec = _get_friend_executor(uid, creds["deriv_pat"], creds["deriv_app_id"], account_mode="demo")
+    f_accounts = f_exec.client.get_accounts()
+    target_acc = next((a for a in f_accounts if a.get("account_id") == user.get("deriv_account_id")), None)
+    if not target_acc or str(target_acc.get("account_type", "")).lower() != "demo":
+        raise HTTPException(status_code=400, detail="Deriv Demo account not found or disconnected.")
+    f_bal = float(target_acc.get("balance", 0.0))
+    f_book = await f_exec.get_demo_trades(limit=10, portfolio_ttl=30.0, profit_table_ttl=60.0)
+    f_risk_pct = min(1.0, max(0.25, float(user.get("risk_pct", 0.5))))
+    f_risk_mode = str(user.get("risk_mode") or "pct")
+    f_risk_usd = float(user.get("risk_usd") or 0.0)
+    f_target_rr = round(max(1.5, min(4.0, float(user.get("target_rr") or 2.0))), 2)
+    f_shield = compute_auto_risk_shield(
+        balance=f_bal,
+        risk_pct=f_risk_pct,
+        risk_mode=f_risk_mode,
+        risk_usd=f_risk_usd,
+        role="friend",
+        target_rr=f_target_rr,
     )
-    f_exec = DerivDemoExecutor(demo_client=f_client, account_mode="demo", allow_real=False)
-    try:
-        f_accounts = f_client.get_accounts()
-        target_acc = next((a for a in f_accounts if a.get("account_id") == user.get("deriv_account_id")), None)
-        if not target_acc or str(target_acc.get("account_type", "")).lower() != "demo":
-            raise HTTPException(status_code=400, detail="Deriv Demo account not found or disconnected.")
-        f_bal = float(target_acc.get("balance", 0.0))
-        f_book = await f_exec.get_demo_trades(limit=10)
-        f_risk_pct = min(1.0, max(0.25, float(user.get("risk_pct", 0.5))))
-        f_risk_mode = str(user.get("risk_mode") or "pct")
-        f_risk_usd = float(user.get("risk_usd") or 0.0)
-        f_target_rr = round(max(1.5, min(4.0, float(user.get("target_rr") or 2.0))), 2)
-        f_shield = compute_auto_risk_shield(
-            balance=f_bal,
-            risk_pct=f_risk_pct,
-            risk_mode=f_risk_mode,
-            risk_usd=f_risk_usd,
-            role="friend",
-            target_rr=f_target_rr,
-        )
-        f_allowed, f_reason, _ = _check_live_risk_guardian(
-            f"friend:{uid}",
-            f_bal,
-            f_book.get("open_trades", []),
-            str(sig["symbol"]),
-            risk_pct=f_risk_pct,
-            risk_mode=f_risk_mode,
-            risk_usd=f_risk_usd,
-            role="friend",
-        )
-        if not f_allowed:
-            raise HTTPException(status_code=409, detail=f_reason)
-        f_risk = round(max(1.0, f_shield["risk_per_trade_usd"] * risk_mult), 2)
-        f_tp2_r = f_shield["target_rr"]
-        f_tp1_r = min(1.0, f_tp2_r * 0.5)
-        recs = await f_exec.execute_split_trade(
-            symbol=str(sig["symbol"]),
-            direction=str(sig["direction"]),
-            total_risk_usd=f_risk,
-            tp1_r=f_tp1_r,
-            tp2_r=f_tp2_r,
-        )
-        sig["status"] = "EXECUTED"
-        return {
-            "status": "EXECUTED",
-            "signal_id": signal_id,
-            "risk_usd": f_risk,
-            "target_rr": f_tp2_r,
-            "execution": recs[0] if recs else None,
-        }
-    finally:
-        await f_exec.close()
+    f_allowed, f_reason, _ = _check_live_risk_guardian(
+        f"friend:{uid}",
+        f_bal,
+        f_book.get("open_trades", []),
+        str(sig["symbol"]),
+        risk_pct=f_risk_pct,
+        risk_mode=f_risk_mode,
+        risk_usd=f_risk_usd,
+        role="friend",
+    )
+    if not f_allowed:
+        raise HTTPException(status_code=409, detail=f_reason)
+    f_risk = round(max(1.0, f_shield["risk_per_trade_usd"] * risk_mult), 2)
+    f_tp2_r = f_shield["target_rr"]
+    f_tp1_r = min(1.0, f_tp2_r * 0.5)
+    recs = await f_exec.execute_split_trade(
+        symbol=str(sig["symbol"]),
+        direction=str(sig["direction"]),
+        total_risk_usd=f_risk,
+        tp1_r=f_tp1_r,
+        tp2_r=f_tp2_r,
+        entry_price=float(sig.get("entry") or 0.0) or None,
+        stop_loss=float(sig.get("stop_loss") or 0.0) or None,
+    )
+    sig["status"] = "EXECUTED"
+    return {
+        "status": "EXECUTED",
+        "signal_id": signal_id,
+        "risk_usd": f_risk,
+        "target_rr": f_tp2_r,
+        "execution": recs[0] if recs else None,
+    }
 
 
 @app.post("/api/me/pending-signals/{signal_id}/action")
@@ -2645,25 +2755,19 @@ async def get_my_deriv_trades(request: Request, refresh: bool = False) -> dict[s
     creds = AUTH_STORE.get_user_broker_credentials(user["id"])
     if not creds:
         return {"account_id": None, "open_trades": [], "closed_trades": []}
-    f_exec = DerivDemoExecutor(
-        demo_client=DerivDemoClient(
-            env={
-                "DERIV_API_BASE": "https://api.derivws.com/trading/v1/options",
-                "DERIV_PAT": creds["deriv_pat"],
-                "DERIV_APP_ID": creds["deriv_app_id"],
-                "DERIV_ACCOUNT_MODE": creds["account_mode"],
-            }
-        )
+    f_exec = _get_friend_executor(
+        user["id"], creds["deriv_pat"], creds["deriv_app_id"], account_mode=creds["account_mode"]
     )
     try:
-        data = await f_exec.get_demo_trades(limit=25)
+        ttl = 25.0 if refresh else 60.0
+        data = await f_exec.get_demo_trades(limit=25, portfolio_ttl=ttl, profit_table_ttl=ttl)
+        f_rr = round(max(1.5, min(4.0, float(user.get("target_rr") or 2.0))), 2)
+        data["open_trades"] = _enrich_open_trades_with_trailing(data.get("open_trades", []), default_rr=f_rr)
         sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
         data["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(data.get("closed_trades", []), sym_tw)
         return data
     except Exception as exc:
         return {"account_id": None, "open_trades": [], "closed_trades": [], "error": str(exc)}
-    finally:
-        await f_exec.close()
 
 
 @app.get("/api/health")
@@ -2719,14 +2823,15 @@ async def get_deriv_demo_trades(refresh: bool = False) -> dict[str, Any]:
 
     now = time.time()
     sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
-    if not refresh and _DERIV_TRADES_CACHE["data"] is not None and (now - _DERIV_TRADES_CACHE["ts"]) < 10.0:
+    if not refresh and _DERIV_TRADES_CACHE["data"] is not None and (now - _DERIV_TRADES_CACHE["ts"]) < 15.0:
         cached = dict(_DERIV_TRADES_CACHE["data"])
         cached["open_trades"] = _enrich_open_trades_with_trailing(cached.get("open_trades", []))
         cached["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(cached.get("closed_trades", []), sym_tw)
         return cached
 
     try:
-        data = await EXECUTOR.get_demo_trades(limit=25)
+        ttl = 25.0 if refresh else 60.0
+        data = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=ttl, profit_table_ttl=ttl)
         closed_raw = data.get("closed_trades", [])
         sync_closed_demo_trades(closed_raw)
         if LEARNER.dna_recorder.finalize_closed_trades(closed_raw) > 0:
@@ -2767,6 +2872,15 @@ async def close_all_deriv_demo_trades(request: Request) -> dict[str, Any]:
     _require_owner(request)
     try:
         res = await EXECUTOR.close_all_demo_contracts()
+        closed_ids = {int(c["contract_id"]) for c in res.get("closed", []) if c.get("contract_id") is not None}
+        for cid_int in closed_ids:
+            _PROFIT_LOCK_PEAKS.pop(cid_int, None)
+            _NOTIFIED_CLOSED_CIDS.add(cid_int)
+        if _DERIV_TRADES_CACHE.get("data") is not None:
+            _DERIV_TRADES_CACHE["data"]["open_trades"] = [
+                t for t in _DERIV_TRADES_CACHE["data"].get("open_trades", [])
+                if t.get("contract_id") is None or int(t["contract_id"]) not in closed_ids
+            ]
         _DERIV_TRADES_CACHE["ts"] = 0.0
         _DERIV_ACC_CACHE["ts"] = 0.0
         return res
@@ -2781,26 +2895,32 @@ async def close_deriv_demo_trade(contract_id: int, request: Request) -> dict[str
         creds = AUTH_STORE.get_user_broker_credentials(user["id"])
         if not creds:
             raise HTTPException(status_code=400, detail="No broker account connected.")
-        f_exec = DerivDemoExecutor(
-            demo_client=DerivDemoClient(
-                env={
-                    "DERIV_API_BASE": "https://api.derivws.com/trading/v1/options",
-                    "DERIV_PAT": creds["deriv_pat"],
-                    "DERIV_APP_ID": creds["deriv_app_id"],
-                    "DERIV_ACCOUNT_MODE": creds["account_mode"],
-                }
-            )
+        f_exec = _get_friend_executor(
+            user["id"], creds["deriv_pat"], creds["deriv_app_id"], account_mode=creds["account_mode"]
         )
         try:
             res = await f_exec.close_demo_contract(contract_id)
+            _PROFIT_LOCK_PEAKS.pop(int(contract_id), None)
             return {"closed": True, "sell": res}
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
-        finally:
-            await f_exec.close()
     _require_owner(request)
     try:
         res = await EXECUTOR.close_demo_contract(contract_id)
+        cid_int = int(contract_id)
+        _PROFIT_LOCK_PEAKS.pop(cid_int, None)
+        _NOTIFIED_CLOSED_CIDS.add(cid_int)
+        # Immediately evict closed contract from cached open_trades so UI never flickers stale rows
+        if _DERIV_TRADES_CACHE.get("data") is not None:
+            _DERIV_TRADES_CACHE["data"]["open_trades"] = [
+                t for t in _DERIV_TRADES_CACHE["data"].get("open_trades", [])
+                if t.get("contract_id") is None or int(t["contract_id"]) != cid_int
+            ]
+        if _DERIV_ACC_CACHE.get("data") is not None and res.get("balance_after") is not None:
+            try:
+                _DERIV_ACC_CACHE["data"]["balance"] = float(res["balance_after"])
+            except Exception:
+                pass
         _DERIV_TRADES_CACHE["ts"] = 0.0
         _DERIV_ACC_CACHE["ts"] = 0.0
         return {"closed": True, "sell": res}
@@ -2953,7 +3073,7 @@ async def act_on_signal(req: SignalActionRequest, request: Request) -> dict[str,
             STATE.pending_signal["status"] = f"BLOCKED ({block_reason})"
             raise HTTPException(status_code=409, detail=block_reason)
         try:
-            live_book = await EXECUTOR.get_demo_trades(limit=25)
+            live_book = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=30.0, profit_table_ttl=60.0)
             open_trades = live_book.get("open_trades", [])
             owner_risk_pct, owner_risk_mode, owner_risk_usd, owner_target_rr = _get_owner_risk_prefs()
             allow_real = STATE.trading_account_mode == "real"
@@ -2986,12 +3106,18 @@ async def act_on_signal(req: SignalActionRequest, request: Request) -> dict[str,
             risk_mult = LEARNER.risk_multiplier_for(sig["symbol"])
             risk_usd = round(max(1.0, owner_shield["risk_per_trade_usd"] * risk_mult), 2)
             tp_usd = round(risk_usd * float(owner_shield["target_rr"]), 2)
+            eff_mult = select_multiplier_for_sl(
+                str(sig["symbol"]),
+                entry_price=float(sig.get("entry") or 0.0) or None,
+                stop_loss=float(sig.get("stop_loss") or 0.0) or None,
+            )
             rec = await EXECUTOR.execute_demo_trade(
                 symbol=sig["symbol"],
                 direction=sig["direction"],
                 stake_usd=risk_usd,
                 stop_loss_usd=risk_usd,
                 take_profit_usd=tp_usd,
+                multiplier=eff_mult,
             )
             STATE.pending_signal["status"] = f"DEMO EXECUTED (#{rec.get('contract_id')})"
             _DERIV_ACC_CACHE["ts"] = 0.0
