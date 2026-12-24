@@ -506,68 +506,27 @@ fun SafetyScreen(
                 }
 
                 SafetySubTab.CONNECTIONS -> {
-                    // Owner Practice vs Real switch
-                    if (isOwner) {
-                        item {
-                            val isRealLive = state.tradingAccountMode == "real"
-                            Mt5SectionBar(
-                                title = "Trading Mode (Practice vs Real)",
-                                trailing = {
-                                    Mt5TagPill(
-                                        text = if (isRealLive) "REAL LIVE" else "PRACTICE",
-                                        color = if (isRealLive) c.mt5Red else c.mt5Green,
-                                    )
-                                },
-                            )
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = if (isRealLive) {
-                                        "Bot is actively trading your REAL Deriv account with Trailing Stop & Momentum Guard."
-                                    } else {
-                                        "Bot is trading safely on Practice (Demo). Switch to Real when ready."
-                                    },
-                                    color = c.textMuted,
-                                    fontSize = 12.sp,
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = { onSwitchTradingAccountMode("demo", false) },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (!isRealLive) c.mt5Green else c.surfaceElevated,
-                                            contentColor = if (!isRealLive) Color.White else c.textPrimary,
-                                        ),
-                                        shape = RoundedCornerShape(4.dp),
-                                        modifier = Modifier.weight(1f),
-                                    ) { Text("Practice (Demo)", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                                    Button(
-                                        onClick = { showConfirmRealDialog = true },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (isRealLive) c.mt5Red else c.surfaceElevated,
-                                            contentColor = if (isRealLive) Color.White else c.textPrimary,
-                                        ),
-                                        shape = RoundedCornerShape(4.dp),
-                                        modifier = Modifier.weight(1f),
-                                    ) { Text("Real Money", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                                }
-                            }
-                            HorizontalDivider(color = c.border, thickness = 1.dp)
-                        }
-                    }
-
-                    // Deriv Broker Connection
+                    // Unified Deriv Account & Trading Mode (single clean Demo / Real switcher!)
                     item {
+                        val lockedPro = user != null && !user.hasProAccess
+                        val isRealLive = if (isOwner) state.tradingAccountMode == "real" else brokerMode == "real"
+                        val activeMode = if (isOwner) state.tradingAccountMode else brokerMode
                         Mt5SectionBar(
-                            title = "Deriv Broker Connection",
+                            title = "Deriv Account & Trading Mode",
                             trailing = {
-                                val lockedPro = user != null && !user.hasProAccess
                                 Mt5TagPill(
-                                    text = if (lockedPro) "PRO" else if (user?.brokerConnected == true) "LINKED" else "CONNECT",
-                                    color = if (lockedPro) c.amber else if (user?.brokerConnected == true) c.mt5Green else c.amber,
+                                    text = when {
+                                        lockedPro -> "PRO"
+                                        isOwner && isRealLive -> "REAL LIVE"
+                                        user?.brokerConnected == true -> "LINKED · ${activeMode.uppercase()}"
+                                        else -> "CONNECT"
+                                    },
+                                    color = when {
+                                        lockedPro -> c.amber
+                                        isOwner && isRealLive -> c.mt5Red
+                                        user?.brokerConnected == true -> c.mt5Green
+                                        else -> c.amber
+                                    },
                                 )
                             },
                         )
@@ -578,10 +537,13 @@ fun SafetyScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = if (user?.brokerConnected == true) {
-                                    "Connected to ${user.derivAccountId ?: "Deriv"} (${user.accountMode.uppercase()}). Tap below to switch accounts in 1 click."
-                                } else {
-                                    "Sign in with your Deriv email & password — zero API tokens or App IDs required."
+                                text = when {
+                                    user?.brokerConnected == true && isOwner && isRealLive ->
+                                        "Connected to ${user.derivAccountId ?: "Deriv"} — actively trading REAL money with Trailing Stop & Momentum Guard."
+                                    user?.brokerConnected == true ->
+                                        "Connected to ${user.derivAccountId ?: "Deriv"} (${activeMode.uppercase()}). Switch Practice vs Real or reconnect below."
+                                    else ->
+                                        "Sign in with your Deriv email & password — zero API tokens or App IDs required."
                                 },
                                 color = c.textMuted,
                                 fontSize = 12.sp,
@@ -589,33 +551,39 @@ fun SafetyScreen(
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = { brokerMode = "demo" },
+                                    onClick = {
+                                        brokerMode = "demo"
+                                        if (isOwner) onSwitchTradingAccountMode("demo", false)
+                                    },
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (brokerMode == "demo") c.mt5Blue else c.surfaceElevated,
-                                        contentColor = if (brokerMode == "demo") Color.White else c.textPrimary,
+                                        containerColor = if (!isRealLive) c.mt5Green else c.surfaceElevated,
+                                        contentColor = if (!isRealLive) Color.White else c.textPrimary,
                                     ),
                                     shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier.weight(1f),
-                                ) { Text("Demo", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                ) { Text("Practice (Demo)", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                                 Button(
-                                    onClick = { brokerMode = "real" },
+                                    onClick = {
+                                        brokerMode = "real"
+                                        if (isOwner) showConfirmRealDialog = true
+                                    },
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (brokerMode == "real") c.amber else c.surfaceElevated,
-                                        contentColor = if (brokerMode == "real") Color.White else c.textPrimary,
+                                        containerColor = if (isRealLive) c.mt5Red else c.surfaceElevated,
+                                        contentColor = if (isRealLive) Color.White else c.textPrimary,
                                     ),
                                     shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier.weight(1f),
-                                ) { Text("Real Account", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                ) { Text("Real Money", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                             }
                             Button(
                                 onClick = {
-                                    onStartDerivOAuth(brokerMode) { launchUrl ->
+                                    onStartDerivOAuth(activeMode) { launchUrl ->
                                         val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(launchUrl))
                                         context.startActivity(browserIntent)
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = c.mt5Green,
+                                    containerColor = c.mt5Blue,
                                     contentColor = Color.White,
                                 ),
                                 shape = RoundedCornerShape(5.dp),
