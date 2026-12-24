@@ -72,6 +72,7 @@ fun SafetyScreen(
     onSetTheme: (ThemeMode) -> Unit,
     onSaveSettings: (riskPct: Double, riskMode: String, riskUsd: Double, targetRr: Double, telegramChatId: String) -> Unit,
     onSwitchTradingAccountMode: (mode: String, confirmReal: Boolean) -> Unit,
+    onSetRegistrationMode: (openSignup: Boolean, derivSignupUrl: String?) -> Unit = { _, _ -> },
     onStartDerivOAuth: (mode: String, onLaunchUrl: (String) -> Unit) -> Unit,
     onStartTelegramLink: (onLaunchUrl: (String) -> Unit) -> Unit = {},
     onSendTelegramTest: () -> Unit = {},
@@ -109,6 +110,7 @@ fun SafetyScreen(
     var pat by remember { mutableStateOf("") }
     var appId by remember { mutableStateOf("") }
     var lastInviteLink by remember { mutableStateOf<String?>(null) }
+    var derivPartnerUrl by remember(state.derivSignupUrl) { mutableStateOf(state.derivSignupUrl) }
 
     val liveBal = if (state.account.connected && state.account.balance > 0.0) {
         state.account.balance
@@ -768,6 +770,80 @@ fun SafetyScreen(
                 }
 
                 SafetySubTab.ACCOUNT -> {
+                    // Owner-Only Registration Mode (Invite-Only vs Open Public Signup) + Deriv Partner URL
+                    if (isOwner) {
+                        item {
+                            Mt5SectionBar(
+                                title = "Registration Mode",
+                                trailing = {
+                                    Mt5TagPill(
+                                        text = if (state.openSignup) "OPEN SIGNUP" else "INVITE ONLY",
+                                        color = if (state.openSignup) c.mt5Green else c.mt5Blue,
+                                    )
+                                },
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = if (state.openSignup) {
+                                        "Public signup is ON: anyone can create an account in 10 seconds with a built-in $10,000 Practice Wallet."
+                                    } else {
+                                        "Invite-Only is ON: new users need an invite link from you below to sign up."
+                                    },
+                                    color = c.textMuted,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { onSetRegistrationMode(false, derivPartnerUrl.trim().ifBlank { null }) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (!state.openSignup) c.mt5Blue else c.surfaceElevated,
+                                            contentColor = if (!state.openSignup) Color.White else c.textPrimary,
+                                        ),
+                                        shape = RoundedCornerShape(4.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("Invite-Only", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                    Button(
+                                        onClick = { onSetRegistrationMode(true, derivPartnerUrl.trim().ifBlank { null }) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (state.openSignup) c.mt5Green else c.surfaceElevated,
+                                            contentColor = if (state.openSignup) Color.White else c.textPrimary,
+                                        ),
+                                        shape = RoundedCornerShape(4.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("Open Signup", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                }
+                                OutlinedTextField(
+                                    value = derivPartnerUrl,
+                                    onValueChange = { derivPartnerUrl = it },
+                                    label = { Text("Deriv Partner / Affiliate Signup Link (Optional)") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(5.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedButton(
+                                    onClick = { onSetRegistrationMode(state.openSignup, derivPartnerUrl.trim()) },
+                                    border = BorderStroke(1.dp, c.mt5Blue.copy(alpha = 0.6f)),
+                                    shape = RoundedCornerShape(5.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "Save Partner Link",
+                                        color = c.mt5Blue,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp,
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = c.border, thickness = 1.dp)
+                        }
+                    }
+
                     // Owner-Only Friends & Invites
                     if (isOwner) {
                         item {
@@ -880,27 +956,7 @@ fun SafetyScreen(
                         }
                     }
 
-                    // Appearance / Theme
-                    item {
-                        Mt5SectionBar(title = "Appearance")
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "Choose Auto to follow your phone's Light or Dark theme.",
-                                color = c.textMuted,
-                                fontSize = 12.sp,
-                            )
-                            ThemeModePillGroup(
-                                current = state.themeMode,
-                                onSelect = onSetTheme,
-                            )
-                        }
-                        HorizontalDivider(color = c.border, thickness = 1.dp)
-                    }
+                    // Theme follows phone system Dark/Light mode automatically (no manual switcher).
 
                     // Sign Out
                     item {

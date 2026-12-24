@@ -29,6 +29,8 @@ data class AuthStatus(
     val authenticated: Boolean,
     val user: UserProfile?,
     val dbBackend: String,
+    val openSignup: Boolean = false,
+    val derivSignupUrl: String = "https://deriv.com/signup/",
 )
 
 data class RiskShieldSummary(
@@ -58,6 +60,8 @@ data class AccountSummary(
     val balance: Double = 0.0,
     val reason: String? = null,
     val riskShield: RiskShieldSummary? = null,
+    val isPracticeWallet: Boolean = false,
+    val derivSignupUrl: String = "https://deriv.com/signup/",
 )
 
 data class OpenTrade(
@@ -315,7 +319,7 @@ object PlainEnglish {
         val clampedPct = riskPct.coerceIn(0.25, maxPct)
         val reqUsd = riskUsd.coerceAtLeast(0.0)
         val rr = targetRr.coerceIn(1.5, 4.0)
-        val watchR = (rr * 0.75).coerceAtLeast(1.15)
+        val watchR = (rr * 0.70).coerceAtLeast(1.05)
         val maxFixed = if (bal > 0.0) (bal * 0.06).coerceAtLeast(1.0) else reqUsd.coerceAtLeast(1.0)
 
         var actualUsd: Double

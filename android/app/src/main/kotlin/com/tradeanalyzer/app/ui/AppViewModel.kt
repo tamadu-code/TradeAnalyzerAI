@@ -2,6 +2,9 @@ package com.tradeanalyzer.app.ui
 
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.tradeanalyzer.app.data.AccountSummary
@@ -27,10 +30,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class AppUiState(
     val initializing: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.AUTO,
+    val isOffline: Boolean = false,
+    val lastSyncedAtMs: Long = 0L,
+    val openSignup: Boolean = false,
+    val derivSignupUrl: String = "https://deriv.com/signup/",
     val hasOwner: Boolean = true,
     val authenticated: Boolean = false,
     val user: UserProfile? = null,
@@ -62,36 +71,243 @@ data class AppUiState(
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("tta_prefs", Context.MODE_PRIVATE)
+    private val cachePrefs = application.getSharedPreferences("tta_offline_cache", Context.MODE_PRIVATE)
+    private val connectivityManager =
+        application.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     val api = TradeApiClient(application)
 
     private val _ui = MutableStateFlow(
-        AppUiState(themeMode = loadThemeMode())
+        AppUiState(
+            themeMode = ThemeMode.AUTO,
+            isOffline = !checkNetworkAvailable(),
+            lastSyncedAtMs = cachePrefs.getLong("last_synced_ms", 0L),
+        )
     )
     val ui: StateFlow<AppUiState> = _ui.asStateFlow()
 
     private var pollJob: Job? = null
+    private var networkCallbackRegistered = false
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val wasOffline = _ui.value.isOffline
+            _ui.update { it.copy(isOffline = false) }
+            if (wasOffline) {
+                if (_ui.value.authenticated) {
+                    refreshDashboard(forceRefresh = true)
+                } else {
+                    bootstrap()
+                }
+            }
+        }
+
+        override fun onLost(network: Network) {
+            val stillUp = checkNetworkAvailable()
+            _ui.update { it.copy(isOffline = !stillUp) }
+        }
+    }
 
     init {
+        try {
+            connectivityManager.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = true
+        } catch (_: Exception) {
+        }
         bootstrap()
     }
 
-    private fun loadThemeMode(): ThemeMode {
-        val raw = prefs.getString("theme_mode", ThemeMode.AUTO.name)
-        return runCatching { ThemeMode.valueOf(raw ?: "AUTO") }.getOrDefault(ThemeMode.AUTO)
+    override fun onCleared() {
+        super.onCleared()
+        if (networkCallbackRegistered) {
+            runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
+        }
     }
 
-    fun setThemeMode(mode: ThemeMode) {
-        prefs.edit().putString("theme_mode", mode.name).apply()
-        _ui.update { it.copy(themeMode = mode) }
+    private fun checkNetworkAvailable(): Boolean {
+        return try {
+            val net = connectivityManager.activeNetwork ?: return false
+            val caps = connectivityManager.getNetworkCapabilities(net) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun saveOfflineCache(
+        user: UserProfile? = _ui.value.user,
+        account: AccountSummary = _ui.value.account,
+        openTrades: List<OpenTrade> = _ui.value.openTrades,
+        closedTrades: List<ClosedTrade> = _ui.value.closedTrades,
+    ) {
+        try {
+            val ed = cachePrefs.edit()
+            if (user != null) {
+                ed.putString(
+                    "user_json",
+                    JSONObject()
+                        .put("id", user.id)
+                        .put("email", user.email)
+                        .put("name", user.name)
+                        .put("role", user.role)
+                        .put("active", user.active)
+                        .put("risk_pct", user.riskPct)
+                        .put("execution_mode", user.executionMode)
+                        .put("account_mode", user.accountMode)
+                        .put("deriv_account_id", user.derivAccountId ?: "")
+                        .put("deriv_currency", user.derivCurrency)
+                        .put("deriv_balance", user.derivBalance)
+                        .put("broker_connected", user.brokerConnected)
+                        .put("telegram_chat_id", user.telegramChatId ?: "")
+                        .put("risk_mode", user.riskMode)
+                        .put("risk_usd", user.riskUsd)
+                        .put("target_rr", user.targetRr)
+                        .toString()
+                )
+            }
+            if (account.connected) {
+                ed.putString(
+                    "account_json",
+                    JSONObject()
+                        .put("connected", true)
+                        .put("account_id", account.accountId)
+                        .put("account_type", account.accountType)
+                        .put("currency", account.currency)
+                        .put("balance", account.balance)
+                        .put("is_practice_wallet", account.isPracticeWallet)
+                        .put("deriv_signup_url", account.derivSignupUrl)
+                        .toString()
+                )
+            }
+            val openArr = JSONArray()
+            openTrades.take(15).forEach { t ->
+                openArr.put(
+                    JSONObject()
+                        .put("contract_id", t.contractId)
+                        .put("symbol", t.symbol)
+                        .put("contract_type", t.contractType)
+                        .put("buy_price", t.buyPrice)
+                        .put("entry_spot", t.entrySpot ?: JSONObject.NULL)
+                        .put("current_spot", t.currentSpot ?: JSONObject.NULL)
+                        .put("profit", t.profit)
+                        .put("profit_pct", t.profitPct)
+                        .put("trailing_active", t.trailingActive)
+                        .put("trailing_floor_usd", t.trailingFloorUsd ?: JSONObject.NULL)
+                        .put("trailing_peak_usd", t.trailingPeakUsd ?: JSONObject.NULL)
+                )
+            }
+            ed.putString("open_trades_json", openArr.toString())
+            val closedArr = JSONArray()
+            closedTrades.take(30).forEach { c ->
+                closedArr.put(
+                    JSONObject()
+                        .put("contract_id", c.contractId)
+                        .put("shortcode", c.shortcode)
+                        .put("buy_price", c.buyPrice)
+                        .put("sell_price", c.sellPrice)
+                        .put("profit", c.profit)
+                        .put("sell_time", c.sellTime)
+                )
+            }
+            ed.putString("closed_trades_json", closedArr.toString())
+            val nowMs = System.currentTimeMillis()
+            ed.putLong("last_synced_ms", nowMs)
+            ed.apply()
+            _ui.update { it.copy(lastSyncedAtMs = nowMs) }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun loadCachedUser(): UserProfile? {
+        val raw = cachePrefs.getString("user_json", null) ?: return null
+        return runCatching {
+            val j = JSONObject(raw)
+            UserProfile(
+                id = j.optString("id"),
+                email = j.optString("email"),
+                name = j.optString("name"),
+                role = j.optString("role", "friend"),
+                active = j.optBoolean("active", true),
+                riskPct = j.optDouble("risk_pct", 0.5),
+                executionMode = j.optString("execution_mode", "Demo Autonomous"),
+                accountMode = j.optString("account_mode", "demo"),
+                derivAccountId = j.optString("deriv_account_id").ifBlank { null },
+                derivCurrency = j.optString("deriv_currency", "USD"),
+                derivBalance = j.optDouble("deriv_balance", 0.0),
+                brokerConnected = j.optBoolean("broker_connected", false),
+                telegramChatId = j.optString("telegram_chat_id").ifBlank { null },
+                riskMode = j.optString("risk_mode", "pct"),
+                riskUsd = j.optDouble("risk_usd", 0.0),
+                targetRr = j.optDouble("target_rr", 2.0),
+            )
+        }.getOrNull()
+    }
+
+    private fun hydrateOfflineSnapshot() {
+        val accRaw = cachePrefs.getString("account_json", null)
+        val acc = accRaw?.let {
+            runCatching {
+                val j = JSONObject(it)
+                AccountSummary(
+                    connected = j.optBoolean("connected", false),
+                    accountId = j.optString("account_id"),
+                    accountType = j.optString("account_type", "demo"),
+                    currency = j.optString("currency", "USD"),
+                    balance = j.optDouble("balance", 0.0),
+                    isPracticeWallet = j.optBoolean("is_practice_wallet", false),
+                    derivSignupUrl = j.optString("deriv_signup_url", "https://deriv.com/signup/"),
+                )
+            }.getOrNull()
+        }
+        val openList = runCatching {
+            val arr = JSONArray(cachePrefs.getString("open_trades_json", "[]") ?: "[]")
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                OpenTrade(
+                    contractId = o.optLong("contract_id"),
+                    symbol = o.optString("symbol"),
+                    contractType = o.optString("contract_type"),
+                    buyPrice = o.optDouble("buy_price"),
+                    entrySpot = if (o.isNull("entry_spot")) null else o.optDouble("entry_spot"),
+                    currentSpot = if (o.isNull("current_spot")) null else o.optDouble("current_spot"),
+                    profit = o.optDouble("profit"),
+                    profitPct = o.optDouble("profit_pct"),
+                    trailingActive = o.optBoolean("trailing_active", false),
+                    trailingFloorUsd = if (o.isNull("trailing_floor_usd")) null else o.optDouble("trailing_floor_usd"),
+                    trailingPeakUsd = if (o.isNull("trailing_peak_usd")) null else o.optDouble("trailing_peak_usd"),
+                )
+            }
+        }.getOrDefault(emptyList())
+        val closedList = runCatching {
+            val arr = JSONArray(cachePrefs.getString("closed_trades_json", "[]") ?: "[]")
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                ClosedTrade(
+                    contractId = o.optLong("contract_id"),
+                    shortcode = o.optString("shortcode"),
+                    buyPrice = o.optDouble("buy_price"),
+                    sellPrice = o.optDouble("sell_price"),
+                    profit = o.optDouble("profit"),
+                    sellTime = o.optLong("sell_time"),
+                )
+            }
+        }.getOrDefault(emptyList())
+        _ui.update {
+            it.copy(
+                account = acc ?: it.account,
+                openTrades = openList,
+                closedTrades = closedList,
+                lastSyncedAtMs = cachePrefs.getLong("last_synced_ms", 0L),
+            )
+        }
+    }
+
+    fun setThemeMode(@Suppress("UNUSED_PARAMETER") mode: ThemeMode) {
+        // Always follows the phone's system Dark / Light theme automatically
+        _ui.update { it.copy(themeMode = ThemeMode.AUTO) }
     }
 
     fun cycleThemeMode() {
-        val next = when (_ui.value.themeMode) {
-            ThemeMode.AUTO -> ThemeMode.LIGHT
-            ThemeMode.LIGHT -> ThemeMode.DARK
-            ThemeMode.DARK -> ThemeMode.AUTO
-        }
-        setThemeMode(next)
+        _ui.update { it.copy(themeMode = ThemeMode.AUTO) }
     }
 
     fun clearBanner() {
@@ -106,21 +322,42 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update {
                     it.copy(
                         initializing = false,
+                        isOffline = false,
                         hasOwner = me.hasOwner,
                         authenticated = me.authenticated,
                         user = me.user,
+                        openSignup = me.openSignup,
+                        derivSignupUrl = me.derivSignupUrl,
                     )
                 }
                 if (me.authenticated) {
+                    saveOfflineCache(user = me.user)
                     refreshDashboard(forceRefresh = true)
                     startPolling()
                 }
             } catch (e: Exception) {
-                _ui.update {
-                    it.copy(
-                        initializing = false,
-                        authError = "Could not reach TradeAnalyzerAI server: ${e.message}",
-                    )
+                val cachedUser = loadCachedUser()
+                if (api.hasSessionCookie() && cachedUser != null) {
+                    // Stay signed in smoothly with cached balance & trades instead of kicking to Login!
+                    hydrateOfflineSnapshot()
+                    _ui.update {
+                        it.copy(
+                            initializing = false,
+                            isOffline = true,
+                            authenticated = true,
+                            user = cachedUser,
+                            authError = null,
+                        )
+                    }
+                    startPolling()
+                } else {
+                    _ui.update {
+                        it.copy(
+                            initializing = false,
+                            isOffline = true,
+                            authError = "No internet connection. Turn on mobile data or Wi-Fi and tap retry.",
+                        )
+                    }
                 }
             }
         }
@@ -188,6 +425,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun logout() {
         pollJob?.cancel()
+        cachePrefs.edit().clear().apply()
         viewModelScope.launch {
             runCatching { api.logout() }
             _ui.update {
@@ -199,6 +437,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     members = emptyList(),
                     invites = emptyList(),
                 )
+            }
+        }
+    }
+
+    fun setRegistrationMode(openSignup: Boolean, derivSignupUrl: String? = null) {
+        if (_ui.value.isOffline) {
+            _ui.update { it.copy(bannerMessage = "Reconnect to internet to change registration mode.") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val (enabled, url) = api.setRegistrationMode(openSignup, derivSignupUrl)
+                _ui.update {
+                    it.copy(
+                        openSignup = enabled,
+                        derivSignupUrl = url,
+                        bannerMessage = if (enabled) "Open Public Signup is now ON." else "Registration set to Invite-Only.",
+                    )
+                }
+            } catch (e: Exception) {
+                _ui.update { it.copy(bannerMessage = "Could not update registration mode: ${e.message}") }
+            }
+        }
+    }
+
+    fun resetPracticeWallet() {
+        if (_ui.value.isOffline) {
+            _ui.update { it.copy(bannerMessage = "Reconnect to internet to reset Practice Wallet.") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                api.resetPracticeWallet()
+                _ui.update { it.copy(bannerMessage = "Practice Wallet reset to $10,000.00!") }
+                refreshDashboard(forceRefresh = true)
+            } catch (e: Exception) {
+                _ui.update { it.copy(bannerMessage = "Could not reset Practice Wallet: ${e.message}") }
             }
         }
     }
@@ -229,16 +504,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshDashboard(forceRefresh: Boolean = false) {
+        if (!checkNetworkAvailable()) {
+            _ui.update { it.copy(isOffline = true) }
+            return
+        }
         viewModelScope.launch {
+            var anySuccess = false
             val sym = _ui.value.selectedSymbol
             if (forceRefresh) {
                 runCatching { api.getAuthMe() }.onSuccess { me ->
-                    if (me.user != null) {
-                        _ui.update { it.copy(user = me.user) }
+                    anySuccess = true
+                    _ui.update {
+                        it.copy(
+                            user = me.user ?: it.user,
+                            openSignup = me.openSignup,
+                            derivSignupUrl = me.derivSignupUrl,
+                        )
                     }
                 }
             }
             runCatching { api.getState() }.onSuccess { (stop, mode, lists) ->
+                anySuccess = true
                 _ui.update {
                     it.copy(
                         emergencyStop = stop,
@@ -249,9 +535,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             runCatching { api.getTradingAccountMode() }.onSuccess { tm ->
+                anySuccess = true
                 _ui.update { it.copy(tradingAccountMode = tm) }
             }
             runCatching { api.getMyAccount(forceRefresh) }.onSuccess { acc ->
+                anySuccess = true
                 _ui.update { prev ->
                     if (!acc.connected && prev.account.connected && !forceRefresh && acc.reason != null) {
                         prev
@@ -261,12 +549,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             runCatching { api.getMyTrades(forceRefresh) }.onSuccess { (open, closed) ->
+                anySuccess = true
                 _ui.update { it.copy(openTrades = open, closedTrades = closed) }
             }
             runCatching { api.getLiveScanners(sym) }.onSuccess { sc ->
+                anySuccess = true
                 _ui.update { it.copy(scanners = sc) }
             }
             runCatching { api.getMyPendingSignals() }.onSuccess { pending ->
+                anySuccess = true
                 _ui.update { it.copy(pendingSignals = pending) }
             }
             val isOwnerUser = _ui.value.user?.isOwner == true
@@ -285,6 +576,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     _ui.update { it.copy(learning = rep, learningBusy = rep.running) }
                     if (rep.running) startLearningPolling()
                 }
+            }
+            if (anySuccess) {
+                _ui.update { it.copy(isOffline = false) }
+                saveOfflineCache()
+            } else {
+                _ui.update { it.copy(isOffline = !checkNetworkAvailable()) }
             }
         }
     }

@@ -77,6 +77,7 @@ import com.tradeanalyzer.app.ui.screens.SafetyScreen
 import com.tradeanalyzer.app.ui.screens.ThemeModePillGroup
 import com.tradeanalyzer.app.ui.screens.TradeScreen
 import com.tradeanalyzer.app.ui.theme.LocalBrandColors
+import com.tradeanalyzer.app.ui.theme.ThemeMode
 import com.tradeanalyzer.app.ui.theme.TradeAnalyzerTheme
 import kotlinx.coroutines.launch
 
@@ -133,7 +134,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
         }
     }
 
-    TradeAnalyzerTheme(themeMode = state.themeMode) {
+    TradeAnalyzerTheme(themeMode = ThemeMode.AUTO) {
         val c = LocalBrandColors.current
         if (!state.authenticated) {
             AuthScreen(
@@ -206,8 +207,16 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Mt5TagPill(
-                                        text = if (isReal) "REAL" else "DEMO",
-                                        color = if (isReal) c.mt5Blue else c.mt5Green,
+                                        text = when {
+                                            isReal -> "REAL"
+                                            state.account.isPracticeWallet -> "PRACTICE"
+                                            else -> "DEMO"
+                                        },
+                                        color = when {
+                                            isReal -> c.mt5Blue
+                                            state.account.isPracticeWallet -> c.amber
+                                            else -> c.mt5Green
+                                        },
                                     )
                                     Text(
                                         text = if (state.account.connected) {
@@ -267,29 +276,6 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                     scope.launch { drawerState.close() }
                                 },
                             )
-
-                            HorizontalDivider(color = c.border, thickness = 1.dp, modifier = Modifier.padding(vertical = 6.dp))
-
-                            // Inline MT5 Theme Selector
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = "THEME",
-                                    color = c.textMuted,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.8.sp,
-                                )
-                                ThemeModePillGroup(
-                                    current = state.themeMode,
-                                    onSelect = vm::setThemeMode,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
 
                             Spacer(Modifier.weight(1f))
                             HorizontalDivider(color = c.border, thickness = 1.dp)
@@ -352,73 +338,108 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                         }
                     },
                 ) { innerPadding ->
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(c.bg)
                             .statusBarsPadding()
                             .padding(bottom = innerPadding.calculateBottomPadding()),
                     ) {
-                        val openDrawerAction: () -> Unit = { scope.launch { drawerState.open() } }
-                        if (showSafetyScreen) {
-                            SafetyScreen(
-                                state = state,
-                                onSetTheme = vm::setThemeMode,
-                                onSaveSettings = vm::saveMySettings,
-                                onSwitchTradingAccountMode = vm::switchTradingAccountMode,
-                                onStartDerivOAuth = vm::startDerivOAuth,
-                                onStartTelegramLink = vm::startTelegramLink,
-                                onSendTelegramTest = vm::sendTelegramTest,
-                                onDisconnectTelegram = vm::disconnectTelegram,
-                                onTogglePauseOrStop = vm::togglePauseOrStop,
-                                onConnectBroker = vm::connectBroker,
-                                onGenerateInvite = vm::generateInvite,
-                                onToggleMember = vm::toggleMember,
-                                onLogout = vm::logout,
-                                onBack = { showSafetyScreen = false },
-                            )
-                        } else {
-                            when (currentTab) {
-                                Mt5Tab.QUOTES -> QuotesScreen(
-                                    state = state,
-                                    onOpenDrawer = openDrawerAction,
-                                    onRefresh = { vm.refreshDashboard(forceRefresh = true) },
-                                    onSelectSymbolForChart = { sym ->
-                                        vm.selectSymbol(sym)
-                                        currentTab = Mt5Tab.CHART
-                                    },
+                        if (state.isOffline) {
+                            val syncedText = if (state.lastSyncedAtMs > 0L) {
+                                val mins = ((System.currentTimeMillis() - state.lastSyncedAtMs) / 60_000L).coerceAtLeast(0L)
+                                if (mins == 0L) " · Synced just now" else " · Synced ${mins}m ago"
+                            } else ""
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(c.amber.copy(alpha = 0.16f))
+                                    .clickable { vm.refreshDashboard(forceRefresh = true) }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "No Internet — Bot is still running safely in the cloud$syncedText",
+                                    color = c.amber,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
                                 )
-                                Mt5Tab.CHART -> ChartScreen(
-                                    state = state,
-                                    onOpenDrawer = openDrawerAction,
-                                    onSelectSymbol = vm::selectSymbol,
-                                    onSelectTimeframe = vm::selectTimeframe,
-                                    onRefresh = { vm.refreshDashboard(forceRefresh = true) },
-                                    onOpenTradeTab = { currentTab = Mt5Tab.TRADE },
+                                Text(
+                                    text = "Retry",
+                                    color = c.mt5Blue,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(start = 8.dp),
                                 )
-                                Mt5Tab.TRADE -> TradeScreen(
+                            }
+                            HorizontalDivider(color = c.amber.copy(alpha = 0.35f), thickness = 1.dp)
+                        }
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            val openDrawerAction: () -> Unit = { scope.launch { drawerState.open() } }
+                            if (showSafetyScreen) {
+                                SafetyScreen(
                                     state = state,
-                                    onOpenDrawer = openDrawerAction,
-                                    onRefresh = { vm.refreshDashboard(forceRefresh = true) },
-                                    onToggleOwnerMode = vm::toggleOwnerMode,
+                                    onSetTheme = vm::setThemeMode,
+                                    onSaveSettings = vm::saveMySettings,
+                                    onSwitchTradingAccountMode = vm::switchTradingAccountMode,
+                                    onSetRegistrationMode = vm::setRegistrationMode,
+                                    onStartDerivOAuth = vm::startDerivOAuth,
+                                    onStartTelegramLink = vm::startTelegramLink,
+                                    onSendTelegramTest = vm::sendTelegramTest,
+                                    onDisconnectTelegram = vm::disconnectTelegram,
                                     onTogglePauseOrStop = vm::togglePauseOrStop,
-                                    onCloseTrade = vm::closeTrade,
-                                    onSignalAction = vm::actOnPendingSignal,
-                                    onOpenSafety = { showSafetyScreen = true },
+                                    onConnectBroker = vm::connectBroker,
+                                    onGenerateInvite = vm::generateInvite,
+                                    onToggleMember = vm::toggleMember,
+                                    onLogout = vm::logout,
+                                    onBack = { showSafetyScreen = false },
                                 )
-                                Mt5Tab.HISTORY -> HistoryScreen(
-                                    state = state,
-                                    onOpenDrawer = openDrawerAction,
-                                    onRefresh = { vm.refreshDashboard(forceRefresh = true) },
-                                )
-                                Mt5Tab.BOT -> BotScreen(
-                                    state = state,
-                                    onOpenDrawer = openDrawerAction,
-                                    onLoadLearning = vm::loadLearning,
-                                    onLoadJournal = vm::loadJournal,
-                                    onRunCycle = vm::runLearningCycle,
-                                    onRunSimulation = vm::runLiveSimulation,
-                                )
+                            } else {
+                                when (currentTab) {
+                                    Mt5Tab.QUOTES -> QuotesScreen(
+                                        state = state,
+                                        onOpenDrawer = openDrawerAction,
+                                        onRefresh = { vm.refreshDashboard(forceRefresh = true) },
+                                        onSelectSymbolForChart = { sym ->
+                                            vm.selectSymbol(sym)
+                                            currentTab = Mt5Tab.CHART
+                                        },
+                                    )
+                                    Mt5Tab.CHART -> ChartScreen(
+                                        state = state,
+                                        onOpenDrawer = openDrawerAction,
+                                        onSelectSymbol = vm::selectSymbol,
+                                        onSelectTimeframe = vm::selectTimeframe,
+                                        onRefresh = { vm.refreshDashboard(forceRefresh = true) },
+                                        onOpenTradeTab = { currentTab = Mt5Tab.TRADE },
+                                    )
+                                    Mt5Tab.TRADE -> TradeScreen(
+                                        state = state,
+                                        onOpenDrawer = openDrawerAction,
+                                        onRefresh = { vm.refreshDashboard(forceRefresh = true) },
+                                        onToggleOwnerMode = vm::toggleOwnerMode,
+                                        onTogglePauseOrStop = vm::togglePauseOrStop,
+                                        onCloseTrade = vm::closeTrade,
+                                        onSignalAction = vm::actOnPendingSignal,
+                                        onOpenSafety = { showSafetyScreen = true },
+                                        onResetPracticeWallet = vm::resetPracticeWallet,
+                                    )
+                                    Mt5Tab.HISTORY -> HistoryScreen(
+                                        state = state,
+                                        onOpenDrawer = openDrawerAction,
+                                        onRefresh = { vm.refreshDashboard(forceRefresh = true) },
+                                    )
+                                    Mt5Tab.BOT -> BotScreen(
+                                        state = state,
+                                        onOpenDrawer = openDrawerAction,
+                                        onLoadLearning = vm::loadLearning,
+                                        onLoadJournal = vm::loadJournal,
+                                        onRunCycle = vm::runLearningCycle,
+                                        onRunSimulation = vm::runLiveSimulation,
+                                    )
+                                }
                             }
                         }
                     }

@@ -1182,6 +1182,16 @@ function renderState(state) {
     `;
   }
 
+  if (state.open_signup !== undefined) {
+    const regBadge = document.getElementById("regModeBadge");
+    if (regBadge) {
+      regBadge.textContent = state.open_signup ? "OPEN SIGNUP" : "INVITE-ONLY";
+      regBadge.className = `badge ${state.open_signup ? "long" : "cyan"}`;
+    }
+    const urlIn = document.getElementById("ownerDerivSignupUrl");
+    if (urlIn && !urlIn.value && state.deriv_signup_url) urlIn.value = state.deriv_signup_url;
+  }
+
   document.getElementById("inviteCodesList").innerHTML = state.invite_codes.length
     ? state.invite_codes
         .map(c => {
@@ -2390,8 +2400,17 @@ async function init() {
       document.getElementById("drawerBalance").textContent = balStr;
       document.getElementById("quotesAccBal").textContent = balStr;
       const retEl = document.getElementById("kpiReturn");
-      retEl.textContent = `Deriv ${(derivAcc.account_type || "Demo").toUpperCase()} · ${derivAcc.account_id}`;
+      const isPractice = Boolean(derivAcc.is_practice_wallet);
+      retEl.textContent = isPractice
+        ? `Built-in Practice · ${derivAcc.account_id || "PRACTICE-10K"}`
+        : `Deriv ${(derivAcc.account_type || "Demo").toUpperCase()} · ${derivAcc.account_id}`;
       retEl.className = "mt5-kv-val mt5-pos";
+      const pBanner = document.getElementById("practiceWalletBanner");
+      if (pBanner) {
+        pBanner.style.display = isPractice ? "flex" : "none";
+        const pLink = document.getElementById("practiceCreateDerivLink");
+        if (pLink && derivAcc.deriv_signup_url) pLink.href = derivAcc.deriv_signup_url;
+      }
       const wsPill = document.getElementById("wsStatusPill");
       if (wsPill) wsPill.innerHTML = `<span class="dot"></span><span>${derivAcc.account_id} · ${balStr}</span>`;
       const tag = document.getElementById("drawerAccTag");
@@ -2472,15 +2491,13 @@ async function init() {
       const res = await api("/api/auth/register-friend", {
         method: "POST",
         body: JSON.stringify({
-          invite_code: document.getElementById("regInviteCode").value,
+          invite_code: (document.getElementById("regInviteCode")?.value || "").trim(),
           name: document.getElementById("regName").value,
           email: document.getElementById("regEmail").value,
           password: document.getElementById("regPass").value,
-          risk_pct: Number(document.getElementById("regRiskVal").value),
-          account_mode: document.getElementById("regAccMode").value,
-          deriv_pat: document.getElementById("regPat").value,
-          deriv_app_id: document.getElementById("regAppId").value,
-          accepted_disclosure: document.getElementById("regDisclosure").checked,
+          risk_pct: 0.5,
+          account_mode: "demo",
+          accepted_disclosure: true,
         }),
       });
       await completeSignIn(res.user);
@@ -2488,8 +2505,39 @@ async function init() {
       errEl.textContent = extractApiError(err);
     } finally {
       btn.disabled = false;
-      btn.textContent = "Create Account & Enter Terminal";
+      btn.textContent = "Create Account & Start Practice";
     }
+  });
+
+  // Wire Practice Wallet buttons & Owner Registration Mode controls
+  const pConnBtn = document.getElementById("practiceConnectDerivBtn");
+  if (pConnBtn) pConnBtn.addEventListener("click", () => { setView("safety"); setSafetySubTab("connections"); });
+  const pResetBtn = document.getElementById("practiceResetBtn");
+  if (pResetBtn) pResetBtn.addEventListener("click", async () => {
+    await api("/api/me/practice/reset", { method: "POST" });
+    await refreshAccountAndTrades(true);
+  });
+  const saveRegMode = async (openFlag, urlVal) => {
+    const fb = document.getElementById("regModeFeedback");
+    try {
+      const payload = { open_signup: openFlag };
+      if (urlVal !== undefined) payload.deriv_signup_url = urlVal;
+      const r = await api("/api/admin/registration-mode", { method: "POST", body: JSON.stringify(payload) });
+      if (latestState) { latestState.open_signup = r.open_signup; latestState.deriv_signup_url = r.deriv_signup_url; renderState(latestState); }
+      if (fb) fb.textContent = `Saved! Registration is now ${r.open_signup ? "Open Public Signup" : "Invite-Only"}.`;
+    } catch (err) {
+      if (fb) fb.textContent = extractApiError(err);
+    }
+  };
+  const btnRegInv = document.getElementById("btnRegInviteOnly");
+  if (btnRegInv) btnRegInv.addEventListener("click", () => saveRegMode(false));
+  const btnRegOpen = document.getElementById("btnRegOpenPublic");
+  if (btnRegOpen) btnRegOpen.addEventListener("click", () => saveRegMode(true));
+  const btnSaveUrl = document.getElementById("saveDerivSignupUrlBtn");
+  if (btnSaveUrl) btnSaveUrl.addEventListener("click", () => {
+    const curOpen = Boolean(latestState && latestState.open_signup);
+    const val = (document.getElementById("ownerDerivSignupUrl")?.value || "").trim();
+    saveRegMode(curOpen, val);
   });
 
   const doLogout = async () => {
@@ -2502,6 +2550,16 @@ async function init() {
 
   // Check session
   const auth = await api("/api/auth/me").catch(() => ({ has_owner: false, authenticated: false }));
+  if (auth && auth.open_signup) {
+    const invLbl = document.getElementById("regInviteLabel");
+    const invIn = document.getElementById("regInviteCode");
+    if (invLbl) invLbl.style.display = "none";
+    if (invIn) invIn.required = false;
+    const tInv = document.getElementById("tabInvite");
+    if (tInv) tInv.textContent = "Create Free Account";
+    const tTitle = document.getElementById("regCardTitle");
+    if (tTitle) tTitle.textContent = "Create Your Free Account";
+  }
   const urlParams = new URLSearchParams(location.search);
   const urlInvite = urlParams.get("invite");
 

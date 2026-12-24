@@ -121,6 +121,17 @@ CREATE TABLE IF NOT EXISTS invites (
     used_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_invites_used_at ON invites(used_at);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS practice_wallets (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    balance DOUBLE PRECISION NOT NULL DEFAULT 10000.0,
+    state_json TEXT NOT NULL DEFAULT '{}'
+);
 """
 
 SQLITE_SCHEMA = """
@@ -158,6 +169,17 @@ CREATE TABLE IF NOT EXISTS invites (
     used_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_invites_used_at ON invites(used_at);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS practice_wallets (
+    user_id TEXT PRIMARY KEY,
+    balance REAL NOT NULL DEFAULT 10000.0,
+    state_json TEXT NOT NULL DEFAULT '{}'
+);
 """
 
 
@@ -532,4 +554,109 @@ class AuthStore:
                 (user_id, user_name, now_iso, code.strip().upper()),
             )
             if not self.is_postgres:
+                conn.commit()
+
+    # ── App-Wide Commercial Settings (Invite-Only vs Open Signup & Deriv Affiliate URL) ──
+    def get_setting(self, key: str, default: str = "") -> str:
+        p = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(f"SELECT value FROM app_settings WHERE key = {p}", (key,))
+            row = cur.fetchone()
+            if not row:
+                return default
+            return str(row["value"] if isinstance(row, dict) else row[0])
+
+    def set_setting(self, key: str, value: str) -> None:
+        p = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            if self.is_postgres:
+                cur.execute(
+                    f"INSERT INTO app_settings (key, value) VALUES ({p}, {p}) "
+                    f"ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                    (key, str(value)),
+                )
+            else:
+                cur.execute(
+                    f"INSERT OR REPLACE INTO app_settings (key, value) VALUES ({p}, {p})",
+                    (key, str(value)),
+                )
+                conn.commit()
+
+    def is_open_signup(self) -> bool:
+        return self.get_setting("open_signup", "false").strip().lower() == "true"
+
+    def set_open_signup(self, enabled: bool) -> bool:
+        self.set_setting("open_signup", "true" if enabled else "false")
+        return bool(enabled)
+
+    def get_deriv_signup_url(self) -> str:
+        env_default = os.environ.get("DERIV_SIGNUP_URL", "").strip() or "https://deriv.com/signup/"
+        stored = self.get_setting("deriv_signup_url", "").strip()
+        return stored or env_default
+
+    def set_deriv_signup_url(self, url: str) -> str:
+        clean = (url or "").strip() or "https://deriv.com/signup/"
+        self.set_setting("deriv_signup_url", clean)
+        return clean
+
+    # ── Built-In $10,000 Virtual Practice Wallet (for new users without a Deriv account yet) ──
+    def list_active_practice_friends(self) -> list[dict[str, Any]]:
+        p = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            active_val = True if self.is_postgres else 1
+            cur.execute(
+                f"SELECT * FROM users WHERE role = {p} AND active = {p} AND deriv_pat_enc IS NULL",
+                ("friend", active_val),
+            )
+            return [self._row_to_public_user(r) for r in cur.fetchall()]
+
+    def get_practice_wallet(self, user_id: str) -> dict[str, Any]:
+        p = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(f"SELECT balance, state_json FROM practice_wallets WHERE user_id = {p}", (user_id,))
+            row = cur.fetchone()
+            if not row:
+                default_state = {"open_trades": [], "closed_trades": [], "next_cid": 900001}
+                self.save_practice_wallet(user_id, 10000.0, default_state)
+                return {"balance": 10000.0, **default_state}
+            bal = float(row["balance"] if isinstance(row, dict) else row[0])
+            raw_json = row["state_json"] if isinstance(row, dict) else row[1]
+            try:
+                parsed = json.loads(raw_json or "{}")
+            except Exception:
+                parsed = {}
+            return {
+                "balance": round(bal, 2),
+                "open_trades": list(parsed.get("open_trades") or []),
+                "closed_trades": list(parsed.get("closed_trades") or []),
+                "next_cid": int(parsed.get("next_cid") or 900001),
+            }
+
+    def save_practice_wallet(self, user_id: str, balance: float, state: dict[str, Any]) -> None:
+        p = self._ph()
+        payload = json.dumps(
+            {
+                "open_trades": list(state.get("open_trades") or [])[:20],
+                "closed_trades": list(state.get("closed_trades") or [])[:80],
+                "next_cid": int(state.get("next_cid") or 900001),
+            }
+        )
+        bal = round(max(0.0, float(balance)), 2)
+        with self._connect() as conn:
+            cur = conn.cursor()
+            if self.is_postgres:
+                cur.execute(
+                    f"INSERT INTO practice_wallets (user_id, balance, state_json) VALUES ({p}, {p}, {p}) "
+                    f"ON CONFLICT (user_id) DO UPDATE SET balance = EXCLUDED.balance, state_json = EXCLUDED.state_json",
+                    (user_id, bal, payload),
+                )
+            else:
+                cur.execute(
+                    f"INSERT OR REPLACE INTO practice_wallets (user_id, balance, state_json) VALUES ({p}, {p}, {p})",
+                    (user_id, bal, payload),
+                )
                 conn.commit()

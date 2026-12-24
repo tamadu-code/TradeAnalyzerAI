@@ -973,6 +973,54 @@ async def _auto_execute_demo(
                 logger.warning("Friend execution skipped for %s: %s", friend.get("id"), f_exc)
                 continue
 
+        # 3. Built-in $10,000 Practice Wallet friends (users without Deriv linked yet!)
+        for p_friend in AUTH_STORE.list_active_practice_friends():
+            try:
+                if str(p_friend.get("execution_mode", "Demo Autonomous")) == "1-Tap Approval":
+                    _queue_user_pending_signal(p_friend["id"], base_card)
+                    continue
+                p_book = _practice_mark_and_protect_wallet(
+                    p_friend["id"], default_rr=float(p_friend.get("target_rr") or 2.0)
+                )
+                p_bal = float(p_book["balance"])
+                p_risk_pct = min(1.0, max(0.25, float(p_friend.get("risk_pct", 0.5))))
+                p_risk_mode = str(p_friend.get("risk_mode") or "pct")
+                p_risk_usd = float(p_friend.get("risk_usd") or 0.0)
+                p_rr = round(max(1.5, min(4.0, float(p_friend.get("target_rr") or 2.0))), 2)
+                p_shield = compute_auto_risk_shield(
+                    balance=p_bal,
+                    risk_pct=p_risk_pct,
+                    risk_mode=p_risk_mode,
+                    risk_usd=p_risk_usd,
+                    role="friend",
+                    target_rr=p_rr,
+                )
+                p_allowed, _, _ = _check_live_risk_guardian(
+                    f"practice:{p_friend['id']}",
+                    p_bal,
+                    p_book.get("open_trades", []),
+                    sig.symbol,
+                    risk_pct=p_risk_pct,
+                    risk_mode=p_risk_mode,
+                    risk_usd=p_risk_usd,
+                    role="friend",
+                )
+                if p_allowed:
+                    p_risk = round(max(1.0, p_shield["risk_per_trade_usd"] * risk_mult), 2)
+                    _practice_open_trade(
+                        user_id=p_friend["id"],
+                        symbol=sig.symbol,
+                        direction=sig.direction.value,
+                        entry_price=float(sig.entry_price),
+                        stop_loss=float(sig.stop_loss),
+                        risk_usd=p_risk,
+                        target_rr=p_shield["target_rr"],
+                        max_open=int(p_shield["max_open_trades"]),
+                    )
+            except Exception as p_exc:
+                logger.warning("Practice wallet execution skipped for %s: %s", p_friend.get("id"), p_exc)
+                continue
+
         _DERIV_TRADES_CACHE["ts"] = 0.0
         _DERIV_ACC_CACHE["ts"] = 0.0
         if STATE.pending_signal and recs:
@@ -1622,6 +1670,13 @@ async def _profit_lock_watcher() -> None:
             # Protect invited friends' open positions every 3rd cycle (~15s) using warm executors
             friend_active_cids: set[int] = set()
             if cycle_num % 3 == 0:
+                for p_friend in AUTH_STORE.list_active_practice_friends():
+                    try:
+                        _practice_mark_and_protect_wallet(
+                            p_friend["id"], default_rr=float(p_friend.get("target_rr") or 2.0)
+                        )
+                    except Exception:
+                        pass
                 for friend in AUTH_STORE.list_active_friends_with_creds():
                     pat = friend.get("_deriv_pat")
                     app_id = friend.get("_deriv_app_id")
@@ -1842,7 +1897,7 @@ class TradingAccountModeRequest(BaseModel):
 
 
 class FriendRegisterRequest(BaseModel):
-    invite_code: str = Field(..., min_length=4)
+    invite_code: str = Field(default="", max_length=60)
     name: str = Field(..., min_length=2, max_length=60)
     email: str = Field(..., min_length=4, max_length=120)
     password: str = Field(..., min_length=6, max_length=128)
@@ -1852,6 +1907,11 @@ class FriendRegisterRequest(BaseModel):
     deriv_app_id: str = Field(default="")
     telegram_chat_id: str = Field(default="")
     accepted_disclosure: bool = Field(default=True)
+
+
+class RegistrationModeRequest(BaseModel):
+    open_signup: bool
+    deriv_signup_url: str | None = None
 
 
 class UserSettingsUpdateRequest(BaseModel):
@@ -1994,6 +2054,8 @@ def auth_me(request: Request) -> dict[str, Any]:
         "has_owner": AUTH_STORE.has_owner(),
         "authenticated": user is not None,
         "user": user,
+        "open_signup": AUTH_STORE.is_open_signup(),
+        "deriv_signup_url": AUTH_STORE.get_deriv_signup_url(),
         "oauth_enabled": bool(oauth_id),
         "oauth_app_id": oauth_id or None,
         "telegram_bot_configured": NOTIFIER.bot_configured,
@@ -2312,11 +2374,10 @@ def auth_logout(response: Response) -> dict[str, Any]:
 
 @app.post("/api/auth/register-friend")
 def auth_register_friend(req: FriendRegisterRequest, request: Request, response: Response) -> dict[str, Any]:
-    if not req.accepted_disclosure:
-        raise HTTPException(status_code=400, detail="Please accept the Risk Disclosure to continue.")
+    open_signup = AUTH_STORE.is_open_signup()
     code = req.invite_code.strip().upper()
-    inv = AUTH_STORE.get_valid_invite(code)
-    if inv is None:
+    inv = AUTH_STORE.get_valid_invite(code) if code else None
+    if not open_signup and inv is None:
         raise HTTPException(status_code=400, detail="Invalid or already-used invite code.")
 
     deriv_account_id = None
@@ -2349,9 +2410,25 @@ def auth_register_friend(req: FriendRegisterRequest, request: Request, response:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Account could not be created (email may already exist): {exc}") from exc
 
-    AUTH_STORE.mark_invite_used(code, user["id"], user["name"])
+    if inv is not None and code:
+        AUTH_STORE.mark_invite_used(code, user["id"], user["name"])
+    # Initialize built-in $10,000 Practice Wallet right away so new users can test live demo trades immediately
+    if not (pat and app_id):
+        AUTH_STORE.get_practice_wallet(user["id"])
     _set_session_cookie(response, user, request)
     return {"authenticated": True, "user": user}
+
+
+@app.post("/api/admin/registration-mode")
+def update_registration_mode(req: RegistrationModeRequest, request: Request) -> dict[str, Any]:
+    _require_owner(request)
+    enabled = AUTH_STORE.set_open_signup(req.open_signup)
+    signup_url = (
+        AUTH_STORE.set_deriv_signup_url(req.deriv_signup_url)
+        if req.deriv_signup_url is not None
+        else AUTH_STORE.get_deriv_signup_url()
+    )
+    return {"open_signup": enabled, "deriv_signup_url": signup_url}
 
 
 @app.post("/api/me/settings")
@@ -2543,10 +2620,37 @@ async def _execute_pending_signal_for_user(
             "execution": recs[0] if recs else None,
         }
 
-    # Invited friend approval: executes strictly on their own Demo account
+    # Invited friend approval: executes on their Deriv Demo account OR Built-in $10,000 Practice Wallet
     creds = AUTH_STORE.get_user_broker_credentials(uid)
     if not creds or not creds.get("deriv_pat") or not creds.get("deriv_app_id"):
-        raise HTTPException(status_code=400, detail="Please connect your Deriv Demo account first.")
+        p_book = _practice_mark_and_protect_wallet(uid, default_rr=float(user.get("target_rr") or 2.0))
+        p_bal = float(p_book["balance"])
+        p_risk_pct = min(1.0, max(0.25, float(user.get("risk_pct", 0.5))))
+        p_risk_mode = str(user.get("risk_mode") or "pct")
+        p_risk_usd = float(user.get("risk_usd") or 0.0)
+        p_rr = round(max(1.5, min(4.0, float(user.get("target_rr") or 2.0))), 2)
+        p_shield = compute_auto_risk_shield(
+            balance=p_bal, risk_pct=p_risk_pct, risk_mode=p_risk_mode, risk_usd=p_risk_usd, role="friend", target_rr=p_rr
+        )
+        p_allowed, p_reason, _ = _check_live_risk_guardian(
+            f"practice:{uid}", p_bal, p_book.get("open_trades", []), str(sig["symbol"]),
+            risk_pct=p_risk_pct, risk_mode=p_risk_mode, risk_usd=p_risk_usd, role="friend",
+        )
+        if not p_allowed:
+            raise HTTPException(status_code=409, detail=f"Auto-Risk Shield paused entry: {p_reason}")
+        p_risk = round(max(1.0, p_shield["risk_per_trade_usd"]), 2)
+        rec = _practice_open_trade(
+            user_id=uid,
+            symbol=str(sig["symbol"]),
+            direction=str(sig["direction"]),
+            entry_price=float(sig["entry"]),
+            stop_loss=float(sig["stop_loss"]),
+            risk_usd=p_risk,
+            target_rr=p_shield["target_rr"],
+            max_open=int(p_shield["max_open_trades"]),
+        )
+        sig["status"] = "EXECUTED"
+        return {"status": "EXECUTED", "signal_id": signal_id, "risk_usd": p_risk, "target_rr": p_shield["target_rr"], "execution": rec}
     f_exec = _get_friend_executor(uid, creds["deriv_pat"], creds["deriv_app_id"], account_mode="demo")
     f_accounts = f_exec.client.get_accounts()
     target_acc = next((a for a in f_accounts if a.get("account_id") == user.get("deriv_account_id")), None)
@@ -2839,6 +2943,204 @@ def connect_my_broker(req: UserBrokerConnectRequest, request: Request) -> dict[s
     return {"connected": True, "user": updated}
 
 
+def _practice_live_price(symbol: str, fallback: float) -> float:
+    sc = SCANNERS.get(symbol)
+    if sc is not None and sc.status.last_price is not None and float(sc.status.last_price) > 0:
+        return float(sc.status.last_price)
+    return float(fallback)
+
+
+def _practice_open_trade(
+    user_id: str,
+    symbol: str,
+    direction: str,
+    entry_price: float,
+    stop_loss: float,
+    risk_usd: float,
+    target_rr: float = 2.0,
+    max_open: int = 5,
+) -> dict[str, Any] | None:
+    wallet = AUTH_STORE.get_practice_wallet(user_id)
+    open_trades = list(wallet["open_trades"])
+    if len(open_trades) >= max_open or any(t.get("symbol") == symbol for t in open_trades):
+        return None
+    entry = float(entry_price)
+    sl = float(stop_loss)
+    sl_dist = abs(entry - sl)
+    if entry <= 0.0 or sl_dist <= 0.0:
+        return None
+    is_long = direction.upper() == "LONG"
+    rr = round(max(1.5, min(4.0, float(target_rr or 2.0))), 2)
+    tp = (entry + sl_dist * rr) if is_long else (entry - sl_dist * rr)
+    cid = int(wallet["next_cid"])
+    now_ep = int(time.time())
+    stake = round(max(1.0, float(risk_usd)), 2)
+    tr = {
+        "contract_id": cid,
+        "symbol": symbol,
+        "contract_type": "MULTUP" if is_long else "MULTDOWN",
+        "buy_price": stake,
+        "entry_spot": round(entry, 6),
+        "current_spot": round(entry, 6),
+        "stop_loss_price": round(sl, 6),
+        "take_profit_price": round(tp, 6),
+        "stop_loss_usd": stake,
+        "take_profit_usd": round(stake * rr, 2),
+        "profit": 0.0,
+        "profit_percentage": 0.0,
+        "purchase_time": now_ep,
+        "currency": "USD",
+        "is_valid_to_sell": True,
+        "peak_r": 0.0,
+        "target_rr": rr,
+    }
+    open_trades.append(tr)
+    wallet["open_trades"] = open_trades
+    wallet["next_cid"] = cid + 1
+    AUTH_STORE.save_practice_wallet(user_id, wallet["balance"], wallet)
+    return tr
+
+
+def _practice_mark_and_protect_wallet(user_id: str, default_rr: float = 2.0) -> dict[str, Any]:
+    wallet = AUTH_STORE.get_practice_wallet(user_id)
+    bal = float(wallet["balance"])
+    closed_trades = list(wallet["closed_trades"])
+    still_open: list[dict[str, Any]] = []
+    changed = False
+    now_ep = int(time.time())
+
+    for raw in list(wallet["open_trades"]):
+        tr = dict(raw)
+        sym = str(tr.get("symbol") or "")
+        entry = float(tr.get("entry_spot") or 0.0)
+        sl = float(tr.get("stop_loss_price") or 0.0)
+        sl_dist = abs(entry - sl)
+        stake = max(0.01, float(tr.get("buy_price") or 1.0))
+        rr = float(tr.get("target_rr") or default_rr or 2.0)
+        is_long = str(tr.get("contract_type", "")).upper() == "MULTUP"
+        cur_px = _practice_live_price(sym, entry)
+
+        cur_r = ((cur_px - entry) / sl_dist) if (is_long and sl_dist > 0) else (((entry - cur_px) / sl_dist) if sl_dist > 0 else 0.0)
+        prev_peak = float(tr.get("peak_r") or 0.0)
+        peak_r = max(prev_peak, cur_r, 0.0)
+        if peak_r > prev_peak + 0.01:
+            tr["peak_r"] = round(peak_r, 4)
+            changed = True
+
+        floor_r = compute_trailing_floor_r(peak_r)
+        exit_r: float | None = None
+        if cur_r >= rr:
+            exit_r = rr
+        elif cur_r <= -1.0:
+            exit_r = -1.0
+        elif floor_r is not None and cur_r <= floor_r:
+            exit_r = floor_r
+
+        if exit_r is not None:
+            pnl = round(exit_r * stake, 2)
+            bal = round(max(0.0, bal + pnl), 2)
+            sc_dir = "MULTUP" if is_long else "MULTDOWN"
+            closed_trades.insert(
+                0,
+                {
+                    "contract_id": tr["contract_id"],
+                    "shortcode": f"{sc_dir}_{sym.upper()}_{stake:.2f}_100_{tr.get('purchase_time', now_ep)}_0_0_{stake*rr:.2f}_N1_0",
+                    "buy_price": stake,
+                    "sell_price": round(max(0.0, stake + pnl), 2),
+                    "profit": pnl,
+                    "purchase_time": int(tr.get("purchase_time") or now_ep),
+                    "sell_time": now_ep,
+                },
+            )
+            changed = True
+            continue
+
+        pnl = round(max(-stake, cur_r * stake), 2)
+        tr["current_spot"] = round(cur_px, 6)
+        tr["profit"] = pnl
+        tr["profit_percentage"] = round((pnl / stake) * 100.0, 2)
+        floor_usd = round(floor_r * stake, 2) if floor_r is not None else None
+        watch_r = round(max(1.05, rr * 0.70), 2)
+        tr["trailing_active"] = floor_r is not None
+        tr["trailing_arm_r"] = 1.40
+        tr["momentum_guard_r"] = watch_r
+        tr["momentum_guard_active"] = peak_r >= watch_r
+        tr["trailing_peak_usd"] = round(peak_r * stake, 2)
+        tr["trailing_floor_r"] = floor_r
+        tr["trailing_floor_usd"] = floor_usd
+        tr["trailing_stop_price"] = _compute_trailing_stop_price(tr, floor_usd)
+        still_open.append(tr)
+
+    if changed:
+        wallet["balance"] = bal
+        wallet["open_trades"] = still_open
+        wallet["closed_trades"] = closed_trades[:80]
+        AUTH_STORE.save_practice_wallet(user_id, bal, wallet)
+
+    sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
+    return {
+        "account_id": "PRACTICE-10K",
+        "balance": bal,
+        "open_trades": still_open,
+        "closed_trades": LEARNER.dna_recorder.enrich_closed_trades(closed_trades[:30], sym_tw),
+        "is_practice_wallet": True,
+    }
+
+
+def _practice_close_trade(user_id: str, contract_id: int) -> dict[str, Any]:
+    wallet = AUTH_STORE.get_practice_wallet(user_id)
+    bal = float(wallet["balance"])
+    closed_trades = list(wallet["closed_trades"])
+    remaining: list[dict[str, Any]] = []
+    sold_rec: dict[str, Any] | None = None
+    now_ep = int(time.time())
+
+    for raw in list(wallet["open_trades"]):
+        if int(raw.get("contract_id", -1)) == int(contract_id):
+            sym = str(raw.get("symbol") or "")
+            entry = float(raw.get("entry_spot") or 0.0)
+            sl = float(raw.get("stop_loss_price") or 0.0)
+            sl_dist = abs(entry - sl)
+            stake = max(0.01, float(raw.get("buy_price") or 1.0))
+            is_long = str(raw.get("contract_type", "")).upper() == "MULTUP"
+            cur_px = _practice_live_price(sym, entry)
+            cur_r = ((cur_px - entry) / sl_dist) if (is_long and sl_dist > 0) else (((entry - cur_px) / sl_dist) if sl_dist > 0 else 0.0)
+            pnl = round(max(-stake, cur_r * stake), 2)
+            sold_for = round(max(0.0, stake + pnl), 2)
+            bal = round(max(0.0, bal + pnl), 2)
+            sc_dir = "MULTUP" if is_long else "MULTDOWN"
+            closed_trades.insert(
+                0,
+                {
+                    "contract_id": raw["contract_id"],
+                    "shortcode": f"{sc_dir}_{sym.upper()}_{stake:.2f}_100_{raw.get('purchase_time', now_ep)}_0_0_{stake*2.0:.2f}_N1_0",
+                    "buy_price": stake,
+                    "sell_price": sold_for,
+                    "profit": pnl,
+                    "purchase_time": int(raw.get("purchase_time") or now_ep),
+                    "sell_time": now_ep,
+                },
+            )
+            sold_rec = {"contract_id": contract_id, "sold_for": sold_for, "profit": pnl}
+        else:
+            remaining.append(raw)
+
+    if sold_rec is None:
+        raise HTTPException(status_code=404, detail="Practice trade not found or already closed.")
+    wallet["balance"] = bal
+    wallet["open_trades"] = remaining
+    wallet["closed_trades"] = closed_trades[:80]
+    AUTH_STORE.save_practice_wallet(user_id, bal, wallet)
+    return sold_rec
+
+
+@app.post("/api/me/practice/reset")
+def reset_my_practice_wallet(request: Request) -> dict[str, Any]:
+    user = _require_user(request)
+    AUTH_STORE.save_practice_wallet(user["id"], 10000.0, {"open_trades": [], "closed_trades": [], "next_cid": 900001})
+    return {"reset": True, "balance": 10000.0}
+
+
 @app.get("/api/me/deriv/account")
 def get_my_deriv_account(request: Request, refresh: bool = False) -> dict[str, Any]:
     user = _get_current_user(request)
@@ -2856,11 +3158,18 @@ def get_my_deriv_account(request: Request, refresh: bool = False) -> dict[str, A
         return acc
     creds = AUTH_STORE.get_user_broker_credentials(user["id"])
     if not creds:
+        p_book = _practice_mark_and_protect_wallet(user["id"], default_rr=float(user.get("target_rr") or 2.0))
+        p_bal = float(p_book["balance"])
         return {
-            "connected": False,
-            "reason": "Connect your Deriv account in My Safety & Broker.",
+            "connected": True,
+            "is_practice_wallet": True,
+            "account_id": "PRACTICE-10K",
+            "account_type": "practice",
+            "currency": "USD",
+            "balance": p_bal,
+            "deriv_signup_url": AUTH_STORE.get_deriv_signup_url(),
             "risk_shield": compute_auto_risk_shield(
-                balance=float(user.get("deriv_balance") or 0.0),
+                balance=p_bal,
                 risk_pct=float(user.get("risk_pct", 0.5)),
                 risk_mode=str(user.get("risk_mode") or "pct"),
                 risk_usd=float(user.get("risk_usd") or 0.0),
@@ -2898,7 +3207,7 @@ async def get_my_deriv_trades(request: Request, refresh: bool = False) -> dict[s
         return await get_deriv_demo_trades(refresh=refresh)
     creds = AUTH_STORE.get_user_broker_credentials(user["id"])
     if not creds:
-        return {"account_id": None, "open_trades": [], "closed_trades": []}
+        return _practice_mark_and_protect_wallet(user["id"], default_rr=float(user.get("target_rr") or 2.0))
     f_exec = _get_friend_executor(
         user["id"], creds["deriv_pat"], creds["deriv_app_id"], account_mode=creds["account_mode"]
     )
@@ -3073,7 +3382,8 @@ async def close_deriv_demo_trade(contract_id: int, request: Request) -> dict[str
     if user is not None and user["role"] == "friend":
         creds = AUTH_STORE.get_user_broker_credentials(user["id"])
         if not creds:
-            raise HTTPException(status_code=400, detail="No broker account connected.")
+            sold = _practice_close_trade(user["id"], contract_id)
+            return {"closed": True, "sell": sold}
         f_exec = _get_friend_executor(
             user["id"], creds["deriv_pat"], creds["deriv_app_id"], account_mode=creds["account_mode"]
         )
@@ -3149,6 +3459,8 @@ def get_state(request: Request = None) -> dict[str, Any]:
             "max_dd_killed": owner_g.max_dd_killed if owner_g else False,
         },
         "pending_signal": STATE.pending_signal,
+        "open_signup": AUTH_STORE.is_open_signup(),
+        "deriv_signup_url": AUTH_STORE.get_deriv_signup_url(),
         "members": AUTH_STORE.list_users(role="friend") if is_owner else [],
         "invite_codes": AUTH_STORE.list_invites(limit=20) if is_owner else [],
         "current_user": user,

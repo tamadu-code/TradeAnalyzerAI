@@ -44,6 +44,8 @@ private class PersistentCookieJar(context: Context) : CookieJar {
         )
     }
 
+    fun hasSession(): Boolean = !prefs.getString("tta_session", null).isNullOrBlank()
+
     fun clear() {
         prefs.edit().remove("tta_session").apply()
     }
@@ -54,6 +56,7 @@ class TradeApiClient(
     val baseUrl: String = "https://trade-analyzer-ai-production.up.railway.app",
 ) {
     private val cookieJar = PersistentCookieJar(context.applicationContext)
+    fun hasSessionCookie(): Boolean = cookieJar.hasSession()
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     private val client = OkHttpClient.Builder()
@@ -144,7 +147,25 @@ class TradeApiClient(
             authenticated = j.optBoolean("authenticated", false),
             user = parseUser(j.optJSONObject("user")),
             dbBackend = j.optString("db_backend", "postgres"),
+            openSignup = j.optBoolean("open_signup", false),
+            derivSignupUrl = j.optString("deriv_signup_url", "https://deriv.com/signup/").ifBlank { "https://deriv.com/signup/" },
         )
+    }
+
+    suspend fun setRegistrationMode(openSignup: Boolean, derivSignupUrl: String? = null): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject().put("open_signup", openSignup)
+            if (derivSignupUrl != null) payload.put("deriv_signup_url", derivSignupUrl)
+            val j = postJson("/api/admin/registration-mode", payload)
+            Pair(
+                j.optBoolean("open_signup", openSignup),
+                j.optString("deriv_signup_url", "https://deriv.com/signup/"),
+            )
+        }
+
+    suspend fun resetPracticeWallet(): Double = withContext(Dispatchers.IO) {
+        val j = postJson("/api/me/practice/reset")
+        j.optDouble("balance", 10000.0)
     }
 
     suspend fun setupOwner(name: String, email: String, password: String): UserProfile = withContext(Dispatchers.IO) {
@@ -237,6 +258,8 @@ class TradeApiClient(
             balance = j.optDouble("balance", 0.0),
             reason = j.optString("reason").ifBlank { null },
             riskShield = parseRiskShield(j.optJSONObject("risk_shield")),
+            isPracticeWallet = j.optBoolean("is_practice_wallet", false),
+            derivSignupUrl = j.optString("deriv_signup_url", "https://deriv.com/signup/").ifBlank { "https://deriv.com/signup/" },
         )
     }
 

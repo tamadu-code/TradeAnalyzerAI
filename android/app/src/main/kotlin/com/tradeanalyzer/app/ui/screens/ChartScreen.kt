@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -273,6 +274,45 @@ fun ChartScreen(
                         fontSize = 13.sp,
                         fontFamily = FontFamily.Monospace,
                     )
+                }
+            } else if (state.isOffline) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(28.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "No Internet Connection",
+                        color = c.textPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Your bot is still running safely in the cloud. The live chart will resume automatically when your internet returns.",
+                        color = c.textMuted,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Surface(
+                        color = c.mt5Blue,
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.clickable {
+                            reloadNonce += 1
+                            onRefresh()
+                        },
+                    ) {
+                        Text(
+                            text = "Retry Connection",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                        )
+                    }
                 }
             } else {
                 val bgArgb = c.bg.toArgb()

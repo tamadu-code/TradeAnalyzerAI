@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -111,50 +112,44 @@ fun AuthScreen(
             .fillMaxSize()
             .background(c.bg)
             .statusBarsPadding()
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Brand Header + 3-way Theme Selector
+        // Brand Header (Theme automatically matches phone Dark / Light setting)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF0B0E14))
-                        .border(1.dp, c.emerald.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
-                        contentDescription = "TradeAnalyzerAI Logo",
-                        modifier = Modifier.size(48.dp),
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Column {
-                    Text(
-                        text = "TradeAnalyzerAI",
-                        color = c.textPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "Smart Auto-Trading Assistant",
-                        color = c.textMuted,
-                        fontSize = 12.sp,
-                    )
-                }
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF0B0E14))
+                    .border(1.dp, c.emerald.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                    contentDescription = "TradeAnalyzerAI Logo",
+                    modifier = Modifier.size(48.dp),
+                )
             }
-            ThemeModePillGroup(
-                current = state.themeMode,
-                onSelect = onSetTheme,
-            )
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(
+                    text = "TradeAnalyzerAI",
+                    color = c.textPrimary,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Smart Auto-Trading Assistant",
+                    color = c.textMuted,
+                    fontSize = 12.sp,
+                )
+            }
         }
 
         if (state.initializing) {
@@ -196,7 +191,10 @@ fun AuthScreen(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                     )
-                    if (state.authError.contains("reach", ignoreCase = true)) {
+                    if (state.authError.contains("reach", ignoreCase = true) ||
+                        state.authError.contains("internet", ignoreCase = true) ||
+                        state.authError.contains("retry", ignoreCase = true)
+                    ) {
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = "Tap to retry connection",
@@ -302,7 +300,7 @@ fun AuthScreen(
                     modifier = Modifier.weight(1f),
                 )
                 AuthSegmentButton(
-                    label = "Join With Invite",
+                    label = if (state.openSignup) "Create Account" else "Join With Invite",
                     selected = tab == AuthTab.JOIN_INVITE,
                     onClick = { tab = AuthTab.JOIN_INVITE },
                     modifier = Modifier.weight(1f),
@@ -373,26 +371,28 @@ fun AuthScreen(
                         }
                     } else {
                         Text(
-                            text = "Join With a Friend Invite",
+                            text = if (state.openSignup) "Create Your Free Account" else "Join With an Invite Code",
                             color = c.textPrimary,
                             fontSize = 19.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Your money always stays in your own Deriv account. Start safely with free virtual practice money.",
+                            text = "Starts instantly with a free $10,000 Built-in Practice Wallet on Balanced (0.5%) protection — connect Deriv anytime inside the app.",
                             color = c.textMuted,
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
                         )
-                        OutlinedTextField(
-                            value = inviteCode,
-                            onValueChange = { inviteCode = it },
-                            label = { Text("Invite Code (e.g. TTA-XXXX)") },
-                            singleLine = true,
-                            colors = fieldColors,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        if (!state.openSignup) {
+                            OutlinedTextField(
+                                value = inviteCode,
+                                onValueChange = { inviteCode = it },
+                                label = { Text("Invite Code") },
+                                singleLine = true,
+                                colors = fieldColors,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                         OutlinedTextField(
                             value = name,
                             onValueChange = { name = it },
@@ -415,7 +415,7 @@ fun AuthScreen(
                         OutlinedTextField(
                             value = password,
                             onValueChange = { password = it },
-                            label = { Text("Create Password (8+ characters)") },
+                            label = { Text("Create Password (6+ characters)") },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -424,129 +424,24 @@ fun AuthScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
 
-                        // Visual Risk Selector Cards
-                        Text(
-                            text = "Choose Your Safety Level (Max Loss Per Trade)",
-                            color = c.textPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            RiskOptionCard(
-                                title = "Safe",
-                                pctText = "0.25%",
-                                subtitle = "Smallest swings",
-                                selected = riskPct == 0.25,
-                                onClick = { riskPct = 0.25 },
-                                modifier = Modifier.weight(1f),
-                            )
-                            RiskOptionCard(
-                                title = "Balanced",
-                                pctText = "0.50%",
-                                subtitle = "Recommended",
-                                selected = riskPct == 0.5,
-                                onClick = { riskPct = 0.5 },
-                                modifier = Modifier.weight(1f),
-                            )
-                            RiskOptionCard(
-                                title = "Standard",
-                                pctText = "1.00%",
-                                subtitle = "Max allowed",
-                                selected = riskPct == 1.0,
-                                onClick = { riskPct = 1.0 },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-
-                        // Optional Deriv Connection
-                        Text(
-                            text = "Connect Your Deriv Account (Optional Now)",
-                            color = c.textPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "1. Open app.deriv.com → Settings → API Token\n2. Enable ONLY 'Read' + 'Trade' (never Withdrawals)\n3. Paste your token below (or add it later in Safety).",
-                            color = c.textMuted,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AuthSegmentButton(
-                                label = "Demo (Virtual)",
-                                selected = accountMode == "demo",
-                                onClick = { accountMode = "demo" },
-                                modifier = Modifier.weight(1f),
-                            )
-                            AuthSegmentButton(
-                                label = "Live (Real)",
-                                selected = accountMode == "live",
-                                onClick = { accountMode = "live" },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        OutlinedTextField(
-                            value = derivPat,
-                            onValueChange = { derivPat = it },
-                            label = { Text("Deriv API Token (Read + Trade only)") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            colors = fieldColors,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = derivAppId,
-                            onValueChange = { derivAppId = it },
-                            label = { Text("Deriv App ID (optional, defaults to 1089)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            colors = fieldColors,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { acceptedRisk = !acceptedRisk },
-                        ) {
-                            Checkbox(
-                                checked = acceptedRisk,
-                                onCheckedChange = { acceptedRisk = it },
-                                colors = CheckboxDefaults.colors(checkedColor = c.emerald),
-                            )
-                            Text(
-                                text = "I understand trading carries risk and my bot is protected by the 3% daily limit & 10% emergency shield.",
-                                color = c.textMuted,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                            )
-                        }
-
                         Button(
                             onClick = {
                                 onRegisterFriend(
-                                    inviteCode,
+                                    if (state.openSignup) "" else inviteCode,
                                     name,
                                     email,
                                     password,
-                                    riskPct,
-                                    accountMode,
-                                    derivPat,
-                                    derivAppId,
+                                    0.5,
+                                    "demo",
+                                    "",
+                                    "",
                                 )
                             },
                             enabled = !state.authBusy &&
-                                inviteCode.isNotBlank() &&
+                                (state.openSignup || inviteCode.isNotBlank()) &&
                                 name.isNotBlank() &&
                                 email.contains("@") &&
-                                password.length >= 8 &&
-                                acceptedRisk,
+                                password.length >= 6,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = c.emerald,
                                 contentColor = if (c.isDark) Color(0xFF04130C) else Color.White,
@@ -559,9 +454,15 @@ fun AuthScreen(
                             if (state.authBusy) {
                                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                             } else {
-                                Text("Join & Activate Account", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Text("Create Account & Start Practice", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                             }
                         }
+                        Text(
+                            text = "Automated trading software (not financial advice). You can connect Deriv or adjust risk anytime in Manage Accounts.",
+                            color = c.textMuted,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                        )
                     }
                 }
             }

@@ -1,8 +1,11 @@
 package com.tradeanalyzer.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,8 +66,10 @@ fun TradeScreen(
     onCloseTrade: (Long) -> Unit,
     onSignalAction: (String, String) -> Unit = { _, _ -> },
     onOpenSafety: () -> Unit,
+    onResetPracticeWallet: () -> Unit = {},
 ) {
     val c = LocalBrandColors.current
+    val context = LocalContext.current
     val user = state.user
     val isOwner = user?.isOwner == true
     val isPaused = if (isOwner) state.emergencyStop else (user?.active == false)
@@ -112,6 +117,88 @@ fun TradeScreen(
         )
 
         LazyColumn(modifier = Modifier.fillMaxSize()) {
+            if (acc.isPracticeWallet) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(c.mt5Blue.copy(alpha = 0.10f))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Built-in $10,000 Practice Wallet",
+                                color = c.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Mt5TagPill(text = "PRACTICE", color = c.mt5Blue)
+                        }
+                        Text(
+                            text = "Watching real live bot trades with virtual money — no Deriv account required yet.",
+                            color = c.textMuted,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(acc.derivSignupUrl)))
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = c.mt5Blue, contentColor = Color.White),
+                                shape = RoundedCornerShape(5.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Create Free Deriv", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                            Surface(
+                                color = c.surface,
+                                shape = RoundedCornerShape(5.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .border(1.dp, c.mt5Blue.copy(alpha = 0.5f), RoundedCornerShape(5.dp))
+                                    .clickable { onOpenSafety() },
+                            ) {
+                                Text(
+                                    text = "Connect Deriv",
+                                    color = c.mt5Blue,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                )
+                            }
+                            Surface(
+                                color = c.surface,
+                                shape = RoundedCornerShape(5.dp),
+                                modifier = Modifier
+                                    .border(1.dp, c.border, RoundedCornerShape(5.dp))
+                                    .clickable { onResetPracticeWallet() },
+                            ) {
+                                Text(
+                                    text = "Reset",
+                                    color = c.textMuted,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = c.mt5Blue.copy(alpha = 0.30f), thickness = 1.dp)
+                }
+            }
             // 2. Signature MT5 Dotted Account Summary Block
             item {
                 Column(

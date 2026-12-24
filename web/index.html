@@ -24,9 +24,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261224d" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261224e" />
   <script src="/static/vendor/lightweight-charts.js"></script>
-  <script src="/static/indicators.js?v=20261224d"></script>
+  <script src="/static/indicators.js?v=20261224e"></script>
 </head>
 <body>
   <!-- Auth & 1-Click Friend Onboarding Overlay -->
@@ -89,13 +89,13 @@
             <button type="submit" class="btn-primary" id="loginBtn">Sign In</button>
           </form>
 
-          <!-- Invited Friend Onboarding -->
+          <!-- Simple 10-Second Signup (Invite-Only or Open Public Signup) -->
           <form class="auth-form" id="friendRegisterForm" style="display:none;">
             <div>
-              <h2 class="card-title">Join With an Invite Code</h2>
-              <div class="card-sub">Your funds remain 100% inside your own Deriv account — pause anytime with 1 tap.</div>
+              <h2 class="card-title" id="regCardTitle">Join With an Invite Code</h2>
+              <div class="card-sub" id="regCardSub">Starts instantly with a free $10,000 Built-in Practice Wallet on Balanced (0.5%) safety — connect your Deriv account anytime inside the app.</div>
             </div>
-            <label>Invite Code
+            <label id="regInviteLabel">Invite Code
               <input type="text" id="regInviteCode" placeholder="LSF-INV-XXXX-XXXX" required />
             </label>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
@@ -103,49 +103,15 @@
                 <input type="text" id="regName" placeholder="e.g. Chidi" required />
               </label>
               <label>Email Address
-                <input type="email" id="regEmail" placeholder="friend@example.com" required />
+                <input type="email" id="regEmail" placeholder="you@example.com" required />
               </label>
             </div>
             <label>Create Password (min 6 characters)
               <input type="password" id="regPass" minlength="6" required />
             </label>
-            <label>Risk Per Trade
-              <div class="risk-cards" id="regRiskCards">
-                <button type="button" class="risk-card-opt" data-risk="0.25"><strong>Safe · 0.25%</strong>Smallest swings</button>
-                <button type="button" class="risk-card-opt selected" data-risk="0.5"><strong>Balanced · 0.50%</strong>Recommended</button>
-                <button type="button" class="risk-card-opt" data-risk="1.0"><strong>Standard · 1.0%</strong>Max allowed</button>
-              </div>
-              <input type="hidden" id="regRiskVal" value="0.5" />
-            </label>
-            <div style="background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:10px;display:flex;flex-direction:column;gap:8px;">
-              <strong style="font-size:12.5px;">Connect Your Deriv Account After Sign-Up (1-Click)</strong>
-              <span class="card-sub" style="margin-top:0;">No API tokens needed! Right after creating your account, tap <strong>Connect With Deriv</strong> in Manage Accounts to sign in with your normal Deriv email &amp; password.</span>
-              <details style="font-size:12px;">
-                <summary style="cursor:pointer;color:var(--muted);font-weight:600;">Advanced: Paste API Token &amp; App ID instead (Optional)</summary>
-                <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
-                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-                    <label>Deriv Access Token
-                      <input type="password" id="regPat" placeholder="pat_... (optional)" />
-                    </label>
-                    <label>Deriv App ID
-                      <input type="text" id="regAppId" placeholder="App ID (optional)" />
-                    </label>
-                  </div>
-                  <label>Account Type
-                    <select id="regAccMode">
-                      <option value="demo">Demo Practice Account (Recommended)</option>
-                      <option value="real">Real Live Account</option>
-                    </select>
-                  </label>
-                </div>
-              </details>
-            </div>
-            <label style="flex-direction:row;align-items:flex-start;gap:8px;color:var(--text);font-size:12px;">
-              <input type="checkbox" id="regDisclosure" checked required style="margin-top:2px;" />
-              <span>I understand TradeAnalyzerAI is automated software (not financial advice) and past simulations do not guarantee future profits.</span>
-            </label>
             <div class="auth-err" id="regErr"></div>
-            <button type="submit" class="btn-approve" id="regSubmitBtn">Create Account &amp; Enter Terminal</button>
+            <button type="submit" class="btn-approve" id="regSubmitBtn">Create Account &amp; Start Practice</button>
+            <div class="card-sub" style="margin-top:0;font-size:11.5px;">Automated trading software (not financial advice). You can connect Deriv or change risk anytime inside Manage Accounts.</div>
           </form>
         </div>
 
@@ -358,6 +324,20 @@
              VIEW 3: MT5 TRADE (ACCOUNT SUMMARY + POSITIONS)
              ======================================================= -->
         <section class="view" id="view-trade">
+          <div id="practiceWalletBanner" style="display:none;background:rgba(41,121,255,0.10);border-bottom:1px solid rgba(41,121,255,0.35);padding:10px 14px;gap:8px;flex-direction:column;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div>
+                <strong style="font-size:13px;">Built-in $10,000 Practice Wallet</strong>
+                <div class="card-sub" style="margin-top:2px;">Testing real live bot trades with virtual money — no Deriv account needed yet.</div>
+              </div>
+              <span class="badge cyan">PRACTICE MODE</span>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <a id="practiceCreateDerivLink" href="https://deriv.com/signup/" target="_blank" rel="noopener" class="btn-primary sm" style="text-decoration:none;">Create Free Deriv Account</a>
+              <button type="button" class="pill" id="practiceConnectDerivBtn">Connect My Deriv Account</button>
+              <button type="button" class="pill" id="practiceResetBtn">Reset $10,000</button>
+            </div>
+          </div>
           <div class="mt5-summary-list mono">
             <div class="mt5-kv-row">
               <span class="mt5-kv-label">Balance:</span>
@@ -876,6 +856,24 @@
           <div class="sub-pane" id="spane-account">
             <div id="ownerFriendsCard">
               <div class="mt5-section-bar">
+                <span>Registration Mode (Commercial Switch)</span>
+                <span class="badge cyan" id="regModeBadge">INVITE-ONLY</span>
+              </div>
+              <div style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+                <div class="card-sub" style="margin-top:0;">Choose whether new users need an Invite Code, or allow anyone to sign up publicly and start with the free $10,000 Practice Wallet.</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn-primary sm" id="btnRegInviteOnly">Invite-Only</button>
+                  <button type="button" class="pill" id="btnRegOpenPublic">Open Public Signup</button>
+                </div>
+                <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:4px;">
+                  <label style="flex:1;min-width:200px;font-size:12px;display:flex;flex-direction:column;gap:4px;">Deriv Partner / Affiliate Signup Link (Optional)
+                    <input type="text" id="ownerDerivSignupUrl" placeholder="https://deriv.com/signup/ (or your Deriv partner link)" />
+                  </label>
+                  <button type="button" class="btn-primary sm" id="saveDerivSignupUrlBtn">Save Link</button>
+                </div>
+                <div class="card-sub" id="regModeFeedback" style="margin-top:0;"></div>
+              </div>
+              <div class="mt5-section-bar">
                 <span>Private Friends &amp; Invite Codes</span>
                 <button type="button" class="btn-primary sm" id="genInviteBtn">+ Invite Code</button>
               </div>
@@ -941,6 +939,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261224d"></script>
+  <script src="/static/app.js?v=20261224e"></script>
 </body>
 </html>
