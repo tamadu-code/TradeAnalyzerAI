@@ -462,6 +462,15 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "killzone_end_utc": 24,
         "tp1_r": 1.0,
         "tp2_r": 2.0,
+        "pinned": True,
+        "secondary_strategy": "mt5_mean_reversion",
+        "secondary_params": {
+            "rsi_oversold": 25.0,
+            "rsi_overbought": 75.0,
+            "max_h4_adx": 25.0,
+            "killzone_start_utc": 0,
+            "killzone_end_utc": 24,
+        },
     },
     "R_50": {
         "strategy": "h4_breakout_retest",
@@ -481,6 +490,15 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "killzone_end_utc": 24,
         "tp1_r": 1.0,
         "tp2_r": 2.0,
+        "pinned": True,
+        "secondary_strategy": "mt5_mean_reversion",
+        "secondary_params": {
+            "rsi_oversold": 25.0,
+            "rsi_overbought": 75.0,
+            "max_h4_adx": 25.0,
+            "killzone_start_utc": 0,
+            "killzone_end_utc": 24,
+        },
     },
     "R_100": {
         "strategy": "forex_trend_pullback",
@@ -552,6 +570,16 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "tp1_r": 1.0,
         "tp2_r": 2.0,
         "pinned": True,
+        "secondary_strategy": "forex_asian_breakout",
+        "secondary_params": {
+            "entry_mode": "LIMIT_RETEST",
+            "use_h4_trend_filter": True,
+            "max_asian_range_atr": 0.75,
+            "sl_mode": "OPPOSITE_RANGE",
+            "partial_be": False,
+            "killzone_start_utc": 7,
+            "killzone_end_utc": 17,
+        },
     },
     # 24/7 Crypto (Bitcoin & Ethereum)
     "cryBTCUSD": {
@@ -963,8 +991,12 @@ def _build_scanner_for_symbol(
 ) -> LiveLSFScanner:
     """Instantiate a `LiveLSFScanner` for any inbuilt strategy (plus optional Smart Top-2 secondary engine)."""
     prof = LEARNER.profiles.get(sym) or {}
-    sec_strat = prof.get("secondary_strategy")
-    sec_params = prof.get("secondary_params") or {}
+    if overrides.get("secondary_strategy"):
+        sec_strat = overrides.get("secondary_strategy")
+        sec_params = overrides.get("secondary_params") or {}
+    else:
+        sec_strat = prof.get("secondary_strategy")
+        sec_params = prof.get("secondary_params") or {}
     sec_engine = (
         LEARNER.build_child_engine(base_cfg, sym, str(sec_strat), sec_params)
         if sec_strat and str(sec_strat) != strategy

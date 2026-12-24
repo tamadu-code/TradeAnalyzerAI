@@ -162,7 +162,24 @@
         width: initW,
         height: initH,
         crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-        timeScale: { timeVisible: true, secondsVisible: false, rightOffset: 5 },
+        localization: {
+          timeFormatter: ts => new Date(ts * 1000).toLocaleString("en-NG", {
+            timeZone: "Africa/Lagos",
+            month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+          }) + " WAT",
+        },
+        timeScale: {
+          timeVisible: true,
+          secondsVisible: false,
+          rightOffset: 5,
+          tickMarkFormatter: (ts, tickMarkType) => {
+            const d = new Date(ts * 1000);
+            if (tickMarkType <= 2) {
+              return d.toLocaleDateString("en-NG", { timeZone: "Africa/Lagos", month: "short", day: "2-digit" });
+            }
+            return d.toLocaleTimeString("en-NG", { timeZone: "Africa/Lagos", hour: "2-digit", minute: "2-digit", hour12: false });
+          },
+        },
         handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
         handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
       });
