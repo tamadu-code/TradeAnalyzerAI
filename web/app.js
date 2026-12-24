@@ -525,9 +525,44 @@ function snapChartBarTime(epoch) {
   return chartBars[lo].time;
 }
 
-function updateIndicatorOverlays() {
+function padToChartBars(seriesData) {
+  if (!chartBars.length || !seriesData || !seriesData.length) return seriesData || [];
+  const firstT = seriesData[0].time;
+  const out = [];
+  for (let i = 0; i < chartBars.length; i++) {
+    const t = chartBars[i].time;
+    if (t < firstT) out.push({ time: t });
+    else break;
+  }
+  return out.concat(seriesData);
+}
+
+function fitLatestWebBars(barsToShow = 90) {
+  if (!tvChart || !chartBars.length) return;
+  const n = chartBars.length;
+  const range = n > barsToShow ? { from: n - barsToShow, to: n + 6 } : { from: -2, to: n + 4 };
+  try { tvChart.timeScale().setVisibleLogicalRange(range); } catch { /* ignore */ }
+  try { tvChart.priceScale("right").applyOptions({ autoScale: true }); } catch { /* ignore */ }
+  if (oscChart && (showRsi || showMacd)) {
+    try { oscChart.timeScale().setVisibleLogicalRange(range); } catch { /* ignore */ }
+  }
+}
+
+function clearAllChartOverlays() {
+  indicatorSeries.forEach(s => { try { tvChart && tvChart.removeSeries(s); } catch { /* ignore */ } });
+  indicatorSeries = [];
+  trendlineSeries.forEach(s => { try { tvChart && tvChart.removeSeries(s); } catch { /* ignore */ } });
+  trendlineSeries = [];
+  oscSeries.forEach(s => { try { oscChart && oscChart.removeSeries(s); } catch { /* ignore */ } });
+  oscSeries = [];
+  priceLines.forEach(pl => { try { candleSeries && candleSeries.removePriceLine(pl); } catch { /* ignore */ } });
+  priceLines = [];
+  lastTrendlineSig = "";
+}
+
+function updateIndicatorOverlays(preserveRange = true) {
   if (!tvChart || !window.TTAIndicators) return;
-  const prevRange = tvChart.timeScale().getVisibleLogicalRange();
+  const prevRange = preserveRange ? tvChart.timeScale().getVisibleLogicalRange() : null;
   indicatorSeries.forEach(s => { try { tvChart.removeSeries(s); } catch { /* ignore */ } });
   indicatorSeries = [];
   if (oscChart) {
@@ -579,27 +614,38 @@ function updateIndicatorOverlays() {
       if (showRsi) {
         const rsi = I.calcRSI(chartBars, 14);
         const s = oscChart.addLineSeries({ color: "#A855F7", lineWidth: 2, priceLineVisible: false });
-        s.setData(rsi);
+        s.setData(padToChartBars(rsi));
         s.createPriceLine({ price: 70, color: "rgba(242,54,69,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
         s.createPriceLine({ price: 30, color: "rgba(38,166,154,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
         oscSeries.push(s);
       } else if (showMacd) {
         const m = I.calcMACD(chartBars, 12, 26, 9);
         const hs = oscChart.addHistogramSeries({ priceLineVisible: false });
-        hs.setData(m.hist);
+        hs.setData(padToChartBars(m.hist));
         const ms = oscChart.addLineSeries({ color: "#2979FF", lineWidth: 1, priceLineVisible: false });
-        ms.setData(m.macd);
+        ms.setData(padToChartBars(m.macd));
         const ss = oscChart.addLineSeries({ color: "#F59E0B", lineWidth: 1, priceLineVisible: false });
-        ss.setData(m.signal);
+        ss.setData(padToChartBars(m.signal));
         oscSeries.push(hs, ms, ss);
       }
     } catch { /* ignore */ }
   }
-  if (prevRange) {
+  const n = chartBars.length;
+  const rangeValid = prevRange
+    && Number.isFinite(prevRange.from)
+    && Number.isFinite(prevRange.to)
+    && prevRange.from < n - 3
+    && prevRange.to > 3;
+  if (preserveRange && rangeValid) {
     try { tvChart.timeScale().setVisibleLogicalRange(prevRange); } catch { /* ignore */ }
     if (oscChart && (showRsi || showMacd)) { try { oscChart.timeScale().setVisibleLogicalRange(prevRange); } catch { /* ignore */ } }
+  } else {
+    fitLatestWebBars(90);
   }
-  setTimeout(resizeWebCharts, 40);
+  setTimeout(() => {
+    resizeWebCharts();
+    if (!preserveRange || !rangeValid) fitLatestWebBars(90);
+  }, 50);
 }
 
 function updateOhlcHud(candle, precision) {
@@ -651,7 +697,8 @@ function updateTrendlineOverlays(force = false) {
       trendlineSeries.push(series);
     } catch { /* ignore */ }
   });
-  if (prevRange) {
+  const nBars = chartBars.length;
+  if (prevRange && Number.isFinite(prevRange.from) && Number.isFinite(prevRange.to) && prevRange.from < nBars - 3 && prevRange.to > 3) {
     try { tvChart.timeScale().setVisibleLogicalRange(prevRange); } catch { /* ignore */ }
   }
 }
@@ -769,6 +816,14 @@ function connectLiveChart(symbol, timeframe) {
     liveWs.close();
     liveWs = null;
   }
+  // Immediately clear stale overlays/series from the previous symbol so differing
+  // Forex vs 24/7 timestamps can NEVER merge and push candles off to the left edge!
+  chartBars = [];
+  clearAllChartOverlays();
+  if (candleSeries) {
+    try { candleSeries.setData([]); } catch { /* ignore */ }
+  }
+
   const badge = document.getElementById("liveBadge");
   const title = document.getElementById("chartTitle");
   const priceEl = document.getElementById("livePrice");
@@ -795,9 +850,9 @@ function connectLiveChart(symbol, timeframe) {
           const bars = d.candles.map(c => ({ time: c.epoch, open: c.open, high: c.high, low: c.low, close: c.close }));
           chartBars = bars;
           candleSeries.setData(bars);
-          tvChart.timeScale().fitContent();
           updateSignalPriceLines();
-          updateIndicatorOverlays();
+          updateIndicatorOverlays(false);
+          fitLatestWebBars(90);
           const last = bars[bars.length - 1];
           if (last) {
             lastPrices[symbol] = last.close;
@@ -824,14 +879,9 @@ function connectLiveChart(symbol, timeframe) {
       chartBars = Array.from(seen.values()).sort((a, b) => a.time - b.time);
       lastTrendlineSig = "";
       candleSeries.setData(chartBars);
-      const n = chartBars.length;
-      if (n > 90) {
-        tvChart.timeScale().setVisibleLogicalRange({ from: n - 90, to: n + 6 });
-      } else {
-        tvChart.timeScale().fitContent();
-      }
       updateSignalPriceLines();
-      updateIndicatorOverlays();
+      updateIndicatorOverlays(false);
+      fitLatestWebBars(90);
       const last = chartBars[chartBars.length - 1];
       if (last) {
         lastPrices[symbol] = last.close;
