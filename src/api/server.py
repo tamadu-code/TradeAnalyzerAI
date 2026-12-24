@@ -3823,6 +3823,8 @@ async def live_candle_stream(websocket: WebSocket, symbol: str, timeframe: str =
             async def _pump_upstream() -> None:
                 async for raw in upstream:
                     data = json.loads(raw)
+                    if data.get("msg_type") == "ping" or "pong" in data:
+                        continue
                     if "error" in data:
                         await websocket.send_json(
                             {"type": "error", "message": data["error"].get("message", "Deriv error")}
@@ -3866,17 +3868,27 @@ async def live_candle_stream(websocket: WebSocket, symbol: str, timeframe: str =
                             }
                         )
 
+            async def _keepalive_upstream() -> None:
+                while True:
+                    await asyncio.sleep(20.0)
+                    await upstream.send(json.dumps({"ping": 1}))
+
             async def _watch_client() -> None:
                 while True:
                     await websocket.receive_text()
 
             pump_task = asyncio.create_task(_pump_upstream())
+            ping_task = asyncio.create_task(_keepalive_upstream())
             watch_task = asyncio.create_task(_watch_client())
             _, pending = await asyncio.wait(
-                {pump_task, watch_task}, return_when=asyncio.FIRST_COMPLETED
+                {pump_task, ping_task, watch_task}, return_when=asyncio.FIRST_COMPLETED
             )
             for t in pending:
                 t.cancel()
+                try:
+                    await t
+                except BaseException:
+                    pass
     except WebSocketDisconnect:
         return
     except Exception as exc:

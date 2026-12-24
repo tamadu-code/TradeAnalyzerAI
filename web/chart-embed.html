@@ -405,20 +405,40 @@
     function applyHistoryBars(rawCandles, preserveZoom) {
       const clean = sanitizeBars(rawCandles);
       if (!clean.length || !candleSeries) return;
-      const hadBars = bars.length > 0;
-      const prevRange = (preserveZoom && hadBars) ? chart.timeScale().getVisibleLogicalRange() : null;
+      const oldLen = bars.length;
+      const prevRange = (preserveZoom && oldLen > 0) ? chart.timeScale().getVisibleLogicalRange() : null;
       bars = clean;
       ensureChartSize();
       candleSeries.setData(bars);
       setStatus("");
       const n = bars.length;
-      if (prevRange) {
-        try { chart.timeScale().setVisibleLogicalRange(prevRange); } catch {}
-      } else if (n > 85) {
-        chart.timeScale().setVisibleLogicalRange({ from: n - 85, to: n + 5 });
-      } else {
-        chart.timeScale().fitContent();
+
+      // Anchor relative to the right edge so 200<->2000 bar swaps never push candles off-screen!
+      let appliedRange = false;
+      if (prevRange && Number.isFinite(prevRange.from) && Number.isFinite(prevRange.to)) {
+        const span = Math.max(20, Math.min(n, prevRange.to - prevRange.from));
+        const rightGap = oldLen - prevRange.to;
+        const newTo = n - rightGap;
+        const newFrom = newTo - span;
+        // Only preserve if the translated window actually overlaps real candles
+        if (newTo > 5 && newFrom < n - 5) {
+          try {
+            chart.timeScale().setVisibleLogicalRange({
+              from: Math.max(-5, newFrom),
+              to: Math.min(n + 10, newTo),
+            });
+            appliedRange = true;
+          } catch {}
+        }
       }
+      if (!appliedRange) {
+        if (n > 85) {
+          chart.timeScale().setVisibleLogicalRange({ from: n - 85, to: n + 5 });
+        } else {
+          chart.timeScale().fitContent();
+        }
+      }
+      try { chart.priceScale("right").applyOptions({ autoScale: true }); } catch {}
       updateHud(bars[n - 1]);
       redrawIndicators();
     }
@@ -430,7 +450,23 @@
         const data = await resp.json();
         if (curSym !== symbol || curTf !== tf) return;
         if (data.candles && data.candles.length) {
-          applyHistoryBars(data.candles, preserveZoom);
+          // Never shrink a full 2000-bar WS history down to 200 bars on a stale REST response;
+          // instead merge/update only the latest bars if we already have deep history.
+          if (bars.length > data.candles.length + 50) {
+            const clean = sanitizeBars(data.candles);
+            let merged = false;
+            clean.forEach(c => {
+              const last = bars[bars.length - 1];
+              if (!last || c.time < last.time) return;
+              try { candleSeries.update(c); } catch {}
+              if (c.time > last.time) { bars.push(c); merged = true; }
+              else { bars[bars.length - 1] = c; }
+            });
+            if (bars.length) updateHud(bars[bars.length - 1]);
+            if (merged) redrawIndicators();
+          } else {
+            applyHistoryBars(data.candles, preserveZoom);
+          }
           document.getElementById("liveDot").style.background = wsConnected ? "#26A69A" : "#2979FF";
         }
       } catch {
