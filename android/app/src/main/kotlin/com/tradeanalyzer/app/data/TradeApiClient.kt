@@ -1,6 +1,7 @@
 package com.tradeanalyzer.app.data
 
 import android.content.Context
+import android.webkit.CookieManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
@@ -15,21 +16,47 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-private class PersistentCookieJar(context: Context) : CookieJar {
+private class PersistentCookieJar(
+    context: Context,
+    private val baseUrl: String,
+) : CookieJar {
     private val prefs = context.getSharedPreferences("tta_cookies", Context.MODE_PRIVATE)
+
+    init {
+        syncToWebView(prefs.getString("tta_session", null))
+    }
+
+    private fun syncToWebView(token: String?) {
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            if (token.isNullOrBlank()) {
+                cm.setCookie(baseUrl, "tta_session=; Path=/; Max-Age=0; Secure; SameSite=Lax")
+            } else {
+                cm.setCookie(baseUrl, "tta_session=$token; Path=/; Secure; HttpOnly; SameSite=Lax")
+            }
+            cm.flush()
+        }
+    }
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         val editor = prefs.edit()
+        var updatedToken: String? = null
+        var touched = false
         for (c in cookies) {
             if (c.name == "tta_session") {
+                touched = true
                 if (c.value.isBlank() || c.expiresAt < System.currentTimeMillis()) {
                     editor.remove("tta_session")
+                    updatedToken = null
                 } else {
                     editor.putString("tta_session", c.value)
+                    updatedToken = c.value
                 }
             }
         }
         editor.apply()
+        if (touched) syncToWebView(updatedToken)
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
@@ -48,6 +75,7 @@ private class PersistentCookieJar(context: Context) : CookieJar {
 
     fun clear() {
         prefs.edit().remove("tta_session").apply()
+        syncToWebView(null)
     }
 }
 
@@ -55,7 +83,7 @@ class TradeApiClient(
     context: Context,
     val baseUrl: String = "https://trade-analyzer-ai-production.up.railway.app",
 ) {
-    private val cookieJar = PersistentCookieJar(context.applicationContext)
+    private val cookieJar = PersistentCookieJar(context.applicationContext, baseUrl)
     fun hasSessionCookie(): Boolean = cookieJar.hasSession()
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 

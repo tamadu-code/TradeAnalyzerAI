@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import hmac
 import json
 import logging
 import os
@@ -1810,13 +1811,86 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+def _build_allowed_cors_origins() -> list[str]:
+    origins = [
+        "https://trade-analyzer-ai-production.up.railway.app",
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+    ]
+    for env_key in ("PUBLIC_APP_URL", "RAILWAY_PUBLIC_DOMAIN"):
+        val = os.environ.get(env_key, "").strip().rstrip("/")
+        if not val:
+            continue
+        if not val.startswith(("http://", "https://")):
+            val = f"https://{val}"
+        if val not in origins:
+            origins.append(val)
+    return origins
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_build_allowed_cors_origins(),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-Requested-With"],
 )
+
+
+@app.middleware("http")
+async def _security_headers_middleware(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+    if proto == "https":
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return resp
+
+
+# Sliding-window brute-force / spam protection for login & registration
+_AUTH_RATE_BUCKETS: dict[str, list[float]] = {}
+
+
+def _client_ip(request: Request) -> str:
+    xff = request.headers.get("x-forwarded-for", "").strip()
+    if xff:
+        return xff.split(",")[0].strip()
+    return (request.client.host if request.client else "unknown") or "unknown"
+
+
+def _rate_limit_check(bucket: str, max_attempts: int, window_sec: int = 900) -> None:
+    now = time.time()
+    cutoff = now - window_sec
+    hits = [ts for ts in _AUTH_RATE_BUCKETS.get(bucket, []) if ts >= cutoff]
+    if hits:
+        _AUTH_RATE_BUCKETS[bucket] = hits
+    else:
+        _AUTH_RATE_BUCKETS.pop(bucket, None)
+    if len(hits) >= max_attempts:
+        wait_min = max(1, int((hits[0] + window_sec - now + 59) // 60))
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many attempts. Please wait about {wait_min} minute(s) and try again.",
+        )
+
+
+def _rate_limit_record(bucket: str, window_sec: int = 900) -> None:
+    now = time.time()
+    cutoff = now - window_sec
+    hits = [ts for ts in _AUTH_RATE_BUCKETS.get(bucket, []) if ts >= cutoff]
+    hits.append(now)
+    _AUTH_RATE_BUCKETS[bucket] = hits
+    # Keep memory bounded if attacked from many spoofed keys
+    if len(_AUTH_RATE_BUCKETS) > 5000:
+        for k in list(_AUTH_RATE_BUCKETS.keys())[:1000]:
+            _AUTH_RATE_BUCKETS.pop(k, None)
+
+
+def _rate_limit_clear(bucket: str) -> None:
+    _AUTH_RATE_BUCKETS.pop(bucket, None)
 
 
 VAULT_PATH = PROJECT_ROOT / "data" / "vault.json"
@@ -2360,7 +2434,10 @@ async def complete_my_broker_oauth(req: OAuthCompleteRequest, request: Request) 
 
 @app.post("/api/auth/setup-owner")
 def auth_setup_owner(req: OwnerSetupRequest, request: Request, response: Response) -> dict[str, Any]:
+    ip = _client_ip(request)
+    _rate_limit_check(f"setup:{ip}", max_attempts=5, window_sec=900)
     if AUTH_STORE.has_owner():
+        _rate_limit_record(f"setup:{ip}", window_sec=900)
         raise HTTPException(status_code=409, detail="Owner account already exists. Please sign in.")
     user = AUTH_STORE.create_user(
         email=req.email,
@@ -2377,9 +2454,16 @@ def auth_setup_owner(req: OwnerSetupRequest, request: Request, response: Respons
 
 @app.post("/api/auth/login")
 def auth_login(req: LoginRequest, request: Request, response: Response) -> dict[str, Any]:
+    ip = _client_ip(request)
+    email_key = req.email.strip().lower()
+    _rate_limit_check(f"login_ip:{ip}", max_attempts=20, window_sec=900)
+    _rate_limit_check(f"login_acct:{ip}:{email_key}", max_attempts=6, window_sec=900)
     user = AUTH_STORE.authenticate(req.email, req.password)
     if user is None:
+        _rate_limit_record(f"login_ip:{ip}", window_sec=900)
+        _rate_limit_record(f"login_acct:{ip}:{email_key}", window_sec=900)
         raise HTTPException(status_code=401, detail="Invalid email or password.")
+    _rate_limit_clear(f"login_acct:{ip}:{email_key}")
     _set_session_cookie(response, user, request)
     return {"authenticated": True, "user": user}
 
@@ -2392,6 +2476,9 @@ def auth_logout(response: Response) -> dict[str, Any]:
 
 @app.post("/api/auth/register-friend")
 def auth_register_friend(req: FriendRegisterRequest, request: Request, response: Response) -> dict[str, Any]:
+    ip = _client_ip(request)
+    _rate_limit_check(f"reg_ip:{ip}", max_attempts=10, window_sec=900)
+    _rate_limit_record(f"reg_ip:{ip}", window_sec=900)
     open_signup = AUTH_STORE.is_open_signup()
     code = req.invite_code.strip().upper()
     inv = AUTH_STORE.get_valid_invite(code) if code else None
@@ -2793,7 +2880,7 @@ async def telegram_webhook(request: Request) -> dict[str, Any]:
     """Receive Telegram `/start link_...` deep-link messages and inline Approve/Skip button taps."""
     if NOTIFIER.webhook_secret:
         got_secret = request.headers.get("x-telegram-bot-api-secret-token", "")
-        if got_secret != NOTIFIER.webhook_secret:
+        if not hmac.compare_digest(got_secret, NOTIFIER.webhook_secret):
             raise HTTPException(status_code=403, detail="Invalid webhook secret")
 
     try:
@@ -3265,7 +3352,8 @@ _DERIV_ACC_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 
 
 @app.get("/api/deriv/account")
-def get_deriv_demo_account(refresh: bool = False) -> dict[str, Any]:
+def get_deriv_demo_account(request: Request, refresh: bool = False) -> dict[str, Any]:
+    _require_owner(request)
     import time
 
     now = time.time()
@@ -3289,7 +3377,8 @@ _DERIV_TRADES_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 
 
 @app.get("/api/deriv/trades")
-async def get_deriv_demo_trades(refresh: bool = False) -> dict[str, Any]:
+async def get_deriv_demo_trades(request: Request, refresh: bool = False) -> dict[str, Any]:
+    _require_owner(request)
     import time
 
     now = time.time()
@@ -3324,7 +3413,8 @@ async def get_deriv_demo_trades(refresh: bool = False) -> dict[str, Any]:
 
 
 @app.get("/api/trades/{contract_id}/diagnosis")
-def get_trade_diagnosis(contract_id: str) -> dict[str, Any]:
+def get_trade_diagnosis(contract_id: str, request: Request) -> dict[str, Any]:
+    _require_user(request)
     sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
     closed_match = None
     cached = _DERIV_TRADES_CACHE.get("data") or {}
@@ -3440,7 +3530,20 @@ async def close_deriv_demo_trade(contract_id: int, request: Request) -> dict[str
 def get_state(request: Request = None) -> dict[str, Any]:
     cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
     user = _get_current_user(request)
-    is_owner = (not AUTH_STORE.has_owner()) or (user is not None and user["role"] == "owner")
+    has_owner = AUTH_STORE.has_owner()
+    if has_owner and user is None:
+        return {
+            "emergency_stop": False,
+            "execution_mode": "Demo Autonomous",
+            "trading_account_mode": "demo",
+            "profit_lock_active": True,
+            "open_signup": AUTH_STORE.is_open_signup(),
+            "deriv_signup_url": AUTH_STORE.get_deriv_signup_url(),
+            "members": [],
+            "invite_codes": [],
+            "current_user": None,
+        }
+    is_owner = (not has_owner) or (user is not None and user["role"] == "owner")
     owner_g = _LIVE_GUARDIANS.get("owner")
     owner_risk, owner_mode, owner_usd, owner_rr = _get_owner_risk_prefs()
     owner_acc = _DERIV_ACC_CACHE.get("data") or {}
@@ -3551,8 +3654,10 @@ def _is_symbol_paused(symbol: str) -> tuple[bool, str | None]:
 
 
 @app.get("/api/live/status")
-def get_live_scanner_status(symbol: str = "R_25") -> dict[str, Any]:
+def get_live_scanner_status(request: Request, symbol: str = "R_25") -> dict[str, Any]:
     sc = SCANNERS.get(symbol) or next(iter(SCANNERS.values()), None)
+    user = _get_current_user(request)
+    is_owner_req = (not AUTH_STORE.has_owner()) or (user is not None and user.get("role") == "owner")
     all_status: dict[str, Any] = {}
     active_syms: list[str] = []
     for sym, s in SCANNERS.items():
@@ -3573,7 +3678,7 @@ def get_live_scanner_status(symbol: str = "R_25") -> dict[str, Any]:
         "active_symbols": active_syms,
         "scanners": all_status,
         "telegram_enabled": NOTIFIER.enabled,
-        "live_trades": EXECUTOR.read_recent_logs(limit=15),
+        "live_trades": EXECUTOR.read_recent_logs(limit=15) if is_owner_req else [],
     }
 
 
@@ -3850,7 +3955,8 @@ async def run_learning_now(request: Request, refresh_candles: bool = True) -> di
 
 
 @app.get("/api/reports")
-def list_reports() -> dict[str, Any]:
+def list_reports(request: Request) -> dict[str, Any]:
+    _require_user(request)
     if not REPORTS_DIR.exists():
         return {"reports": []}
     items: list[dict[str, Any]] = []
@@ -3867,8 +3973,13 @@ def list_reports() -> dict[str, Any]:
 
 
 @app.get("/api/reports/{run_id}/trades")
-def get_report_trades(run_id: str) -> dict[str, Any]:
-    trades_file = REPORTS_DIR / run_id / "trades.csv"
+def get_report_trades(run_id: str, request: Request) -> dict[str, Any]:
+    _require_user(request)
+    if not run_id or "/" in run_id or "\\" in run_id or ".." in run_id:
+        raise HTTPException(status_code=400, detail="Invalid report ID")
+    trades_file = (REPORTS_DIR / run_id / "trades.csv").resolve()
+    if not trades_file.is_relative_to(REPORTS_DIR.resolve()):
+        raise HTTPException(status_code=400, detail="Invalid report path")
     if not trades_file.exists():
         raise HTTPException(status_code=404, detail=f"Report '{run_id}' not found")
     rows: list[dict[str, str]] = []

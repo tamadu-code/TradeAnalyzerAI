@@ -512,8 +512,8 @@
       try {
         const [resp, trResp, stResp] = await Promise.all([
           fetch(`/api/live/analysis?symbol=${encodeURIComponent(curSym)}`),
-          fetch(`/api/deriv/trades`).catch(() => null),
-          fetch(`/api/state`).catch(() => null),
+          fetch(`/api/me/deriv/trades`, { credentials: "same-origin" }).catch(() => null),
+          fetch(`/api/state`, { credentials: "same-origin" }).catch(() => null),
         ]);
         if (trResp && trResp.ok) {
           const td = await trResp.json();
