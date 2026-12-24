@@ -89,7 +89,8 @@
 
     let chart = null, candleSeries = null, oscChart = null;
     let bars = [], overlaySeries = [], tlSeries = [], oscSeries = [], priceLines = [];
-    let latestAnalysis = null, lastTlSig = "", liveWs = null, restFallbackTimer = null, wsConnected = false;
+    let latestAnalysis = null, latestOpenTrades = [], latestPendingSignal = null, latestTargetRr = 2.0;
+    let lastTlSig = "", liveWs = null, restFallbackTimer = null, wsConnected = false;
 
     function setStatus(txt) {
       const el = document.getElementById("chartStatus");
@@ -255,6 +256,70 @@
           } catch {}
         });
       }
+
+      // Always display live Open Trade Entry / SL / TP or Pending Signal or Projected SL / TP
+      let hasTradeSlTp = false;
+      (latestOpenTrades || []).filter(t => t.symbol === curSym).forEach(t => {
+        try {
+          if (t.entry_spot != null) {
+            priceLines.push(candleSeries.createPriceLine({
+              price: Number(t.entry_spot), color: "#2979FF", lineWidth: 1, lineStyle: 2,
+              title: `${t.contract_type === "MULTUP" ? "BUY" : "SELL"} (${Number(t.profit || 0) >= 0 ? "+" : ""}$${Number(t.profit || 0).toFixed(2)})`,
+            }));
+          }
+          if (t.stop_loss_price != null) {
+            hasTradeSlTp = true;
+            priceLines.push(candleSeries.createPriceLine({ price: Number(t.stop_loss_price), color: "#F23645", lineWidth: 2, lineStyle: 2, title: "SL" }));
+          }
+          if (t.take_profit_price != null) {
+            hasTradeSlTp = true;
+            priceLines.push(candleSeries.createPriceLine({ price: Number(t.take_profit_price), color: "#26A69A", lineWidth: 2, lineStyle: 2, title: "TP" }));
+          }
+        } catch {}
+      });
+
+      if (latestPendingSignal && latestPendingSignal.symbol === curSym) {
+        const s = latestPendingSignal;
+        hasTradeSlTp = true;
+        try {
+          priceLines.push(
+            candleSeries.createPriceLine({ price: Number(s.entry), color: "#2979FF", lineWidth: 1, lineStyle: 2, title: "Entry" }),
+            candleSeries.createPriceLine({ price: Number(s.stop_loss), color: "#F23645", lineWidth: 2, lineStyle: 0, title: "SL" }),
+            candleSeries.createPriceLine({ price: Number(s.tp2 || s.tp1), color: "#26A69A", lineWidth: 2, lineStyle: 0, title: "TP" })
+          );
+        } catch {}
+      }
+
+      if (!hasTradeSlTp && bars.length >= 15) {
+        const lastPx = Number(bars[bars.length - 1].close);
+        let atr = (latestAnalysis && latestAnalysis.symbol === curSym && latestAnalysis.m5_atr != null)
+          ? Number(latestAnalysis.m5_atr) : 0;
+        if (!Number.isFinite(atr) || atr <= 0) {
+          let sum = 0;
+          const tail = bars.slice(-14);
+          tail.forEach(b => { sum += Math.abs(Number(b.high) - Number(b.low)); });
+          atr = sum / tail.length;
+        }
+        if (Number.isFinite(lastPx) && lastPx > 0 && Number.isFinite(atr) && atr > 0) {
+          const ana = (latestAnalysis && latestAnalysis.symbol === curSym) ? latestAnalysis : null;
+          const h1b = String((ana && ana.h1_bias) || "NEUTRAL").toUpperCase();
+          const h4b = String((ana && ana.h4_bias) || "NEUTRAL").toUpperCase();
+          const indV = String((ana && ana.indicators && ana.indicators.verdict) || "").toUpperCase();
+          const dir = (h1b === "LONG" || h1b === "SHORT")
+            ? h1b : ((h4b === "LONG" || h4b === "SHORT") ? h4b : (indV.includes("SELL") ? "SHORT" : "LONG"));
+          const rr = Number(latestTargetRr || 2.0);
+          const slDist = atr * 1.5;
+          const tpDist = slDist * rr;
+          const estSl = dir === "SHORT" ? (lastPx + slDist) : (lastPx - slDist);
+          const estTp = dir === "SHORT" ? (lastPx - tpDist) : (lastPx + tpDist);
+          try {
+            priceLines.push(
+              candleSeries.createPriceLine({ price: estSl, color: "rgba(242,54,69,0.85)", lineWidth: 1, lineStyle: 2, title: `Est. SL` }),
+              candleSeries.createPriceLine({ price: estTp, color: "rgba(38,166,154,0.85)", lineWidth: 1, lineStyle: 2, title: `Est. TP (1:${rr})` })
+            );
+          } catch {}
+        }
+      }
     }
 
     function redrawIndicators() {
@@ -377,8 +442,21 @@
 
     async function pollAnalysis() {
       try {
-        const resp = await fetch(`/api/live/analysis?symbol=${encodeURIComponent(curSym)}`);
-        if (!resp.ok) return;
+        const [resp, trResp, stResp] = await Promise.all([
+          fetch(`/api/live/analysis?symbol=${encodeURIComponent(curSym)}`),
+          fetch(`/api/deriv/trades`).catch(() => null),
+          fetch(`/api/state`).catch(() => null),
+        ]);
+        if (trResp && trResp.ok) {
+          const td = await trResp.json();
+          latestOpenTrades = td.open_trades || [];
+        }
+        if (stResp && stResp.ok) {
+          const sd = await stResp.json();
+          latestPendingSignal = sd.pending_signal || null;
+          if (sd.risk_shield && sd.risk_shield.target_rr) latestTargetRr = Number(sd.risk_shield.target_rr);
+        }
+        if (!resp.ok) { redrawZones(); return; }
         latestAnalysis = await resp.json();
         setBiasBadge("bH4", "4H", latestAnalysis.h4_bias);
         setBiasBadge("bH1", "1H", latestAnalysis.h1_bias);

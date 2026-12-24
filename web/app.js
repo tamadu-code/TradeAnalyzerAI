@@ -238,10 +238,7 @@ function setView(viewName) {
     ensureTvChart();
     if (tvChart) {
       requestAnimationFrame(() => {
-        const el = document.getElementById("tvChartContainer");
-        if (el && el.clientWidth > 0) {
-          tvChart.applyOptions({ width: el.clientWidth, height: el.clientHeight });
-        }
+        resizeWebCharts();
       });
     }
     if (!liveWs) connectLiveChart(currentSymbol, currentTf);
@@ -360,6 +357,53 @@ function applyWebStrategyIndicators(primaryStrat, secondaryStrat, force = false)
   updateSignalPriceLines();
 }
 
+let refreshLiveTelemetryFn = () => {};
+
+function updateChartFooterSummary(analysisOverride) {
+  const chartSummary = document.getElementById("chartBotSummary");
+  if (!chartSummary) return;
+  const s = latestState && latestState.pending_signal;
+  if (s && s.symbol === currentSymbol && String(s.status || "").toUpperCase() === "PENDING") {
+    const dec = symbolDecimals(s.symbol);
+    chartSummary.innerHTML = `<strong>${s.direction === "LONG" ? "BUY" : "SELL"} ${friendlySymbol(s.symbol)}</strong> (${s.score}%) · Entry ${Number(s.entry).toFixed(dec)}`;
+    return;
+  }
+  const ana = analysisOverride || (latestAnalysis && latestAnalysis.symbol === currentSymbol ? latestAnalysis : null);
+  const sc = latestScanners && latestScanners[currentSymbol];
+  const symName = friendlySymbol(currentSymbol);
+  const h4 = String((ana && ana.h4_bias) || (sc && sc.h4_bias) || "NEUTRAL").toUpperCase();
+  const h1 = String((ana && ana.h1_bias) || (sc && sc.h1_bias) || "NEUTRAL").toUpperCase();
+  const h4Lbl = h4 === "LONG" ? "UP" : (h4 === "SHORT" ? "DOWN" : "FLAT");
+  const h1Lbl = h1 === "LONG" ? "UP" : (h1 === "SHORT" ? "DOWN" : "FLAT");
+  const ind = ana && ana.indicators;
+  const indPart = ind && ind.verdict ? ` · ${ind.verdict}` : "";
+  if (latestState && latestState.emergency_stop) {
+    chartSummary.innerHTML = `<strong>${symName}</strong> · Emergency Stop ON (Bot Paused)`;
+    return;
+  }
+  chartSummary.innerHTML = `<strong>${symName}</strong> · 4H: ${h4Lbl} · 1H: ${h1Lbl}${indPart} · Scanning for clean setup`;
+}
+
+function resizeWebCharts() {
+  const mainEl = document.getElementById("tvChartContainer");
+  const oscEl = document.getElementById("oscChartContainer");
+  const showOsc = Boolean(showRsi || showMacd);
+  if (tvChart && mainEl) {
+    const w = Math.max(200, Math.floor(mainEl.clientWidth || 0));
+    const h = Math.max(160, Math.floor(mainEl.clientHeight || 0));
+    if (w > 0 && h > 0) {
+      try { tvChart.resize(w, h); } catch { /* ignore */ }
+    }
+  }
+  if (oscChart && oscEl && showOsc) {
+    const w = Math.max(200, Math.floor(oscEl.clientWidth || (mainEl ? mainEl.clientWidth : 0)));
+    const h = Math.max(80, Math.floor(oscEl.clientHeight || 110));
+    if (w > 0 && h > 0) {
+      try { oscChart.resize(w, h); } catch { /* ignore */ }
+    }
+  }
+}
+
 function selectChartSymbol(sym) {
   currentSymbol = sym;
   webIndManualOverride = false;
@@ -372,6 +416,8 @@ function selectChartSymbol(sym) {
   if (sc && sc.strategy) {
     applyWebStrategyIndicators(sc.strategy, sc.secondary_strategy, true);
   }
+  updateChartFooterSummary(null);
+  refreshLiveTelemetryFn();
 }
 
 function ensureTvChart() {
@@ -399,7 +445,7 @@ function ensureTvChart() {
     kineticScroll: { touch: true, mouse: true },
     handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
     handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
-    rightPriceScale: { borderColor: isLight ? "#E1E5EC" : "#232A38" },
+    rightPriceScale: { borderColor: isLight ? "#E1E5EC" : "#232A38", minimumWidth: 74 },
     timeScale: {
       borderColor: isLight ? "#E1E5EC" : "#232A38",
       timeVisible: true,
@@ -433,7 +479,7 @@ function ensureTvChart() {
         vertLines: { color: isLight ? "rgba(15,23,42,0.06)" : "rgba(255,255,255,0.06)", style: 3 },
         horzLines: { color: isLight ? "rgba(15,23,42,0.06)" : "rgba(255,255,255,0.06)", style: 3 },
       },
-      rightPriceScale: { borderColor: isLight ? "#E1E5EC" : "#232A38" },
+      rightPriceScale: { borderColor: isLight ? "#E1E5EC" : "#232A38", minimumWidth: 74 },
       timeScale: { visible: false },
     });
     tvChart.timeScale().subscribeVisibleLogicalRangeChange(r => {
@@ -442,6 +488,7 @@ function ensureTvChart() {
       }
     });
   }
+  setTimeout(resizeWebCharts, 60);
 }
 
 function snapChartBarTime(epoch) {
@@ -471,6 +518,7 @@ function updateIndicatorOverlays() {
   }
   const oscEl = document.getElementById("oscChartContainer");
   if (oscEl) oscEl.style.display = (showRsi || showMacd) ? "block" : "none";
+  resizeWebCharts();
   if (!chartBars.length) return;
 
   const I = window.TTAIndicators;
@@ -533,6 +581,7 @@ function updateIndicatorOverlays() {
     try { tvChart.timeScale().setVisibleLogicalRange(prevRange); } catch { /* ignore */ }
     if (oscChart && (showRsi || showMacd)) { try { oscChart.timeScale().setVisibleLogicalRange(prevRange); } catch { /* ignore */ } }
   }
+  setTimeout(resizeWebCharts, 40);
 }
 
 function updateOhlcHud(candle, precision) {
@@ -616,6 +665,7 @@ function updateSignalPriceLines() {
     }
   }
 
+  let hasTradeSlTp = false;
   (latestOpenTrades || [])
     .filter(t => t.symbol === currentSymbol)
     .forEach(t => {
@@ -629,21 +679,57 @@ function updateSignalPriceLines() {
         }));
       }
       if (t.stop_loss_price != null) {
-        priceLines.push(candleSeries.createPriceLine({ price: t.stop_loss_price, color: "#F23645", lineWidth: 1, lineStyle: 2, title: "SL" }));
+        hasTradeSlTp = true;
+        priceLines.push(candleSeries.createPriceLine({ price: t.stop_loss_price, color: "#F23645", lineWidth: 2, lineStyle: 2, title: "SL" }));
       }
       if (t.take_profit_price != null) {
-        priceLines.push(candleSeries.createPriceLine({ price: t.take_profit_price, color: "#26A69A", lineWidth: 1, lineStyle: 2, title: "TP" }));
+        hasTradeSlTp = true;
+        priceLines.push(candleSeries.createPriceLine({ price: t.take_profit_price, color: "#26A69A", lineWidth: 2, lineStyle: 2, title: "TP" }));
       }
     });
 
   if (latestState && latestState.pending_signal && latestState.pending_signal.symbol === currentSymbol) {
     const s = latestState.pending_signal;
+    hasTradeSlTp = true;
     priceLines.push(
       candleSeries.createPriceLine({ price: s.entry, color: "#2979FF", lineWidth: 1, lineStyle: 2, title: "Entry" }),
-      candleSeries.createPriceLine({ price: s.stop_loss, color: "#F23645", lineWidth: 1, lineStyle: 0, title: "SL" }),
+      candleSeries.createPriceLine({ price: s.stop_loss, color: "#F23645", lineWidth: 2, lineStyle: 0, title: "SL" }),
       candleSeries.createPriceLine({ price: s.tp1, color: "#26A69A", lineWidth: 1, lineStyle: 2, title: "TP1" }),
       candleSeries.createPriceLine({ price: s.tp2, color: "#26A69A", lineWidth: 2, lineStyle: 0, title: "TP2" })
     );
+  }
+
+  // Always show projected Stop Loss & Take Profit reference lines when no live trade is open on this symbol
+  if (!hasTradeSlTp && chartBars.length >= 15) {
+    const lastPx = Number(chartBars[chartBars.length - 1].close);
+    let atr = (latestAnalysis && latestAnalysis.symbol === currentSymbol && latestAnalysis.m5_atr != null)
+      ? Number(latestAnalysis.m5_atr)
+      : 0;
+    if (!Number.isFinite(atr) || atr <= 0) {
+      let sum = 0;
+      const tail = chartBars.slice(-14);
+      tail.forEach(b => { sum += Math.abs(Number(b.high) - Number(b.low)); });
+      atr = sum / tail.length;
+    }
+    if (Number.isFinite(lastPx) && lastPx > 0 && Number.isFinite(atr) && atr > 0) {
+      const ana = (latestAnalysis && latestAnalysis.symbol === currentSymbol) ? latestAnalysis : null;
+      const sc = latestScanners && latestScanners[currentSymbol];
+      const h1b = String((ana && ana.h1_bias) || (sc && sc.h1_bias) || "NEUTRAL").toUpperCase();
+      const h4b = String((ana && ana.h4_bias) || (sc && sc.h4_bias) || "NEUTRAL").toUpperCase();
+      const indV = String((ana && ana.indicators && ana.indicators.verdict) || "").toUpperCase();
+      const dir = (h1b === "LONG" || h1b === "SHORT")
+        ? h1b
+        : ((h4b === "LONG" || h4b === "SHORT") ? h4b : (indV.includes("SELL") ? "SHORT" : "LONG"));
+      const rr = Number((latestState && latestState.risk_shield && latestState.risk_shield.target_rr) || 2.0);
+      const slDist = atr * 1.5;
+      const tpDist = slDist * rr;
+      const estSl = dir === "SHORT" ? (lastPx + slDist) : (lastPx - slDist);
+      const estTp = dir === "SHORT" ? (lastPx - tpDist) : (lastPx + tpDist);
+      priceLines.push(
+        candleSeries.createPriceLine({ price: estSl, color: "rgba(242, 54, 69, 0.85)", lineWidth: 1, lineStyle: 2, title: `Est. SL (${dir === "SHORT" ? "SELL" : "BUY"})` }),
+        candleSeries.createPriceLine({ price: estTp, color: "rgba(38, 166, 154, 0.85)", lineWidth: 1, lineStyle: 2, title: `Est. TP (1:${rr})` })
+      );
+    }
   }
 }
 
@@ -678,8 +764,11 @@ function connectLiveChart(symbol, timeframe) {
         if (currentSymbol !== symbol || currentTf !== timeframe) return;
         if (badge && !badge.classList.contains("connected") && d.candles && d.candles.length) {
           const bars = d.candles.map(c => ({ time: c.epoch, open: c.open, high: c.high, low: c.low, close: c.close }));
+          chartBars = bars;
           candleSeries.setData(bars);
           tvChart.timeScale().fitContent();
+          updateSignalPriceLines();
+          updateIndicatorOverlays();
           const last = bars[bars.length - 1];
           if (last) {
             lastPrices[symbol] = last.close;
@@ -739,7 +828,10 @@ function connectLiveChart(symbol, timeframe) {
       try { candleSeries.update(c); } catch { /* ignore */ }
       if (!chartBars.length || isNewBar) chartBars.push(c);
       else chartBars[chartBars.length - 1] = c;
-      if (isNewBar) updateIndicatorOverlays();
+      if (isNewBar) {
+        updateSignalPriceLines();
+        updateIndicatorOverlays();
+      }
       lastPrices[symbol] = c.close;
       if (priceEl) priceEl.textContent = msg.candle.close.toFixed(precision);
       updateOhlcHud(msg.candle, precision);
@@ -970,9 +1062,7 @@ function renderState(state) {
     document.getElementById("sigTP1").textContent = Number(s.tp1).toFixed(dec);
     document.getElementById("sigTP2").textContent = Number(s.tp2).toFixed(dec);
     document.getElementById("sigVerdict").textContent = s.supervisor_verdict;
-    if (chartSummary) {
-      chartSummary.innerHTML = `<strong>${s.direction === "LONG" ? "BUY" : "SELL"} ${friendlySymbol(s.symbol)}</strong> (${s.score}%) · Entry ${Number(s.entry).toFixed(dec)}`;
-    }
+    updateChartFooterSummary();
     btnApprove.disabled = s.status !== "PENDING";
     btnVeto.disabled = s.status !== "PENDING";
   } else {
@@ -990,7 +1080,7 @@ function renderState(state) {
           ? "Auto-Trade ON — scanning live candles for high-confidence setups."
           : "Ask Me First ON — waiting for your approval before executing.");
     document.getElementById("sigVerdict").textContent = verdictTxt;
-    if (chartSummary) chartSummary.textContent = verdictTxt;
+    updateChartFooterSummary();
     btnApprove.disabled = true;
     btnVeto.disabled = true;
   }
@@ -2525,6 +2615,7 @@ async function init() {
         latestScanners = live.scanners;
         renderQuotesList();
       }
+      updateChartFooterSummary(analysis);
       updateSignalPriceLines();
 
       if (live.running && live.warmed_up) {
@@ -2551,12 +2642,14 @@ async function init() {
     } catch { /* ignore transient poll errors */ }
   };
 
+  refreshLiveTelemetryFn = refreshLiveTelemetry;
   refreshLiveTelemetry();
   loadDerivTrades(false);
   setInterval(refreshLiveTelemetry, 10000);
   setInterval(() => loadDerivTrades(false), 15000);
 
   window.addEventListener("resize", () => {
+    resizeWebCharts();
     if (allReports.length) renderSelectedReport();
   });
 }
