@@ -675,10 +675,21 @@ function updateSignalPriceLines() {
           color: "#2979FF",
           lineWidth: 1,
           lineStyle: 2,
-          title: `${t.contract_type === "MULTUP" ? "buy" : "sell"} #${t.contract_id} (${t.profit >= 0 ? "+" : ""}$${t.profit.toFixed(2)})`,
+          title: `Entry ${t.contract_type === "MULTUP" ? "BUY" : "SELL"} (${t.profit >= 0 ? "+" : ""}$${t.profit.toFixed(2)})`,
         }));
       }
-      if (t.stop_loss_price != null) {
+      if (t.trailing_active && t.trailing_stop_price != null) {
+        hasTradeSlTp = true;
+        const flUsd = Number(t.trailing_floor_usd || 0);
+        const lockedPos = flUsd > 0;
+        priceLines.push(candleSeries.createPriceLine({
+          price: Number(t.trailing_stop_price),
+          color: lockedPos ? "#10B981" : "#F59E0B",
+          lineWidth: 2,
+          lineStyle: 0,
+          title: lockedPos ? `SL Locked (+$${flUsd.toFixed(2)})` : "SL Break-Even ($0)",
+        }));
+      } else if (t.stop_loss_price != null) {
         hasTradeSlTp = true;
         priceLines.push(candleSeries.createPriceLine({ price: t.stop_loss_price, color: "#F23645", lineWidth: 2, lineStyle: 2, title: "SL" }));
       }

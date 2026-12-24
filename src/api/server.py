@@ -777,7 +777,7 @@ async def _auto_execute_demo(
             )
         else:
             owner_risk_pct, owner_risk_mode, owner_risk_usd, owner_target_rr = _get_owner_risk_prefs()
-            live_book = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=30.0, profit_table_ttl=60.0)
+            live_book = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=120.0, profit_table_ttl=90.0)
             closed_list = live_book.get("closed_trades", [])
             sync_closed_demo_trades(closed_list)
             if LEARNER.dna_recorder.finalize_closed_trades(closed_list) > 0:
@@ -879,7 +879,7 @@ async def _auto_execute_demo(
                 )
                 if target_acc and str(target_acc.get("account_type", "")).lower() == "demo":
                     f_bal = float(target_acc.get("balance", 0.0))
-                    f_book = await f_exec.get_demo_trades(limit=10, portfolio_ttl=30.0, profit_table_ttl=60.0)
+                    f_book = await f_exec.get_demo_trades(limit=10, portfolio_ttl=120.0, profit_table_ttl=90.0)
                     f_risk_pct = min(1.0, max(0.25, float(friend.get("risk_pct", 0.5))))
                     f_risk_mode = str(friend.get("risk_mode") or "pct")
                     f_risk_usd = float(friend.get("risk_usd") or 0.0)
@@ -1149,7 +1149,7 @@ async def _run_full_learning_cycle(refresh_candles: bool = True) -> dict[str, An
             cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
             symbols = list(LIVE_SYMBOL_PROFILES.keys())
             try:
-                live_book = await EXECUTOR.get_demo_trades(limit=50, portfolio_ttl=60.0, profit_table_ttl=60.0)
+                live_book = await EXECUTOR.get_demo_trades(limit=50, portfolio_ttl=120.0, profit_table_ttl=90.0)
                 sync_closed_demo_trades(live_book.get("closed_trades", []))
             except Exception as exc:
                 logger.warning("Closed demo trade sync skipped during learning cycle: %s", exc)
@@ -1312,11 +1312,46 @@ def _effective_peak_r(cid_int: int, cur_r: float, stake: float) -> float:
     return max(mem_peak, dna_peak, cur_r, 0.0)
 
 
+def _compute_trailing_stop_price(tr: dict[str, Any], floor_usd: float | None) -> float | None:
+    """Compute the exact chart price where the engaged Trailing Stop / Break-Even floor sits."""
+    if floor_usd is None:
+        return None
+    try:
+        cur_spot = float(tr["current_spot"]) if tr.get("current_spot") is not None else None
+        entry_spot = float(tr["entry_spot"]) if tr.get("entry_spot") is not None else None
+        sl_px = float(tr["stop_loss_price"]) if tr.get("stop_loss_price") is not None else None
+        tp_px = float(tr["take_profit_price"]) if tr.get("take_profit_price") is not None else None
+        stake = abs(float(tr.get("buy_price") or 0.0))
+        sl_usd = abs(float(tr.get("stop_loss_usd") if tr.get("stop_loss_usd") is not None else stake))
+        tp_usd = abs(float(tr.get("take_profit_usd") or 0.0))
+        profit = float(tr.get("profit", 0.0) or 0.0)
+
+        slope: float | None = None
+        if sl_px is not None and tp_px is not None and (tp_usd + sl_usd) > 0.01:
+            slope = (tp_px - sl_px) / (tp_usd + sl_usd)
+        elif cur_spot is not None and entry_spot is not None and abs(profit) > 1.0:
+            slope = (cur_spot - entry_spot) / profit
+
+        if slope is None or slope == 0.0:
+            return None
+
+        if cur_spot is not None:
+            px = cur_spot + (float(floor_usd) - profit) * slope
+        elif sl_px is not None:
+            px = sl_px + (float(floor_usd) + sl_usd) * slope
+        else:
+            return None
+
+        return round(px, 6) if px > 0.0 else None
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
 def _enrich_open_trades_with_trailing(
     open_trades: list[dict[str, Any]],
     default_rr: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Attach live Trailing Stop peak, locked profit floor & Momentum Guard state to every open position."""
+    """Attach live Trailing Stop peak, locked profit floor, moving SL price & Momentum Guard state."""
     eff_default_rr = float(default_rr) if default_rr is not None else _get_owner_risk_prefs()[3]
     out: list[dict[str, Any]] = []
     for tr in open_trades:
@@ -1329,13 +1364,15 @@ def _enrich_open_trades_with_trailing(
         floor_r = compute_trailing_floor_r(peak_r)
         pos_rr = _position_target_rr(item, eff_default_rr)
         watch_r = round(max(0.70, pos_rr * 0.375), 2)
+        floor_usd = round(floor_r * stake, 2) if floor_r is not None else None
         item["trailing_active"] = floor_r is not None
         item["trailing_arm_r"] = 0.55
         item["momentum_guard_r"] = watch_r
         item["momentum_guard_active"] = peak_r >= watch_r
         item["trailing_peak_usd"] = round(peak_r * stake, 2)
         item["trailing_floor_r"] = floor_r
-        item["trailing_floor_usd"] = round(floor_r * stake, 2) if floor_r is not None else None
+        item["trailing_floor_usd"] = floor_usd
+        item["trailing_stop_price"] = _compute_trailing_stop_price(item, floor_usd)
         out.append(item)
     return out
 
@@ -1468,7 +1505,7 @@ async def _profit_lock_watcher() -> None:
                 continue
 
             await EXECUTOR.keepalive_ping(idle_seconds=20.0)
-            book = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=60.0, profit_table_ttl=60.0)
+            book = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=120.0, profit_table_ttl=90.0)
             open_trades = book.get("open_trades", [])
             closed_trades = book.get("closed_trades", [])
             sync_closed_demo_trades(closed_trades)
@@ -1616,6 +1653,28 @@ async def lifespan(_app: FastAPI):
         sc = _build_scanner_for_symbol(sym, strategy, cfg, overrides)
         sc.start()
         SCANNERS[sym] = sc
+    # Seed EXECUTOR with any open trades recorded in persisted trade_dna.json so
+    # proposal_open_contract tracks them immediately even if Deriv rate-limits `portfolio` on boot.
+    try:
+        cutoff_ep = int(time.time()) - 72 * 3600
+        open_seeds = []
+        for r in LEARNER.dna_recorder.records.values():
+            if not r.get("closed") and int(r.get("entry_epoch", 0) or 0) >= cutoff_ep:
+                open_seeds.append(
+                    {
+                        "contract_id": r.get("contract_id"),
+                        "symbol": r.get("symbol"),
+                        "contract_type": "MULTUP" if str(r.get("direction", "")).upper() == "LONG" else "MULTDOWN",
+                        "buy_price": r.get("stake_usd", 0.0),
+                        "purchase_time": r.get("entry_epoch", 0),
+                    }
+                )
+        if open_seeds:
+            EXECUTOR.seed_open_contracts(open_seeds)
+            logger.info("Seeded %d unclosed trade(s) from trade_dna.json into EXECUTOR.", len(open_seeds))
+    except Exception as exc:
+        logger.warning("Could not seed open contracts from trade_dna.json: %s", exc)
+
     asyncio.create_task(EXECUTOR.warmup())
     asyncio.create_task(_register_telegram_webhook())
     _LEARN_TASK = asyncio.create_task(_periodic_autonomous_learning(), name="autonomous-learner")
@@ -2387,7 +2446,7 @@ async def _execute_pending_signal_for_user(
 
     if user.get("role") == "owner":
         owner_risk_pct, owner_risk_mode, owner_risk_usd, owner_target_rr = _get_owner_risk_prefs()
-        live_book = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=30.0, profit_table_ttl=60.0)
+        live_book = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=120.0, profit_table_ttl=90.0)
         allow_real = STATE.trading_account_mode == "real"
         owner_acc = _get_owner_deriv_client().get_active_account(
             account_mode=STATE.trading_account_mode, allow_real=allow_real
@@ -2459,7 +2518,7 @@ async def _execute_pending_signal_for_user(
     if not target_acc or str(target_acc.get("account_type", "")).lower() != "demo":
         raise HTTPException(status_code=400, detail="Deriv Demo account not found or disconnected.")
     f_bal = float(target_acc.get("balance", 0.0))
-    f_book = await f_exec.get_demo_trades(limit=10, portfolio_ttl=30.0, profit_table_ttl=60.0)
+    f_book = await f_exec.get_demo_trades(limit=10, portfolio_ttl=120.0, profit_table_ttl=90.0)
     f_risk_pct = min(1.0, max(0.25, float(user.get("risk_pct", 0.5))))
     f_risk_mode = str(user.get("risk_mode") or "pct")
     f_risk_usd = float(user.get("risk_usd") or 0.0)
@@ -2809,7 +2868,7 @@ async def get_my_deriv_trades(request: Request, refresh: bool = False) -> dict[s
         user["id"], creds["deriv_pat"], creds["deriv_app_id"], account_mode=creds["account_mode"]
     )
     try:
-        ttl = 25.0 if refresh else 60.0
+        ttl = 60.0 if refresh else 120.0
         data = await f_exec.get_demo_trades(limit=25, portfolio_ttl=ttl, profit_table_ttl=ttl)
         f_rr = round(max(1.5, min(4.0, float(user.get("target_rr") or 2.0))), 2)
         data["open_trades"] = _enrich_open_trades_with_trailing(data.get("open_trades", []), default_rr=f_rr)
@@ -2880,7 +2939,7 @@ async def get_deriv_demo_trades(refresh: bool = False) -> dict[str, Any]:
         return cached
 
     try:
-        ttl = 25.0 if refresh else 60.0
+        ttl = 60.0 if refresh else 120.0
         data = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=ttl, profit_table_ttl=ttl)
         closed_raw = data.get("closed_trades", [])
         sync_closed_demo_trades(closed_raw)

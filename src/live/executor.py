@@ -102,6 +102,7 @@ class DerivDemoExecutor:
         self.allow_real = bool(allow_real)
         self._ws: websockets.ClientConnection | None = None
         self._lock = asyncio.Lock()
+        self._trades_lock = asyncio.Lock()
         self._demo_account: dict[str, Any] | None = None
         self._req_seq: int = 0
         self._last_rpc_ts: float = 0.0
@@ -112,6 +113,32 @@ class DerivDemoExecutor:
         self._cached_closed_trades: list[dict[str, Any]] = []
         self._last_profit_table_ts: float = 0.0
         self._profit_table_backoff_until: float = 0.0
+
+    def seed_open_contracts(self, contracts: list[dict[str, Any]]) -> None:
+        """Seed known open contract stubs (e.g., from persisted trade DNA) on startup so
+        `proposal_open_contract` can monitor open trades immediately even if `portfolio` is rate-limited."""
+        existing = {int(c.get("contract_id", -1)) for c in self._cached_portfolio_contracts if c.get("contract_id") is not None}
+        for c in contracts:
+            cid = c.get("contract_id")
+            if cid is None:
+                continue
+            try:
+                cid_int = int(cid)
+            except (TypeError, ValueError):
+                continue
+            if cid_int in existing:
+                continue
+            existing.add(cid_int)
+            self._cached_portfolio_contracts.append(
+                {
+                    "contract_id": cid_int,
+                    "symbol": str(c.get("symbol") or "—"),
+                    "contract_type": str(c.get("contract_type") or "—"),
+                    "buy_price": float(c.get("buy_price", 0.0) or 0.0),
+                    "purchase_time": int(c.get("purchase_time", 0) or 0),
+                    "currency": str(c.get("currency") or "USD"),
+                }
+            )
 
     def invalidate_caches(self) -> None:
         """Force fresh portfolio and profit-table sync on next read (respecting rate-limit backoff)."""
@@ -380,134 +407,139 @@ class DerivDemoExecutor:
         self,
         limit: int = 25,
         *,
-        portfolio_ttl: float = 60.0,
-        profit_table_ttl: float = 60.0,
+        portfolio_ttl: float = 120.0,
+        profit_table_ttl: float = 90.0,
         force_portfolio: bool = False,
         force_profit_table: bool = False,
     ) -> dict[str, Any]:
         """Fetch live open P&L and closed history while strictly respecting Deriv's `portfolio` rate limit.
 
-        `portfolio` and `profit_table` are refreshed at most once per TTL (default 60s) or on explicit
-        open/close events, while live P&L for known open contracts is refreshed every cycle via lightweight
-        `proposal_open_contract` calls (which also immediately detect when Deriv closes a contract).
+        Uses a single-flight lock (`_trades_lock`) so concurrent callers (web, mobile, 5s watcher, trade
+        execution) never fire duplicate `portfolio` calls. `portfolio` is refreshed at most once per TTL
+        (minimum 60s, default 120s) while live P&L for known open contracts is refreshed via lightweight
+        `proposal_open_contract` calls. Rate-limit responses NEVER abort trade execution.
         """
-        demo = self._get_cached_demo()
-        now = time.time()
+        async with self._trades_lock:
+            demo = self._get_cached_demo()
+            now = time.time()
 
-        # 1. Refresh `portfolio` only when stale (or forced) and not in rate-limit backoff
-        need_portfolio = (
-            force_portfolio
-            or self._last_portfolio_ts == 0.0
-            or (now - self._last_portfolio_ts) >= max(15.0, float(portfolio_ttl))
-        )
-        if need_portfolio and now >= self._portfolio_backoff_until:
-            port_resp = await self._rpc({"portfolio": 1})
-            if "error" in port_resp:
-                msg = str(port_resp["error"].get("message", "Unknown portfolio error"))
-                code = str(port_resp["error"].get("code", ""))
-                if "rate limit" in msg.lower() or code == "RateLimit":
-                    self._portfolio_backoff_until = now + 65.0
-                    logger.warning("Deriv `portfolio` rate-limited; backing off 65s and using cached contract IDs.")
-                    if self._last_portfolio_ts == 0.0 and not self._cached_portfolio_contracts:
+            # 1. Refresh `portfolio` only when stale (or forced) and not in rate-limit backoff
+            min_port_ttl = max(60.0, float(portfolio_ttl))
+            need_portfolio = (
+                force_portfolio
+                or self._last_portfolio_ts == 0.0
+                or (now - self._last_portfolio_ts) >= min_port_ttl
+            )
+            if need_portfolio and now >= self._portfolio_backoff_until:
+                port_resp = await self._rpc({"portfolio": 1})
+                if "error" in port_resp:
+                    msg = str(port_resp["error"].get("message", "Unknown portfolio error"))
+                    code = str(port_resp["error"].get("code", ""))
+                    if "rate limit" in msg.lower() or code == "RateLimit":
+                        self._portfolio_backoff_until = now + 90.0
+                        logger.warning(
+                            "Deriv `portfolio` rate-limited; backing off 90s and continuing with %d cached contract(s).",
+                            len(self._cached_portfolio_contracts),
+                        )
+                    else:
                         raise RuntimeError(f"Deriv Portfolio Error: {msg}")
                 else:
-                    raise RuntimeError(f"Deriv Portfolio Error: {msg}")
-            else:
-                self._cached_portfolio_contracts = list(port_resp.get("portfolio", {}).get("contracts", []))
-                self._last_portfolio_ts = now
+                    self._cached_portfolio_contracts = list(port_resp.get("portfolio", {}).get("contracts", []))
+                    self._last_portfolio_ts = now
 
-        contracts = list(self._cached_portfolio_contracts)
+            contracts = list(self._cached_portfolio_contracts)
 
-        # 2. Poll lightweight `proposal_open_contract` for each open contract (fast, real-time P&L)
-        open_trades: list[dict[str, Any]] = []
-        still_open_stubs: list[dict[str, Any]] = []
-        detected_close = False
-        for c in contracts:
-            cid = c.get("contract_id")
-            detail: dict[str, Any] = {}
-            if cid is not None:
-                poc = await self._rpc({"proposal_open_contract": 1, "contract_id": int(cid)})
-                if "error" in poc:
-                    err_msg = str(poc["error"].get("message", ""))
-                    if "rate limit" in err_msg.lower():
-                        logger.warning("Deriv `proposal_open_contract` rate-limited for #%s", cid)
-                        still_open_stubs.append(c)
-                        continue
-                detail = poc.get("proposal_open_contract", {}) or {}
+            # 2. Poll lightweight `proposal_open_contract` for each open contract (fast, real-time P&L)
+            open_trades: list[dict[str, Any]] = []
+            still_open_stubs: list[dict[str, Any]] = []
+            detected_close = False
+            for c in contracts:
+                cid = c.get("contract_id")
+                detail: dict[str, Any] = {}
+                if cid is not None:
+                    poc = await self._rpc({"proposal_open_contract": 1, "contract_id": int(cid)})
+                    if "error" in poc:
+                        err_msg = str(poc["error"].get("message", ""))
+                        if "rate limit" in err_msg.lower():
+                            logger.warning("Deriv `proposal_open_contract` rate-limited for #%s", cid)
+                            still_open_stubs.append(c)
+                            continue
+                    detail = poc.get("proposal_open_contract", {}) or {}
 
-            # Detect immediately if Deriv closed the trade via SL/TP since last `portfolio` sync
-            status_str = str(detail.get("status", "")).lower()
-            if bool(detail.get("is_sold")) or status_str in ("won", "lost", "sold"):
-                detected_close = True
-                continue
+                # Detect immediately if Deriv closed the trade via SL/TP since last `portfolio` sync
+                status_str = str(detail.get("status", "")).lower()
+                if bool(detail.get("is_sold")) or status_str in ("won", "lost", "sold"):
+                    detected_close = True
+                    continue
 
-            still_open_stubs.append(c)
-            limit_ord = detail.get("limit_order") or {}
-            sl_info = limit_ord.get("stop_loss") or {}
-            tp_info = limit_ord.get("take_profit") or {}
-            open_trades.append(
-                {
-                    "contract_id": cid,
-                    "symbol": detail.get("underlying_symbol") or detail.get("underlying") or c.get("symbol") or "—",
-                    "contract_type": c.get("contract_type") or detail.get("contract_type") or "—",
-                    "buy_price": float(c.get("buy_price", detail.get("buy_price", 0.0)) or 0.0),
-                    "entry_spot": float(detail["entry_spot"]) if detail.get("entry_spot") is not None else None,
-                    "current_spot": float(detail["current_spot"]) if detail.get("current_spot") is not None else None,
-                    "stop_loss_price": float(sl_info["value"]) if sl_info.get("value") is not None else None,
-                    "take_profit_price": float(tp_info["value"]) if tp_info.get("value") is not None else None,
-                    "stop_loss_usd": sl_info.get("order_amount"),
-                    "take_profit_usd": tp_info.get("order_amount"),
-                    "profit": float(detail.get("profit", 0.0) or 0.0),
-                    "profit_percentage": float(detail.get("profit_percentage", 0.0) or 0.0),
-                    "purchase_time": int(c.get("purchase_time", detail.get("purchase_time", 0)) or 0),
-                    "currency": c.get("currency", demo["currency"]),
-                    "is_valid_to_sell": bool(detail.get("is_valid_to_sell", 1)),
-                }
-            )
-
-        if detected_close:
-            self._cached_portfolio_contracts = still_open_stubs
-
-        # 3. Refresh `profit_table` only when stale, forced, or when a contract just closed
-        need_pt = (
-            force_profit_table
-            or detected_close
-            or self._last_profit_table_ts == 0.0
-            or (now - self._last_profit_table_ts) >= max(15.0, float(profit_table_ttl))
-        )
-        if need_pt and now >= self._profit_table_backoff_until:
-            pt_resp = await self._rpc(
-                {"profit_table": 1, "description": 1, "limit": limit, "sort": "DESC"}
-            )
-            if "error" in pt_resp:
-                msg = str(pt_resp["error"].get("message", "Unknown profit_table error"))
-                code = str(pt_resp["error"].get("code", ""))
-                if "rate limit" in msg.lower() or code == "RateLimit":
-                    self._profit_table_backoff_until = now + 65.0
-                    logger.warning("Deriv `profit_table` rate-limited; backing off 65s.")
-                elif not self._cached_closed_trades:
-                    raise RuntimeError(f"Deriv Profit Table Error: {msg}")
-            else:
-                txs = pt_resp.get("profit_table", {}).get("transactions", [])
-                self._cached_closed_trades = [
+                still_open_stubs.append(c)
+                limit_ord = detail.get("limit_order") or {}
+                sl_info = limit_ord.get("stop_loss") or {}
+                tp_info = limit_ord.get("take_profit") or {}
+                open_trades.append(
                     {
-                        "contract_id": t.get("contract_id"),
-                        "shortcode": t.get("shortcode", "—"),
-                        "buy_price": float(t.get("buy_price", 0.0)),
-                        "sell_price": float(t.get("sell_price", 0.0)),
-                        "profit": round(float(t.get("sell_price", 0.0)) - float(t.get("buy_price", 0.0)), 2),
-                        "purchase_time": int(t.get("purchase_time", 0)),
-                        "sell_time": int(t.get("sell_time", 0)),
+                        "contract_id": cid,
+                        "symbol": detail.get("underlying_symbol") or detail.get("underlying") or c.get("symbol") or "—",
+                        "contract_type": c.get("contract_type") or detail.get("contract_type") or "—",
+                        "buy_price": float(c.get("buy_price", detail.get("buy_price", 0.0)) or 0.0),
+                        "entry_spot": float(detail["entry_spot"]) if detail.get("entry_spot") is not None else None,
+                        "current_spot": float(detail["current_spot"]) if detail.get("current_spot") is not None else None,
+                        "stop_loss_price": float(sl_info["value"]) if sl_info.get("value") is not None else None,
+                        "take_profit_price": float(tp_info["value"]) if tp_info.get("value") is not None else None,
+                        "stop_loss_usd": sl_info.get("order_amount"),
+                        "take_profit_usd": tp_info.get("order_amount"),
+                        "profit": float(detail.get("profit", 0.0) or 0.0),
+                        "profit_percentage": float(detail.get("profit_percentage", 0.0) or 0.0),
+                        "purchase_time": int(c.get("purchase_time", detail.get("purchase_time", 0)) or 0),
+                        "currency": c.get("currency", demo["currency"]),
+                        "is_valid_to_sell": bool(detail.get("is_valid_to_sell", 1)),
                     }
-                    for t in txs
-                ]
-                self._last_profit_table_ts = now
+                )
 
-        return {
-            "account_id": demo["account_id"],
-            "open_trades": open_trades,
-            "closed_trades": list(self._cached_closed_trades),
-        }
+            if detected_close:
+                self._cached_portfolio_contracts = still_open_stubs
+
+            # 3. Refresh `profit_table` only when stale, forced, or when a contract just closed
+            min_pt_ttl = max(45.0, float(profit_table_ttl))
+            need_pt = (
+                force_profit_table
+                or detected_close
+                or self._last_profit_table_ts == 0.0
+                or (now - self._last_profit_table_ts) >= min_pt_ttl
+            )
+            if need_pt and now >= self._profit_table_backoff_until:
+                pt_resp = await self._rpc(
+                    {"profit_table": 1, "description": 1, "limit": limit, "sort": "DESC"}
+                )
+                if "error" in pt_resp:
+                    msg = str(pt_resp["error"].get("message", "Unknown profit_table error"))
+                    code = str(pt_resp["error"].get("code", ""))
+                    if "rate limit" in msg.lower() or code == "RateLimit":
+                        self._profit_table_backoff_until = now + 90.0
+                        logger.warning("Deriv `profit_table` rate-limited; backing off 90s.")
+                    elif not self._cached_closed_trades:
+                        raise RuntimeError(f"Deriv Profit Table Error: {msg}")
+                else:
+                    txs = pt_resp.get("profit_table", {}).get("transactions", [])
+                    self._cached_closed_trades = [
+                        {
+                            "contract_id": t.get("contract_id"),
+                            "shortcode": t.get("shortcode", "—"),
+                            "buy_price": float(t.get("buy_price", 0.0)),
+                            "sell_price": float(t.get("sell_price", 0.0)),
+                            "profit": round(float(t.get("sell_price", 0.0)) - float(t.get("buy_price", 0.0)), 2),
+                            "purchase_time": int(t.get("purchase_time", 0)),
+                            "sell_time": int(t.get("sell_time", 0)),
+                        }
+                        for t in txs
+                    ]
+                    self._last_profit_table_ts = now
+
+            return {
+                "account_id": demo["account_id"],
+                "open_trades": open_trades,
+                "closed_trades": list(self._cached_closed_trades),
+            }
 
     async def close_demo_contract(self, contract_id: int) -> dict[str, Any]:
         """Close one open Demo contract over the persistent warm WebSocket (~150ms)."""
