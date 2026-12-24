@@ -550,6 +550,7 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "tp1_r": 1.0,
         "tp2_r": 2.0,
         "auto_trade_paused": True,
+        "paused_since_epoch": 1798127100,
     },
     "frxEURJPY": {
         "strategy": "mt5_trendline",
@@ -560,6 +561,7 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "tp1_r": 1.0,
         "tp2_r": 2.0,
         "auto_trade_paused": True,
+        "paused_since_epoch": 1798127100,
     },
     "frxXAUUSD": {
         "strategy": "h4_breakout_retest",
@@ -752,12 +754,13 @@ async def _auto_execute_demo(
         exp_ep = int(expires_epoch if expires_epoch is not None else (now_ep + ttl_sec))
         now_utc_hour = datetime.now(tz=timezone.utc).hour
         sc = SCANNERS.get(sig.symbol)
-        # Paused weak-backtest markets stay live for charts only — never auto-traded
-        if LIVE_SYMBOL_PROFILES.get(sig.symbol, {}).get("auto_trade_paused"):
+        # Paused markets stay monitored in background & auto-retested every 6h; never traded until AI reactivates
+        is_paused_sym, pause_reason = _is_symbol_paused(sig.symbol)
+        if is_paused_sym:
             if sc is not None:
-                sc._log_event("PAUSED MARKET", f"Skipped {sig.direction.value}: chart-only (paused by 6m backtest)")
+                sc._log_event("PAUSED MARKET", f"Skipped {sig.direction.value}: {pause_reason}")
             if STATE.pending_signal and STATE.pending_signal.get("symbol") == sig.symbol:
-                STATE.pending_signal["status"] = "PAUSED (Chart Only)"
+                STATE.pending_signal["status"] = "PAUSED (Monitoring Only)"
             return
         dna_ctx = sc.get_market_dna_context() if sc is not None else {"symbol": sig.symbol, "strategy": "unknown"}
         if sig.metadata and sig.metadata.get("ensemble_member"):
@@ -3522,15 +3525,52 @@ def set_mode(req: ModeSwitchRequest, request: Request) -> dict[str, Any]:
     return {"execution_mode": STATE.execution_mode}
 
 
+def _is_symbol_paused(symbol: str) -> tuple[bool, str | None]:
+    """Return (paused, reason) with smart AutoLearner auto-reactivation (Option A).
+
+    - Markets paused by baseline 6m backtest (e.g. EURJPY/GBPJPY) stay hidden & non-trading
+      until a fresh 6-hour AI Learner cycle proves a profitable strategy clearing strict gates
+      (active=True, OOS PF >= 1.25, OOS trades >= 8, OOS WR >= 42%).
+    - Any market auto-paused by AI Learner stays hidden & non-trading until AI Learner promotes it again.
+    """
+    prof = LEARNER.profiles.get(symbol)
+    cfg_entry = LIVE_SYMBOL_PROFILES.get(symbol, {})
+    if cfg_entry.get("auto_trade_paused"):
+        since_ep = int(cfg_entry.get("paused_since_epoch") or 0)
+        if prof is not None and prof.get("active") is True:
+            upd_ep = int(prof.get("updated_epoch") or 0)
+            oos_pf = float(prof.get("oos_pf") or 0.0)
+            oos_trades = int(prof.get("oos_trades") or 0)
+            oos_wr = float(prof.get("oos_wr") or 0.0)
+            if upd_ep > since_ep and oos_pf >= 1.25 and oos_trades >= 8 and oos_wr >= 42.0:
+                return (False, None)
+        return (True, "Paused by 6m backtest (re-tested every 6h)")
+    if prof is not None and not prof.get("active", True):
+        return (True, "Auto-paused by AI Learner (re-tested every 6h)")
+    return (False, None)
+
+
 @app.get("/api/live/status")
 def get_live_scanner_status(symbol: str = "R_25") -> dict[str, Any]:
     sc = SCANNERS.get(symbol) or next(iter(SCANNERS.values()), None)
-    all_status = {sym: asdict(s.status) for sym, s in SCANNERS.items()}
+    all_status: dict[str, Any] = {}
+    active_syms: list[str] = []
+    for sym, s in SCANNERS.items():
+        paused_flag, pause_reason = _is_symbol_paused(sym)
+        entry = asdict(s.status)
+        entry["paused"] = paused_flag
+        entry["pause_reason"] = pause_reason
+        all_status[sym] = entry
+        if not paused_flag:
+            active_syms.append(sym)
     if sc is None:
         return {"running": False, "warmed_up": False, "scanners": all_status, "live_trades": []}
+    cur_paused, cur_reason = _is_symbol_paused(sc.symbol)
     return {
         **asdict(sc.status),
-        "active_symbols": list(SCANNERS.keys()),
+        "paused": cur_paused,
+        "pause_reason": cur_reason,
+        "active_symbols": active_syms,
         "scanners": all_status,
         "telegram_enabled": NOTIFIER.enabled,
         "live_trades": EXECUTOR.read_recent_logs(limit=15),

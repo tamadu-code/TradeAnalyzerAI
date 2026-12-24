@@ -182,7 +182,11 @@ fun ChartScreen(
                     onDismissRequest = { symMenuOpen = false },
                     modifier = Modifier.background(c.surface),
                 ) {
-                    MT5_SYMBOLS.forEach { item ->
+                    val visibleSymbols = MT5_SYMBOLS.filter { item ->
+                        val sc = state.scanners[item.symbol]
+                        if (sc != null) !sc.paused else (item.symbol != "frxEURJPY" && item.symbol != "frxGBPJPY")
+                    }
+                    visibleSymbols.forEach { item ->
                         val active = item.symbol == state.selectedSymbol
                         DropdownMenuItem(
                             text = {

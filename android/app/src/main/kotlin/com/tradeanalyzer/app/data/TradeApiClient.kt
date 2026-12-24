@@ -344,6 +344,7 @@ class TradeApiClient(
                 secondaryStrategy = if (s.isNull("secondary_strategy")) null else s.optString("secondary_strategy").ifBlank { null },
                 setupTimeframe = s.optString("setup_timeframe", if (k == "cryETHUSD") "H1" else "M15").ifBlank { "M15" },
                 setupTimeframeLabel = s.optString("setup_timeframe_label", if (k == "cryETHUSD") "H1" else "M15").ifBlank { "M15" },
+                paused = s.optBoolean("paused", false),
             )
         }
         out

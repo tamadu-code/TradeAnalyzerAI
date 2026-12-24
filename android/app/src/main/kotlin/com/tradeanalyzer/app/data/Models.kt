@@ -124,6 +124,7 @@ data class ScannerInfo(
     val secondaryStrategy: String? = null,
     val setupTimeframe: String = "M15",
     val setupTimeframeLabel: String = "M15",
+    val paused: Boolean = false,
 )
 
 data class JournalEntry(

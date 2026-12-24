@@ -560,12 +560,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { api.getLiveScanners(sym) }.onSuccess { sc ->
                 anySuccess = true
                 _ui.update { prev ->
-                    val autoTf = sc[prev.selectedSymbol]?.setupTimeframe
-                    if (!tfManualOverride && !autoTf.isNullOrBlank() && autoTf != prev.selectedTimeframe) {
-                        prev.copy(scanners = sc, selectedTimeframe = autoTf)
+                    val curPaused = sc[prev.selectedSymbol]?.paused == true
+                    val nextSym = if (curPaused) {
+                        sc.values.firstOrNull { !it.paused }?.symbol ?: "cryBTCUSD"
                     } else {
-                        prev.copy(scanners = sc)
+                        prev.selectedSymbol
                     }
+                    val autoTf = sc[nextSym]?.setupTimeframe
+                    val nextTf = if ((!tfManualOverride || curPaused) && !autoTf.isNullOrBlank()) {
+                        autoTf
+                    } else {
+                        prev.selectedTimeframe
+                    }
+                    prev.copy(scanners = sc, selectedSymbol = nextSym, selectedTimeframe = nextTf)
                 }
             }
             runCatching { api.getMyPendingSignals() }.onSuccess { pending ->

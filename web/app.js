@@ -257,10 +257,36 @@ function setView(viewName) {
   }
 }
 
+function isSymbolPaused(sym) {
+  const sc = latestScanners && latestScanners[sym];
+  if (sc && typeof sc.paused === "boolean") return sc.paused;
+  return sym === "frxEURJPY" || sym === "frxGBPJPY";
+}
+
+function syncChartSymbolDropdown() {
+  const sel = document.getElementById("chartSymbolSelect");
+  if (!sel) return;
+  const activeItems = QUOTES_CATALOG.filter(item => !isSymbolPaused(item.symbol));
+  const curKeys = Array.from(sel.options).map(o => o.value).join(",");
+  const nextKeys = activeItems.map(i => i.symbol).join(",");
+  if (curKeys !== nextKeys && activeItems.length) {
+    sel.innerHTML = activeItems.map(item => {
+      const lbl = item.symbol.startsWith("R_") ? `${item.code} (${item.symbol})` : item.code;
+      return `<option value="${item.symbol}">${lbl}</option>`;
+    }).join("");
+  }
+  if (activeItems.length && isSymbolPaused(currentSymbol)) {
+    selectChartSymbol(activeItems[0].symbol);
+  } else {
+    sel.value = currentSymbol;
+  }
+}
+
 function renderQuotesList() {
   const container = document.getElementById("quotesList");
   if (!container) return;
 
+  const activeCatalog = QUOTES_CATALOG.filter(item => !isSymbolPaused(item.symbol));
   const isPaused = currentUser && currentUser.role === "friend"
     ? !currentUser.active
     : Boolean(latestState && latestState.emergency_stop);
@@ -273,10 +299,10 @@ function renderQuotesList() {
       : "Auto-Trade ON";
     statusLine.textContent = isPaused
       ? "PAUSED — No new trades will be placed"
-      : `${modeLabel} · Scanning ${Object.keys(latestScanners).length || QUOTES_CATALOG.length} markets 24/7`;
+      : `${modeLabel} · Scanning ${activeCatalog.length} active markets 24/7`;
   }
 
-  container.innerHTML = QUOTES_CATALOG.map(item => {
+  container.innerHTML = activeCatalog.map(item => {
     const sc = latestScanners[item.symbol];
     const price = sc && sc.last_price != null ? Number(sc.last_price) : lastPrices[item.symbol];
     const halfSpread = item.spread / 2;
@@ -2785,6 +2811,7 @@ async function init() {
       setBias("chartH1Badge", "1H", analysis.h1_bias);
       if (live && live.scanners) {
         latestScanners = live.scanners;
+        syncChartSymbolDropdown();
         renderQuotesList();
       }
       updateChartFooterSummary(analysis);

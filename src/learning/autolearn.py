@@ -461,6 +461,7 @@ class AutonomousLearner:
             "oos_pf": round(oos_pf, 2),
             "oos_max_dd": round(oos.max_drawdown_pct, 2),
             "updated_utc": now_utc,
+            "updated_epoch": int(time.time()),
         }
 
         if win_strat == "mt5_trendline":

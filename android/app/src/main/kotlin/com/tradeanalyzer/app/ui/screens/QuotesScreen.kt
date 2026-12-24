@@ -51,6 +51,11 @@ fun QuotesScreen(
     val user = state.user
     val isPaused = if (user?.isOwner == true) state.emergencyStop else (user?.active == false)
 
+    val visibleSymbols = MT5_SYMBOLS.filter { item ->
+        val sc = state.scanners[item.symbol]
+        if (sc != null) !sc.paused else (item.symbol != "frxEURJPY" && item.symbol != "frxGBPJPY")
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -100,7 +105,7 @@ fun QuotesScreen(
                         "Bot Paused — Tap Trade tab to resume"
                     } else {
                         val modeTxt = if (state.executionMode == "1-Tap Approval") "Ask Me First" else "Auto-Trade ON"
-                        "$modeTxt · Watching ${state.scanners.size.coerceAtLeast(MT5_SYMBOLS.size)} markets"
+                        "$modeTxt · Watching ${visibleSymbols.size} active markets"
                     },
                     color = c.textMuted,
                     fontSize = 12.sp,
@@ -155,9 +160,9 @@ fun QuotesScreen(
         }
         HorizontalDivider(color = c.border, thickness = 1.dp)
 
-        // Full-bleed MT5 Quote Rows
+        // Full-bleed MT5 Quote Rows (active non-paused markets only)
         LazyColumn(modifier = Modifier.fillMaxSize()) {
-            items(MT5_SYMBOLS, key = { it.symbol }) { spec ->
+            items(visibleSymbols, key = { it.symbol }) { spec ->
                 val scanner = state.scanners[spec.symbol]
                 val midPrice = scanner?.lastPrice
                     ?: if (spec.symbol == state.selectedSymbol) state.candles.lastOrNull()?.close else null
