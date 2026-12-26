@@ -409,7 +409,7 @@ def render_chart_snapshot(
             fontsize=12.5,
             fontweight="bold",
         )
-        strat_banner = f"Strategy: {strat_lbl}" if show_strategy else "Engine: Tamoruk AI"
+        strat_banner = f"Strategy: {strat_lbl}" if show_strategy else "Engine: TradeAnalyzerAI Engine"
         fig.text(
             0.03,
             0.902,

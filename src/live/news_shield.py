@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+import json
+import logging
+import time
+import urllib.request
+from datetime import datetime, timezone
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+# Official ForexFactory weekly JSON calendar (free, no API key, refreshed at most once every 3 hours)
+FF_CALENDAR_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+
+# US macro keywords that also move BTC/ETH sharply (in addition to Forex & Gold)
+CRYPTO_MACRO_KEYWORDS = (
+    "cpi",
+    "fomc",
+    "federal",
+    "fed ",
+    "powell",
+    "non-farm",
+    "nfp",
+    "interest rate",
+    "pce",
+    "gdp",
+    "unemployment",
+)
+
+
+def _currencies_for_symbol(symbol: str) -> tuple[set[str], bool]:
+    """Return `(currencies_to_watch, macro_keywords_only)` for a Deriv symbol.
+
+    - Deriv Synthetic Indices (`R_*`, `1HZ*`, `JD*`) return `(set(), False)` -> never blocked by news.
+    - Forex (`frxEURUSD`) watches both currencies (`EUR`, `USD`) for all High-impact news.
+    - Gold (`frxXAUUSD`) watches `USD` for all High-impact news.
+    - Crypto (`cryBTCUSD`, `cryETHUSD`) watches `USD` for major US macro events (CPI/Fed/NFP/PCE).
+    """
+    s = str(symbol or "").strip()
+    if s.startswith("frx") and len(s) >= 9:
+        base = s[3:6].upper()
+        quote = s[6:9].upper()
+        if base == "XAU":
+            return ({"USD"}, False)
+        return ({base, quote}, False)
+    if s.startswith("cry"):
+        return ({"USD"}, True)
+    return (set(), False)
+
+
+class EconomicNewsShield:
+    """Zero-cost High-Impact Fundamental News Shield (Forex, Gold, and US-macro Crypto)."""
+
+    def __init__(
+        self,
+        window_before_min: int = 30,
+        window_after_min: int = 30,
+        refresh_interval_sec: float = 3 * 3600.0,
+    ) -> None:
+        self.window_before_sec = max(5, int(window_before_min)) * 60
+        self.window_after_sec = max(5, int(window_after_min)) * 60
+        self.refresh_interval_sec = refresh_interval_sec
+        self._events: list[dict[str, Any]] = []
+        self._last_fetch_ts: float = 0.0
+        self._last_error: str | None = None
+
+    def set_events_for_test(self, events: list[dict[str, Any]]) -> None:
+        """Inject normalized events directly (used by unit tests)."""
+        self._events = list(events)
+        self._last_fetch_ts = time.time()
+
+    def refresh_if_stale(self, force: bool = False) -> None:
+        now = time.time()
+        if not force and self._last_fetch_ts > 0 and (now - self._last_fetch_ts) < self.refresh_interval_sec:
+            return
+        self._last_fetch_ts = now
+        try:
+            req = urllib.request.Request(
+                FF_CALENDAR_URL,
+                headers={"User-Agent": "TradeAnalyzerAI/1.0 (Tamoruk Technologies Ltd)"},
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            parsed: list[dict[str, Any]] = []
+            if isinstance(raw, list):
+                for item in raw:
+                    if not isinstance(item, dict):
+                        continue
+                    impact = str(item.get("impact") or "").strip().lower()
+                    if impact != "high":
+                        continue
+                    date_str = str(item.get("date") or "").strip()
+                    if not date_str:
+                        continue
+                    try:
+                        dt = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
+                        ep = int(dt.astimezone(timezone.utc).timestamp())
+                    except Exception:
+                        continue
+                    parsed.append(
+                        {
+                            "title": str(item.get("title") or "High-Impact News").strip(),
+                            "currency": str(item.get("country") or "").strip().upper(),
+                            "epoch": ep,
+                            "impact": "High",
+                        }
+                    )
+            parsed.sort(key=lambda e: int(e["epoch"]))
+            self._events = parsed
+            self._last_error = None
+            logger.info("EconomicNewsShield loaded %d high-impact events for this week.", len(parsed))
+        except Exception as exc:
+            # Fail open: never block trading if external calendar feed is temporarily unreachable
+            self._last_error = str(exc)
+            logger.debug("EconomicNewsShield refresh skipped (fail-open): %s", exc)
+
+    def check_symbol(self, symbol: str, now_epoch: int | None = None) -> tuple[bool, str | None]:
+        """Return `(allowed, block_reason)` for placing a new entry on `symbol`."""
+        currencies, macro_only = _currencies_for_symbol(symbol)
+        if not currencies or not self._events:
+            return (True, None)
+
+        now_ep = int(now_epoch if now_epoch is not None else time.time())
+        for ev in self._events:
+            if ev.get("currency") not in currencies:
+                continue
+            title = str(ev.get("title") or "High-Impact News")
+            if macro_only:
+                t_low = title.lower()
+                if not any(kw in t_low for kw in CRYPTO_MACRO_KEYWORDS):
+                    continue
+            ev_ep = int(ev["epoch"])
+            if (ev_ep - self.window_before_sec) <= now_ep <= (ev_ep + self.window_after_sec):
+                delta_min = round((ev_ep - now_ep) / 60.0)
+                when_txt = f"in {delta_min}m" if delta_min > 0 else (f"{abs(delta_min)}m ago" if delta_min < 0 else "NOW")
+                return (False, f"NEWS_SHIELD ({ev['currency']} {title} {when_txt})")
+        return (True, None)
+
+    def get_upcoming_summary(self, now_epoch: int | None = None, limit: int = 5) -> list[dict[str, Any]]:
+        now_ep = int(now_epoch if now_epoch is not None else time.time())
+        cutoff_past = now_ep - self.window_after_sec
+        out: list[dict[str, Any]] = []
+        for ev in self._events:
+            ep = int(ev["epoch"])
+            if ep >= cutoff_past:
+                out.append(
+                    {
+                        "currency": ev["currency"],
+                        "title": ev["title"],
+                        "epoch": ep,
+                        "active_now": (ep - self.window_before_sec) <= now_ep <= (ep + self.window_after_sec),
+                    }
+                )
+                if len(out) >= limit:
+                    break
+        return out

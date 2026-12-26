@@ -67,6 +67,7 @@ from src.learning.autolearn import AutonomousLearner, is_forex_symbol
 from src.live.chart_snapshot import FRIENDLY_STRATEGIES, render_chart_snapshot
 from src.live.deriv_hub import DerivStreamHub
 from src.live.executor import DerivDemoExecutor, select_multiplier_for_sl
+from src.live.news_shield import EconomicNewsShield
 from src.live.notifier import AlertNotifier, friendly_direction, friendly_symbol
 from src.live.scanner import LiveLSFScanner
 from src.models import TradeSignal
@@ -83,6 +84,7 @@ STREAM_HUB: DerivStreamHub | None = None
 EXECUTOR = DerivDemoExecutor(account_mode="demo", allow_real=False)
 REAL_EXECUTOR = DerivDemoExecutor(account_mode="real", allow_real=True)
 NOTIFIER = AlertNotifier()
+NEWS_SHIELD = EconomicNewsShield(window_before_min=30, window_after_min=30)
 LEARNER = AutonomousLearner()
 AUTH_STORE = AuthStore()
 _LEARN_TASK: asyncio.Task[None] | None = None
@@ -283,7 +285,7 @@ def _format_chart_analysis_caption(symbol: str, analysis: dict[str, Any], is_own
         if sec and sec != strat:
             strat_lbl = f"{strat_lbl} + {FRIENDLY_STRATEGIES.get(str(sec), str(sec))}"
     else:
-        strat_lbl = "Tamoruk AI Engine"
+        strat_lbl = "TradeAnalyzerAI Engine"
     h4 = str(analysis.get("h4_bias") or "NEUTRAL").upper()
     h1 = str(analysis.get("h1_bias") or "NEUTRAL").upper()
     h4_txt = "Going Up 🟢" if h4 == "LONG" else ("Going Down 🔴" if h4 == "SHORT" else "Sideways ⚪")
@@ -980,6 +982,14 @@ async def _auto_execute_demo_locked(
             "status": "PENDING",
             "dna_ctx": dna_ctx,
         }
+
+        # Fundamental High-Impact Economic News Shield (Forex, Gold, and US-macro Crypto; Synthetics unaffected)
+        news_ok, news_reason = NEWS_SHIELD.check_symbol(sig.symbol)
+        if not news_ok:
+            if STATE.pending_signal:
+                STATE.pending_signal["status"] = f"SKIPPED ({news_reason})"
+            logger.info("Signal skipped by Fundamental News Shield on %s: %s", sig.symbol, news_reason)
+            return
 
         # Record cooldown timestamp before placing any trades so a second simultaneous signal cannot slip through
         _LAST_EXEC_TS[sig.symbol] = time.time()
@@ -2072,6 +2082,9 @@ async def _profit_lock_watcher() -> None:
                 except Exception as real_watch_exc:
                     logger.debug("Owner Real profit-lock watch skipped: %s", real_watch_exc)
 
+            # Refresh free Economic Calendar News Shield at most once every 3 hours (fail-open, ~0 CPU)
+            await asyncio.to_thread(NEWS_SHIELD.refresh_if_stale)
+
             # Update "What Happened Next" 4-hour shadow watches on early-closed trades
             market_bars: dict[str, tuple[float, float, float]] = {}
             for sym_k, sc_k in SCANNERS.items():
@@ -2210,6 +2223,7 @@ async def lifespan(_app: FastAPI):
 
     asyncio.create_task(EXECUTOR.warmup())
     asyncio.create_task(_register_telegram_webhook())
+    asyncio.create_task(asyncio.to_thread(NEWS_SHIELD.refresh_if_stale, True))
     _LEARN_TASK = asyncio.create_task(_periodic_autonomous_learning(), name="autonomous-learner")
     _PROFIT_LOCK_TASK = asyncio.create_task(_profit_lock_watcher(), name="profit-lock-watcher")
     try:
@@ -4228,6 +4242,11 @@ def get_state(request: Request = None) -> dict[str, Any]:
             "drawdown_pct": max_dd,
             "daily_locked": any_daily_locked,
             "max_dd_killed": any_dd_killed,
+        },
+        "news_shield": {
+            "active": True,
+            "window_minutes": 30,
+            "upcoming_high_impact": NEWS_SHIELD.get_upcoming_summary(limit=5),
         },
         "pending_signal": STATE.pending_signal,
         "open_signup": AUTH_STORE.is_open_signup(),
