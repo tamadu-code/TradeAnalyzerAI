@@ -84,8 +84,25 @@ class DerivStreamHub:
     def register_scanner(self, scanner: Any) -> None:
         sym = str(scanner.symbol)
         self._scanners[sym] = scanner
-        self._m5_bars.setdefault(sym, deque(maxlen=2500))
+        buf = self._m5_bars.setdefault(sym, deque(maxlen=2500))
         scanner.status.running = True
+        # If the hub already has buffered M5 candles in RAM (e.g. after a Learning Engine hot-swap),
+        # warm up the new scanner instance immediately so it never gets stuck at 4H/1H FLAT.
+        if not scanner.status.warmed_up and len(buf) >= 20:
+            raw_m5 = [
+                {
+                    "epoch": int(b["time"]),
+                    "open": float(b["open"]),
+                    "high": float(b["high"]),
+                    "low": float(b["low"]),
+                    "close": float(b["close"]),
+                }
+                for b in list(buf)
+            ]
+            try:
+                scanner.warmup_from_candles(raw_m5, h1_raw_candles=self._h1_seed.get(sym))
+            except Exception as exc:
+                logger.warning("DerivStreamHub instant warmup failed for %s: %s", sym, exc)
         if self._connected and self._ws is not None and sym not in self._subscribed_symbols:
             asyncio.create_task(self._subscribe_symbol(self._ws, sym, scanner))
 
@@ -203,15 +220,9 @@ class DerivStreamHub:
             )
             await asyncio.sleep(0.25)
 
-        warmup_count = (
-            2000
-            if (
-                scanner.secondary_strategy is not None
-                or scanner.strategy in ("forex_asian_breakout", "forex_trend_pullback", "mt5_mean_reversion", "h4_breakout_retest")
-            )
-            else 800
-        )
-        req_count = 30 if scanner.status.warmed_up else warmup_count
+        # Since we already pre-seed 400 H1 bars (~16.6 days of H1/H4 history), 800 M5 bars (~2.8 days)
+        # is fast, lightweight, and never dropped by Deriv WS during 18-market startup bursts.
+        req_count = 30 if scanner.status.warmed_up else 800
         rid_m5 = self._next_req_id("m5_sub", sym)
         await ws.send(
             json.dumps(
@@ -311,7 +322,9 @@ class DerivStreamHub:
             ping_task: asyncio.Task[None] | None = None
             sub_task: asyncio.Task[None] | None = None
             try:
-                async with websockets.connect(self.ws_url, ping_interval=20, ping_timeout=20) as ws:
+                async with websockets.connect(
+                    self.ws_url, ping_interval=20, ping_timeout=20, max_size=16 * 1024 * 1024
+                ) as ws:
                     self._ws = ws
                     self._connected = True
                     self._subscribed_symbols.clear()
@@ -333,7 +346,33 @@ class DerivStreamHub:
                                 await self._subscribe_symbol(ws, sym, sc)
                             except Exception as sub_exc:
                                 logger.warning("DerivStreamHub subscribe %s error: %s", sym, sub_exc)
-                            await asyncio.sleep(0.35)
+                            await asyncio.sleep(0.45)
+                        # Self-healing warmup pass: if any open market missed its initial `candles` payload,
+                        # request a clean 800-bar history fetch (without re-subscribing) so none stay FLAT.
+                        await asyncio.sleep(15.0)
+                        for sym, sc in list(self._scanners.items()):
+                            if self._stop_event.is_set():
+                                break
+                            if sc.status.warmed_up or sc.status.last_error:
+                                continue
+                            try:
+                                rid_retry = self._next_req_id("m5_sub", sym)
+                                await ws.send(
+                                    json.dumps(
+                                        {
+                                            "ticks_history": sym,
+                                            "style": "candles",
+                                            "granularity": 300,
+                                            "count": 800,
+                                            "end": "latest",
+                                            "req_id": rid_retry,
+                                        }
+                                    )
+                                )
+                                logger.info("DerivStreamHub self-heal warmup requested for %s", sym)
+                            except Exception as retry_exc:
+                                logger.warning("DerivStreamHub self-heal %s failed: %s", sym, retry_exc)
+                            await asyncio.sleep(0.6)
 
                     ping_task = asyncio.create_task(_app_ping())
                     sub_task = asyncio.create_task(_subscribe_all())
