@@ -163,15 +163,17 @@ def _get_friend_executor(
             asyncio.create_task(existing.close())
         except RuntimeError:
             pass
+    eff_mode = "real" if str(account_mode or "demo").lower() == "real" else "demo"
+    allow_real = eff_mode == "real"
     client = DerivDemoClient(
         env={
             "DERIV_API_BASE": "https://api.derivws.com/trading/v1/options",
             "DERIV_PAT": pat,
             "DERIV_APP_ID": app_id,
-            "DERIV_ACCOUNT_MODE": "demo",
+            "DERIV_ACCOUNT_MODE": eff_mode,
         }
     )
-    inst = DerivDemoExecutor(demo_client=client, account_mode="demo", allow_real=False)
+    inst = DerivDemoExecutor(demo_client=client, account_mode=eff_mode, allow_real=allow_real)
     _FRIEND_EXECUTORS[user_id] = inst
     _FRIEND_EXECUTOR_KEYS[user_id] = key
     return inst
@@ -1126,15 +1128,24 @@ async def _auto_execute_demo_locked(
                 return
 
             try:
-                f_mode = str(friend.get("account_mode", "demo")).lower()
+                f_mode = "real" if str(friend.get("account_mode", "demo")).lower() == "real" else "demo"
+                is_real_f = f_mode == "real"
                 f_exec = _get_friend_executor(friend["id"], pat, app_id, account_mode=f_mode)
                 f_accounts = f_exec.client.get_accounts()
                 target_acc = next(
                     (a for a in f_accounts if a.get("account_id") == friend.get("deriv_account_id")),
                     None,
                 )
-                if target_acc and str(target_acc.get("account_type", "")).lower() == "demo":
+                acc_type_ok = False
+                if target_acc:
+                    t_type = str(target_acc.get("account_type", "")).lower()
+                    acc_type_ok = (t_type in ("real", "live")) if is_real_f else (t_type == "demo")
+                if target_acc and acc_type_ok:
                     f_bal = float(target_acc.get("balance", 0.0))
+                    if is_real_f:
+                        f_real_ok, _ = is_real_money_approved(sig.symbol, balance=f_bal)
+                        if not f_real_ok:
+                            return
                     f_book = await f_exec.get_demo_trades(limit=10, portfolio_ttl=120.0, profit_table_ttl=90.0)
                     f_risk_pct = min(1.0, max(0.25, float(friend.get("risk_pct", 0.5))))
                     f_risk_mode = str(friend.get("risk_mode") or "pct")
@@ -1149,7 +1160,7 @@ async def _auto_execute_demo_locked(
                         target_rr=f_target_rr,
                     )
                     f_allowed, f_reason, _ = _check_live_risk_guardian(
-                        f"friend:{friend['id']}",
+                        f"friend:{friend['id']}:{f_mode}",
                         f_bal,
                         f_book.get("open_trades", []),
                         sig.symbol,
@@ -1159,7 +1170,7 @@ async def _auto_execute_demo_locked(
                         role="friend",
                     )
                     if not f_allowed:
-                        _notify_shield_pause(f"friend:{friend['id']}", friend.get("telegram_chat_id"), f_reason)
+                        _notify_shield_pause(f"friend:{friend['id']}:{f_mode}", friend.get("telegram_chat_id"), f_reason)
                         return
                     f_risk = round(max(1.0, f_shield["risk_per_trade_usd"] * risk_mult), 2)
                     f_tp2_r = f_shield["target_rr"]
@@ -1176,11 +1187,12 @@ async def _auto_execute_demo_locked(
                     if friend.get("telegram_chat_id"):
                         sym_name = friendly_symbol(sig.symbol)
                         dir_txt = friendly_direction(sig.direction.value)
+                        mode_lbl = "REAL" if is_real_f else "DEMO"
                         NOTIFIER.send_photo_bg(
                             friend["telegram_chat_id"],
                             setup_png,
                             caption=(
-                                f"🚀 <b>Trade Opened (DEMO)</b>\n"
+                                f"🚀 <b>Trade Opened ({mode_lbl})</b>\n"
                                 f"<b>{dir_txt}</b> · {sym_name}\n"
                                 f"Risking: <b>${f_risk:.2f}</b> · Target: <b>1:{f_tp2_r:g} (+${f_risk * f_tp2_r:.2f})</b>"
                             ),
