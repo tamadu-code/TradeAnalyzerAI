@@ -565,50 +565,62 @@
               <div class="bar" style="height:5px;"><div class="bar-fill cyan" id="learnProgressBar" style="width:0%"></div></div>
             </div>
 
-            <div class="mt5-section-bar">
-              <span>Live Market Leaderboard (Top Performers)</span>
-              <span class="badge long">OWNER ONLY</span>
-            </div>
-            <div class="risk-list mono" id="marketLeaderboardList">
-              <div class="mt5-empty-row">Loading market win rates...</div>
+            <div id="learnSubPills" style="display:flex;gap:6px;padding:10px 14px;border-bottom:1px solid var(--border);background:var(--surface);flex-wrap:wrap;">
+              <button type="button" class="pill" data-lsec="leaderboard" style="font-weight:700;background:var(--accent);color:#fff;border-color:var(--accent);">Leaderboard</button>
+              <button type="button" class="pill" data-lsec="dna">DNA &amp; Lessons</button>
+              <button type="button" class="pill" data-lsec="rules">Market Rules</button>
             </div>
 
-            <div class="mt5-section-bar">
-              <span>Trade DNA Flight Recorder &amp; Self-Tweaks</span>
-              <span class="badge long" id="dnaStatusBadge">RECORDING</span>
-            </div>
-            <div class="risk-list" id="dnaSummaryList">
-              <div class="mt5-empty-row">Loading Trade DNA flight recorder...</div>
-            </div>
-
-            <div class="mt5-section-bar">
-              <span>5-Step Trading Rules (Plain English)</span>
-              <span class="badge cyan">ACTIVE</span>
-            </div>
-            <div class="risk-list" id="coreRulesList">
-              <div class="mt5-empty-row">Loading rules...</div>
+            <div class="learn-sec" data-lsec-pane="leaderboard">
+              <div class="mt5-section-bar">
+                <span>Live Market Leaderboard (Top Performers)</span>
+                <span class="badge long">OWNER ONLY</span>
+              </div>
+              <div class="risk-list mono" id="marketLeaderboardList">
+                <div class="mt5-empty-row">Loading market win rates...</div>
+              </div>
             </div>
 
-            <div class="mt5-section-bar"><span>Lessons Learned</span></div>
-            <div class="risk-list" id="lessonsLearnedList">
-              <div class="mt5-empty-row">Loading lessons...</div>
+            <div class="learn-sec" data-lsec-pane="dna" style="display:none;">
+              <div class="mt5-section-bar">
+                <span>Trade DNA Flight Recorder &amp; Self-Tweaks</span>
+                <span class="badge long" id="dnaStatusBadge">RECORDING</span>
+              </div>
+              <div class="risk-list" id="dnaSummaryList">
+                <div class="mt5-empty-row">Loading Trade DNA flight recorder...</div>
+              </div>
+
+              <div class="mt5-section-bar"><span>Lessons Learned</span></div>
+              <div class="risk-list" id="lessonsLearnedList">
+                <div class="mt5-empty-row">Loading lessons...</div>
+              </div>
+
+              <div class="mt5-section-bar"><span>What Is Working (Keep Doing)</span></div>
+              <div class="risk-list" id="workingList">
+                <div class="mt5-empty-row">Loading insights...</div>
+              </div>
+
+              <div class="mt5-section-bar"><span>Where It Failed (Fix / Avoid)</span></div>
+              <div class="risk-list" id="failingList">
+                <div class="mt5-empty-row">Loading insights...</div>
+              </div>
             </div>
 
-            <div class="mt5-section-bar"><span>What Is Working (Keep Doing)</span></div>
-            <div class="risk-list" id="workingList">
-              <div class="mt5-empty-row">Loading insights...</div>
+            <div class="learn-sec" data-lsec-pane="rules" style="display:none;">
+              <div class="mt5-section-bar">
+                <span>5-Step Trading Rules (Plain English)</span>
+                <span class="badge cyan">ACTIVE</span>
+              </div>
+              <div class="risk-list" id="coreRulesList">
+                <div class="mt5-empty-row">Loading rules...</div>
+              </div>
+
+              <div class="mt5-section-bar"><span>Active Market Rules</span></div>
+              <div class="risk-list" id="learnedProfilesList"></div>
+
+              <div class="mt5-section-bar"><span>Self-Correction History</span></div>
+              <div class="risk-list" id="learnHistoryList"></div>
             </div>
-
-            <div class="mt5-section-bar"><span>Where It Failed (Fix / Avoid)</span></div>
-            <div class="risk-list" id="failingList">
-              <div class="mt5-empty-row">Loading insights...</div>
-            </div>
-
-            <div class="mt5-section-bar"><span>Active Market Rules</span></div>
-            <div class="risk-list" id="learnedProfilesList"></div>
-
-            <div class="mt5-section-bar"><span>Self-Correction History</span></div>
-            <div class="risk-list" id="learnHistoryList"></div>
           </div>
 
           <!-- BOT SUB-PANE 2: STRATEGY SIMULATOR -->
@@ -745,13 +757,24 @@
              ======================================================= -->
         <section class="view" id="view-safety">
           <div class="mt5-subtabs" id="safetySubTabs">
-            <button type="button" class="mt5-subtab active" data-stab="risk">Risk &amp; Safety</button>
-            <button type="button" class="mt5-subtab" data-stab="connections">Connections</button>
+            <button type="button" class="mt5-subtab active" data-stab="risk">Safety Shield</button>
+            <button type="button" class="mt5-subtab" data-stab="connections">Broker &amp; Alerts</button>
             <button type="button" class="mt5-subtab" data-stab="account" id="safetyAccountTabBtn">App &amp; Friends</button>
           </div>
 
-          <!-- SAFETY SUB-PANE 1: RISK & SAFETY -->
+          <!-- SAFETY SUB-PANE 1: SAFETY SHIELD -->
           <div class="sub-pane active" id="spane-risk">
+            <div id="shieldHeroCard" style="margin:12px 14px 6px;padding:14px 16px;border-radius:10px;background:linear-gradient(135deg, rgba(41,121,255,0.14), rgba(16,185,129,0.10));border:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <div>
+                  <div style="font-size:11px;font-weight:700;letter-spacing:0.6px;color:var(--muted);text-transform:uppercase;">Account &amp; Shield · Tamoruk Technologies Ltd</div>
+                  <div style="font-size:20px;font-weight:800;margin-top:2px;" class="mono" id="shieldHeroBalance">$0.00</div>
+                </div>
+                <span class="badge long" id="shieldHeroBadge">SHIELD ACTIVE</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--muted);" id="shieldHeroUnlockHint">Auto-scaled protection active on every trade.</div>
+            </div>
+
             <div class="mt5-section-bar">
               <span>Auto-Calculated Safety Shield</span>
               <span class="badge long">ALWAYS ON</span>
@@ -1016,6 +1039,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261226h"></script>
+  <script src="/static/app.js?v=20261226i"></script>
 </body>
 </html>

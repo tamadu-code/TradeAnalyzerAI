@@ -68,6 +68,7 @@ fun TradeScreen(
     onOpenSafety: () -> Unit,
     onResetPracticeWallet: () -> Unit = {},
     onOpenChart: (String) -> Unit = {},
+    onSelectOwnerViewMode: (String) -> Unit = {},
 ) {
     val c = LocalBrandColors.current
     val context = LocalContext.current
@@ -118,6 +119,46 @@ fun TradeScreen(
         )
 
         LazyColumn(modifier = Modifier.fillMaxSize()) {
+            if (isOwner) {
+                item {
+                    val activeView = state.ownerViewMode.ifBlank { state.tradingAccountMode }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(c.surface)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "DEVICE VIEW",
+                            color = c.textMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("demo" to "Demo Lab", "real" to "Real Money").forEach { (key, lbl) ->
+                                val act = activeView.equals(key, ignoreCase = true)
+                                Surface(
+                                    color = if (act) c.mt5Blue else c.bg,
+                                    shape = RoundedCornerShape(4.dp),
+                                    border = BorderStroke(1.dp, if (act) c.mt5Blue else c.border),
+                                    modifier = Modifier.clickable { onSelectOwnerViewMode(key) },
+                                ) {
+                                    Text(
+                                        text = lbl,
+                                        color = if (act) Color.White else c.textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (act) FontWeight.Bold else FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = c.border, thickness = 1.dp)
+                }
+            }
             if (acc.isPracticeWallet) {
                 item {
                     Column(

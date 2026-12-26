@@ -61,8 +61,8 @@ import com.tradeanalyzer.app.ui.theme.ThemeMode
 import com.tradeanalyzer.app.ui.theme.TradeAnalyzerTheme
 
 private enum class SafetySubTab(val label: String) {
-    RISK("RISK & SAFETY"),
-    CONNECTIONS("CONNECTIONS"),
+    RISK("SAFETY SHIELD"),
+    CONNECTIONS("BROKER & ALERTS"),
     ACCOUNT("APP & FRIENDS"),
 }
 
@@ -202,7 +202,7 @@ fun SafetyScreen(
             }
             Column {
                 Text(
-                    text = "Manage Accounts & Safety",
+                    text = "Account & Shield",
                     color = c.textPrimary,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
@@ -231,7 +231,7 @@ fun SafetyScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = if (tab == SafetySubTab.ACCOUNT && !isOwner) "ACCOUNT" else tab.label,
+                        text = if (tab == SafetySubTab.ACCOUNT && !isOwner) "PLAN & ACCOUNT" else tab.label,
                         color = if (selected) c.mt5Blue else c.textMuted,
                         fontSize = 11.sp,
                         fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
@@ -253,7 +253,54 @@ fun SafetyScreen(
         LazyColumn(modifier = Modifier.fillMaxSize()) {
             when (subTab) {
                 SafetySubTab.RISK -> {
-                    // Auto-Calculated Safety Shield
+                    // Sleek Hero Account & Shield Card
+                    item {
+                        Surface(
+                            color = c.mt5Blue.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, c.mt5Blue.copy(alpha = 0.30f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column {
+                                        Text(
+                                            text = "ACCOUNT & SHIELD · TAMORUK TECHNOLOGIES LTD",
+                                            color = c.textMuted,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = "$${"%,.2f".format(liveBal)}",
+                                            color = c.textPrimary,
+                                            fontSize = 21.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                        )
+                                    }
+                                    Mt5TagPill(
+                                        text = if (isPaused) "PAUSED" else "SHIELD ON",
+                                        color = if (isPaused) c.mt5Red else c.mt5Green,
+                                    )
+                                }
+                                Text(
+                                    text = shield.highRiskWarning ?: "Auto-scaled protection active · Max ${shield.maxOpenTrades} open trades.",
+                                    color = c.textMuted,
+                                    fontSize = 11.5.sp,
+                                )
+                            }
+                        }
+                    }
+
+                    // Auto-Calculated Safety Shield (2x2 Visual Stat Grid)
                     item {
                         Mt5SectionBar(
                             title = "Auto-Calculated Safety Shield",
@@ -262,32 +309,83 @@ fun SafetyScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 6.dp),
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Mt5KvRow(
-                                "Risk / Trade",
-                                "$${"%.2f".format(shield.riskPerTradeUsd)} (${"%.1f".format(shield.effectiveRiskPct)}%)",
-                                c.mt5Blue,
-                            )
-                            Mt5KvRow(
-                                "$rrLabel Profit Goal",
-                                if (isOwner) {
-                                    "+$${"%.2f".format(shield.defaultTargetUsd)} (Guard @ +$${"%.2f".format(shield.momentumWatchUsd)})"
-                                } else {
-                                    "+$${"%.2f".format(shield.defaultTargetUsd)} · Auto-Protected"
-                                },
-                                c.mt5Green,
-                            )
-                            Mt5KvRow(
-                                "Auto Daily Cap",
-                                "-$${"%.2f".format(shield.dailyLossLockUsd)} (-${"%.1f".format(shield.dailyLossLockPct)}%)",
-                                c.mt5Red,
-                            )
-                            Mt5KvRow(
-                                "Account Kill-Switch",
-                                "-$${"%.2f".format(shield.maxDrawdownKillUsd)} (-${"%.1f".format(shield.maxDrawdownKillPct)}%)",
-                                c.mt5Red,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Surface(
+                                    color = c.surface,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, c.border),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text("RISK / TRADE", color = c.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            "$${"%.2f".format(shield.riskPerTradeUsd)} (${"%.1f".format(shield.effectiveRiskPct)}%)",
+                                            color = c.mt5Blue,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    color = c.surface,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, c.border),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text("PROFIT GOAL ($rrLabel)", color = c.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            "+$${"%.2f".format(shield.defaultTargetUsd)}",
+                                            color = c.mt5Green,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Surface(
+                                    color = c.surface,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, c.border),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text("AUTO DAILY CAP", color = c.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            "-$${"%.2f".format(shield.dailyLossLockUsd)} (-${"%.1f".format(shield.dailyLossLockPct)}%)",
+                                            color = c.mt5Red,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    color = c.surface,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, c.border),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text("KILL-SWITCH", color = c.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            "-$${"%.2f".format(shield.maxDrawdownKillUsd)} (-${"%.1f".format(shield.maxDrawdownKillPct)}%)",
+                                            color = c.mt5Red,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
                             Mt5KvRow("Max Open Trades", "${shield.maxOpenTrades} simultaneous", c.textPrimary)
                         }
                         HorizontalDivider(color = c.border, thickness = 1.dp)

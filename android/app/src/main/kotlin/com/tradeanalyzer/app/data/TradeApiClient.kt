@@ -310,8 +310,12 @@ class TradeApiClient(
         j.optString("trading_account_mode", mode)
     }
 
-    suspend fun getMyAccount(refresh: Boolean = false): AccountSummary = withContext(Dispatchers.IO) {
-        val j = getJson("/api/me/deriv/account${if (refresh) "?refresh=true" else ""}")
+    suspend fun getMyAccount(refresh: Boolean = false, viewMode: String? = null): AccountSummary = withContext(Dispatchers.IO) {
+        val qp = buildList {
+            if (refresh) add("refresh=true")
+            if (!viewMode.isNullOrBlank()) add("view_mode=$viewMode")
+        }.joinToString("&")
+        val j = getJson("/api/me/deriv/account${if (qp.isNotEmpty()) "?$qp" else ""}")
         AccountSummary(
             connected = j.optBoolean("connected", false),
             accountId = j.optString("account_id"),
@@ -345,9 +349,14 @@ class TradeApiClient(
         )
     }
 
-    suspend fun getMyTrades(refresh: Boolean = false): Pair<List<OpenTrade>, List<ClosedTrade>> =
+    suspend fun getMyTrades(refresh: Boolean = false, viewMode: String? = null): Pair<List<OpenTrade>, List<ClosedTrade>> =
         withContext(Dispatchers.IO) {
-            val j = getJson("/api/me/deriv/trades?limit=200${if (refresh) "&refresh=true" else ""}")
+            val qp = buildList {
+                add("limit=200")
+                if (refresh) add("refresh=true")
+                if (!viewMode.isNullOrBlank()) add("view_mode=$viewMode")
+            }.joinToString("&")
+            val j = getJson("/api/me/deriv/trades?$qp")
             val oArr = j.optJSONArray("open_trades") ?: JSONArray()
             val cArr = j.optJSONArray("closed_trades") ?: JSONArray()
             val errMsg = j.optString("error").ifBlank { j.optString("reason") }

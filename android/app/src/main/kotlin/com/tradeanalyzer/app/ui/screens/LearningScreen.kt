@@ -1,5 +1,6 @@
 package com.tradeanalyzer.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +26,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +64,7 @@ fun LearningScreen(
     val report = state.learning
     val isOwner = state.user?.isOwner == true
     var selectedDiagnosis by remember { mutableStateOf<TradeDiagnosis?>(null) }
+    var activeSection by remember { mutableStateOf("leaderboard") }
 
     selectedDiagnosis?.let { diag ->
         TradeDiagnosisDialog(
@@ -159,9 +162,39 @@ fun LearningScreen(
             HorizontalDivider(color = c.border, thickness = 1.dp)
         }
 
+        // Compact Section Pill Switcher (eliminates endless vertical scrolling!)
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.surface)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf("leaderboard" to "Leaderboard", "dna" to "DNA & Lessons", "rules" to "Market Rules").forEach { (key, lbl) ->
+                    val act = activeSection == key
+                    Surface(
+                        color = if (act) c.mt5Blue else c.bg,
+                        shape = RoundedCornerShape(4.dp),
+                        border = BorderStroke(1.dp, if (act) c.mt5Blue else c.border),
+                        modifier = Modifier.clickable { activeSection = key },
+                    ) {
+                        Text(
+                            text = lbl,
+                            color = if (act) Color.White else c.textPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (act) FontWeight.Bold else FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = c.border, thickness = 1.dp)
+        }
+
         // 1b. Owner Live Market Leaderboard (Top Performers & Real-Money A-List)
         val leaderboard = report?.marketLeaderboard.orEmpty()
-        if (isOwner && leaderboard.isNotEmpty()) {
+        if (activeSection == "leaderboard" && isOwner && leaderboard.isNotEmpty()) {
             item {
                 Mt5SectionBar(
                     title = "Live Market Leaderboard (${leaderboard.size})",
@@ -230,6 +263,7 @@ fun LearningScreen(
         }
 
         // 1b. Trade DNA Flight Recorder & Auto-Tweaks
+        if (activeSection == "dna") {
         item {
             val dna = report?.dna ?: TradeDnaSummary()
             Mt5SectionBar(title = "Trade DNA Flight Recorder & Self-Tweaks")
@@ -388,7 +422,10 @@ fun LearningScreen(
             }
         }
 
+        }
+
         // 2. Plain-English 5-Step Strategy Rules
+        if (activeSection == "rules") {
         item {
             val rules = report?.coreRules?.takeIf { it.isNotEmpty() } ?: listOf(
                 "1. Only trade in the direction of the bigger 4-hour trend.",
@@ -492,6 +529,7 @@ fun LearningScreen(
                     HorizontalDivider(color = c.border, thickness = 0.8.dp)
                 }
             }
+        }
         }
     }
 }

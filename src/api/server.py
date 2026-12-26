@@ -1488,10 +1488,54 @@ async def _run_full_learning_cycle(refresh_candles: bool = True) -> dict[str, An
             )
             _hot_apply_learned_profiles(cfg)
             res["cache_refresh"] = cache_status
+            try:
+                _send_owner_learning_report_telegram(res)
+            except Exception as rep_exc:
+                logger.warning("Owner Telegram learning report skipped: %s", rep_exc)
             return res
         finally:
             LEARNER.running = False
             LEARNER.current_symbol = None
+
+
+def _send_owner_learning_report_telegram(cycle_res: dict[str, Any]) -> None:
+    """Send a concise plain-English summary of what the bot learned to the Owner ONLY on Telegram."""
+    lb = _build_market_leaderboard()
+    active_list = [m for m in lb if m["tier"] != "PAUSED"]
+    paused_list = [m for m in lb if m["tier"] == "PAUSED"]
+    top_winners = [m for m in lb if m["total"] > 0 and m["net_pnl_usd"] > 0][:3]
+
+    attr = cycle_res.get("attribution") or {}
+    working = (attr.get("whats_working") or [])[:2]
+    failing = (attr.get("whats_failing") or [])[:2]
+
+    next_wat = datetime.fromtimestamp(
+        time.time() + 6 * 3600, tz=timezone(timedelta(hours=1))
+    ).strftime("%I:%M %p WAT")
+
+    lines = [
+        "🧠 <b>Self-Learning Cycle Complete</b>",
+        f"Active Markets: <b>{len(active_list)}</b> · Auto-Paused: <b>{len(paused_list)}</b>",
+    ]
+    if top_winners:
+        lines.append("\n🏆 <b>Top Live Performers:</b>")
+        for idx, m in enumerate(top_winners, 1):
+            lines.append(
+                f"  {idx}. <b>{m['name']}</b> — {m['wins']}W/{m['losses']}L ({m['win_rate_pct']:.0f}%) · <b>+${m['net_pnl_usd']:.2f}</b> [{m['tier']}]"
+            )
+    if paused_list:
+        p_names = ", ".join(m["name"] for m in paused_list[:8])
+        lines.append(f"\n⏸ <b>Paused to Protect Balance:</b> {p_names}")
+    if working:
+        lines.append("\n✅ <b>What's Working:</b>")
+        for w in working:
+            lines.append(f"  • {w.get('pattern', '')}: {w.get('win_rate', 0):.0f}% wins (${float(w.get('net_pnl', 0)):+.2f})")
+    if failing:
+        lines.append("\n⚠️ <b>Avoid / Tightened:</b>")
+        for f in failing:
+            lines.append(f"  • {f.get('pattern', '')}: {f.get('win_rate', 0):.0f}% wins (${float(f.get('net_pnl', 0)):+.2f})")
+    lines.append(f"\n⏰ Next automatic learning cycle: <b>{next_wat}</b>")
+    _notify_owner("\n".join(lines))
 
 
 def _launch_background_learning(refresh_candles: bool = True) -> dict[str, Any]:
@@ -4468,9 +4512,10 @@ def _build_plain_english_playbook(attribution: dict[str, Any], profiles: dict[st
 
 
 def _build_market_leaderboard() -> list[dict[str, Any]]:
-    """Build Owner-only live market win-rate & profit leaderboard across all markets."""
+    """Build Owner-only live market win-rate & profit leaderboard across all markets (strictly deduplicated)."""
     stats: dict[str, dict[str, Any]] = {}
     seen_cids: set[str] = set()
+    seen_sigs: set[tuple[str, float, int]] = set()
 
     def _norm_sym(raw_sym: str, shortcode: str = "") -> str:
         s = str(raw_sym or "").strip()
@@ -4488,13 +4533,20 @@ def _build_market_leaderboard() -> list[dict[str, Any]]:
                 return resolved
         return resolve_telegram_symbol(s) or s
 
-    def _add_trade(cid: str, sym: str, pnl: float) -> None:
+    def _add_trade(cid: str, sym: str, pnl: float, sell_ep: int = 0) -> None:
         if not sym:
             return
-        if cid and cid in seen_cids:
+        clean_cid = str(cid or "").strip().removesuffix(".0")
+        pnl_r = round(float(pnl), 2)
+        sig_key = (sym, pnl_r, int(sell_ep or 0) // 60)
+        if clean_cid and clean_cid in seen_cids:
             return
-        if cid:
-            seen_cids.add(cid)
+        if sell_ep and sig_key in seen_sigs:
+            return
+        if clean_cid:
+            seen_cids.add(clean_cid)
+        if sell_ep:
+            seen_sigs.add(sig_key)
         row = stats.setdefault(sym, {"wins": 0, "losses": 0, "net_pnl": 0.0})
         row["net_pnl"] += float(pnl)
         if float(pnl) >= 0.0:
@@ -4502,22 +4554,38 @@ def _build_market_leaderboard() -> list[dict[str, Any]]:
         else:
             row["losses"] += 1
 
-    # 1. Live Deriv closed trades cache
+    # 1. Live Deriv closed trades cache (authoritative primary source)
     cached_book = _DERIV_TRADES_CACHE.get("data") or {}
     for ct in cached_book.get("closed_trades", []) or []:
         sym = _norm_sym(str(ct.get("symbol") or ""), str(ct.get("shortcode") or ""))
-        _add_trade(str(ct.get("contract_id") or ""), sym, float(ct.get("profit", 0.0) or 0.0))
+        _add_trade(
+            str(ct.get("contract_id") or ""),
+            sym,
+            float(ct.get("profit", 0.0) or 0.0),
+            int(ct.get("sell_time") or ct.get("purchase_time") or 0),
+        )
 
-    # 2. Trade DNA persisted closed trades
+    # 2. Trade DNA persisted closed trades (only adds trades not already in Deriv cache)
     for cid, rec in LEARNER.dna_recorder.records.items():
         if rec.get("closed"):
             sym = _norm_sym(str(rec.get("symbol") or ""))
-            _add_trade(str(cid), sym, float(rec.get("pnl_usd", 0.0) or 0.0))
+            _add_trade(
+                str(cid),
+                sym,
+                float(rec.get("pnl_usd", 0.0) or 0.0),
+                int(rec.get("closed_epoch") or rec.get("entry_epoch") or 0),
+            )
 
-    # 3. Persisted synced live trade history
-    for tr in collect_trade_history():
-        sym = _norm_sym(str(tr.get("symbol") or ""), str(tr.get("shortcode") or ""))
-        _add_trade(str(tr.get("contract_id") or ""), sym, float(tr.get("pnl", tr.get("profit", 0.0)) or 0.0))
+    # 3. Persisted synced live trade history (only if neither Deriv cache nor DNA had it)
+    if not seen_cids:
+        for tr in collect_trade_history():
+            sym = _norm_sym(str(tr.get("symbol") or ""), str(tr.get("shortcode") or ""))
+            _add_trade(
+                str(tr.get("contract_id") or ""),
+                sym,
+                float(tr.get("pnl", tr.get("profit", 0.0)) or 0.0),
+                int(tr.get("exit_epoch") or tr.get("sell_time") or 0),
+            )
 
     leaderboard: list[dict[str, Any]] = []
     all_syms = set(LIVE_SYMBOL_PROFILES.keys()) | set(stats.keys())

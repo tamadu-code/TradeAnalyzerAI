@@ -84,7 +84,7 @@ const VIEW_TITLES = {
   trade: "Trade",
   history: "History",
   bot: "Bot & Lab",
-  safety: "Manage Accounts",
+  safety: "Account & Shield",
 };
 
 const FRIENDLY_SYMBOLS = {
@@ -1240,17 +1240,39 @@ function renderShieldBarsAndList(shield, liveRisk) {
   const riskListEl = document.getElementById("riskConfigList");
   if (riskListEl) {
     const isOwnerUser = !currentUser || currentUser.role === "owner";
+    const heroBal = document.getElementById("shieldHeroBalance");
+    const heroHint = document.getElementById("shieldHeroUnlockHint");
+    if (heroBal && shield.balance != null) {
+      heroBal.textContent = `$${Number(shield.balance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
+    if (heroHint) {
+      heroHint.textContent = shield.rr_locked_hint || `All profit goals (up to 1:4.0) unlocked · Max ${shield.max_open_trades} open trades.`;
+    }
     const modeLabel = shield.risk_mode === "fixed_usd"
       ? `$${Number(shield.risk_per_trade_usd).toFixed(2)} Fixed (${Number(shield.effective_risk_pct).toFixed(1)}%)`
       : `${Number(shield.effective_risk_pct).toFixed(2)}% ($${Number(shield.risk_per_trade_usd).toFixed(2)} / trade)`;
     const targetTxt = isOwnerUser
-      ? `+$${Number(shield.default_target_usd).toFixed(2)} (Momentum Guard at +$${Number(shield.momentum_watch_usd).toFixed(2)})`
+      ? `+$${Number(shield.default_target_usd).toFixed(2)} (BE @ +${Number(shield.be_arm_r || 1.15)}R)`
       : `+$${Number(shield.default_target_usd).toFixed(2)} · Auto-Protected`;
     riskListEl.innerHTML = `
-      <div class="risk-row"><span>Your Risk Per Trade</span><strong>${modeLabel}</strong></div>
-      <div class="risk-row"><span>Your Profit Target (1:${rr})</span><strong class="mt5-pos">${targetTxt}</strong></div>
-      <div class="risk-row"><span>Auto Daily Loss Cap</span><strong>Stops at -$${Number(shield.daily_loss_lock_usd).toFixed(2)} (-${Number(shield.daily_loss_lock_pct).toFixed(1)}%)</strong></div>
-      <div class="risk-row"><span>Account Kill-Switch</span><strong>Full stop at -$${Number(shield.max_drawdown_kill_usd).toFixed(2)} (-${Number(shield.max_drawdown_kill_pct).toFixed(1)}%)</strong></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:10px 14px;">
+        <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:10px;">
+          <div class="muted" style="font-size:10.5px;">RISK / TRADE</div>
+          <strong style="font-size:13.5px;display:block;margin-top:3px;">${modeLabel}</strong>
+        </div>
+        <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:10px;">
+          <div class="muted" style="font-size:10.5px;">PROFIT GOAL (1:${rr})</div>
+          <strong class="mt5-pos" style="font-size:13.5px;display:block;margin-top:3px;">${targetTxt}</strong>
+        </div>
+        <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:10px;">
+          <div class="muted" style="font-size:10.5px;">AUTO DAILY CAP</div>
+          <strong class="mt5-neg" style="font-size:13.5px;display:block;margin-top:3px;">-$${Number(shield.daily_loss_lock_usd).toFixed(2)} (-${Number(shield.daily_loss_lock_pct).toFixed(1)}%)</strong>
+        </div>
+        <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:10px;">
+          <div class="muted" style="font-size:10.5px;">ACCOUNT KILL-SWITCH</div>
+          <strong class="mt5-neg" style="font-size:13.5px;display:block;margin-top:3px;">-$${Number(shield.max_drawdown_kill_usd).toFixed(2)} (-${Number(shield.max_drawdown_kill_pct).toFixed(1)}%)</strong>
+        </div>
+      </div>
       <div class="risk-row"><span>Max Simultaneous Trades</span><strong>${shield.max_open_trades} open trades max</strong></div>
       <div class="risk-row"><span>Currency Correlation Guard</span><strong>Max 1 trade per currency</strong></div>
     `;
@@ -3294,6 +3316,22 @@ async function init() {
   if (histM) histM.addEventListener("change", () => { histMonthVal = histM.value; histDateVal = ""; if (histD) histD.value = ""; syncFilterButtons(); renderClosedHistoryList(); });
   if (histD) histD.addEventListener("change", () => { histDateVal = histD.value; histMonthVal = ""; if (histM) histM.value = ""; syncFilterButtons(); renderClosedHistoryList(); });
   syncFilterButtons();
+
+  // Wire compact Learning sub-pills (Leaderboard | DNA & Lessons | Market Rules)
+  document.querySelectorAll("[data-lsec]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.lsec;
+      document.querySelectorAll("[data-lsec]").forEach(b => {
+        const act = b.dataset.lsec === target;
+        b.style.background = act ? "var(--accent)" : "";
+        b.style.color = act ? "#fff" : "";
+        b.style.borderColor = act ? "var(--accent)" : "";
+      });
+      document.querySelectorAll("[data-lsec-pane]").forEach(p => {
+        p.style.display = p.dataset.lsecPane === target ? "" : "none";
+      });
+    });
+  });
 
   refreshLiveTelemetry();
   loadDerivTrades(false);

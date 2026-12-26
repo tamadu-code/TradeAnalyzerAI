@@ -68,6 +68,7 @@ data class AppUiState(
 
     val members: List<UserProfile> = emptyList(),
     val invites: List<InviteItem> = emptyList(),
+    val ownerViewMode: String = "",
     val bannerMessage: String? = null,
 )
 
@@ -315,6 +316,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearBanner() {
         _ui.update { it.copy(bannerMessage = null) }
+    }
+
+    fun setOwnerViewMode(mode: String) {
+        val clean = if (mode.equals("real", ignoreCase = true)) "real" else "demo"
+        _ui.update { it.copy(ownerViewMode = clean) }
+        refreshDashboard(forceRefresh = true)
     }
 
     fun bootstrap() {
@@ -578,7 +585,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 anySuccess = true
                 _ui.update { it.copy(tradingAccountMode = tm) }
             }
-            runCatching { api.getMyAccount(forceRefresh) }.onSuccess { acc ->
+            runCatching { api.getMyAccount(forceRefresh, _ui.value.ownerViewMode.ifBlank { null }) }.onSuccess { acc ->
                 anySuccess = true
                 _ui.update { prev ->
                     if (!acc.connected && prev.account.connected && !forceRefresh && acc.reason != null) {
@@ -588,7 +595,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
-            runCatching { api.getMyTrades(forceRefresh) }.onSuccess { (open, closed) ->
+            runCatching { api.getMyTrades(forceRefresh, _ui.value.ownerViewMode.ifBlank { null }) }.onSuccess { (open, closed) ->
                 anySuccess = true
                 _ui.update { it.copy(openTrades = open, closedTrades = closed) }
             }

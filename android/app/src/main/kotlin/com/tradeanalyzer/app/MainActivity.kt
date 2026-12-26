@@ -309,7 +309,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                             // Manage Accounts, Safety Shield & Friends
                             Mt5DrawerRow(
                                 icon = Icons.Rounded.Shield,
-                                label = "Manage Accounts & Safety",
+                                label = "Account & Shield",
                                 selected = showSafetyScreen,
                                 onClick = {
                                     showSafetyScreen = true
@@ -487,6 +487,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                             vm.selectSymbol(sym)
                                             navigateToTab(Mt5Tab.CHART)
                                         },
+                                        onSelectOwnerViewMode = vm::setOwnerViewMode,
                                     )
                                     Mt5Tab.HISTORY -> HistoryScreen(
                                         state = state,
