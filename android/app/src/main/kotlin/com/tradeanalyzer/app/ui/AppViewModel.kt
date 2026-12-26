@@ -24,6 +24,7 @@ import com.tradeanalyzer.app.data.TradeApiClient
 import com.tradeanalyzer.app.data.UserProfile
 import com.tradeanalyzer.app.ui.theme.ThemeMode
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -89,8 +90,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val ui: StateFlow<AppUiState> = _ui.asStateFlow()
 
     private var pollJob: Job? = null
+    private var viewSwitchJob: Job? = null
     private var networkCallbackRegistered = false
     private var tfManualOverride = false
+    private val accountCacheByMode = mutableMapOf<String, AccountSummary>()
+    private val tradesCacheByMode = mutableMapOf<String, Pair<List<OpenTrade>, List<ClosedTrade>>>()
+    private var prewarmedOtherMode = false
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -320,8 +325,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setOwnerViewMode(mode: String) {
         val clean = if (mode.equals("real", ignoreCase = true)) "real" else "demo"
-        _ui.update { it.copy(ownerViewMode = clean) }
-        refreshDashboard(forceRefresh = false)
+        val cachedAcc = accountCacheByMode[clean]
+        val cachedTrades = tradesCacheByMode[clean]
+        // 0ms instant UI swap from warm phone cache
+        _ui.update { prev ->
+            prev.copy(
+                ownerViewMode = clean,
+                account = cachedAcc ?: prev.account,
+                openTrades = cachedTrades?.first ?: prev.openTrades,
+                closedTrades = cachedTrades?.second ?: prev.closedTrades,
+            )
+        }
+        // Lightweight parallel background sync of ONLY account + trades (skips full dashboard waterfall!)
+        viewSwitchJob?.cancel()
+        viewSwitchJob = viewModelScope.launch {
+            val accDef = async { runCatching { api.getMyAccount(false, clean) }.getOrNull() }
+            val trDef = async { runCatching { api.getMyTrades(false, clean) }.getOrNull() }
+            val acc = accDef.await()
+            val tr = trDef.await()
+            if (acc != null) accountCacheByMode[clean] = acc
+            if (tr != null) tradesCacheByMode[clean] = tr
+            _ui.update { prev ->
+                val curEff = prev.ownerViewMode.ifBlank { prev.tradingAccountMode }
+                if (!curEff.equals(clean, ignoreCase = true)) {
+                    prev
+                } else {
+                    prev.copy(
+                        account = acc ?: prev.account,
+                        openTrades = tr?.first ?: prev.openTrades,
+                        closedTrades = tr?.second ?: prev.closedTrades,
+                    )
+                }
+            }
+        }
     }
 
     fun bootstrap() {
@@ -585,8 +621,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 anySuccess = true
                 _ui.update { it.copy(tradingAccountMode = tm) }
             }
-            runCatching { api.getMyAccount(forceRefresh, _ui.value.ownerViewMode.ifBlank { null }) }.onSuccess { acc ->
+            val effView = _ui.value.ownerViewMode.ifBlank { _ui.value.tradingAccountMode }
+            val accDef = async { runCatching { api.getMyAccount(forceRefresh, _ui.value.ownerViewMode.ifBlank { null }) }.getOrNull() }
+            val trDef = async { runCatching { api.getMyTrades(forceRefresh, _ui.value.ownerViewMode.ifBlank { null }) }.getOrNull() }
+            accDef.await()?.let { acc ->
                 anySuccess = true
+                accountCacheByMode[effView] = acc
                 _ui.update { prev ->
                     if (!acc.connected && prev.account.connected && !forceRefresh && acc.reason != null) {
                         prev
@@ -595,9 +635,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
-            runCatching { api.getMyTrades(forceRefresh, _ui.value.ownerViewMode.ifBlank { null }) }.onSuccess { (open, closed) ->
+            trDef.await()?.let { (open, closed) ->
                 anySuccess = true
+                tradesCacheByMode[effView] = open to closed
                 _ui.update { it.copy(openTrades = open, closedTrades = closed) }
+            }
+            // Quietly pre-warm the opposite Owner view (Demo <-> Real) once so even the first tap is 0ms instant!
+            if (_ui.value.user?.isOwner == true && !prewarmedOtherMode) {
+                prewarmedOtherMode = true
+                val otherMode = if (effView == "real") "demo" else "real"
+                viewModelScope.launch {
+                    val oAcc = async { runCatching { api.getMyAccount(false, otherMode) }.getOrNull() }
+                    val oTr = async { runCatching { api.getMyTrades(false, otherMode) }.getOrNull() }
+                    oAcc.await()?.let { accountCacheByMode[otherMode] = it }
+                    oTr.await()?.let { tradesCacheByMode[otherMode] = it }
+                }
             }
             runCatching { api.getLiveScanners(sym) }.onSuccess { sc ->
                 anySuccess = true
