@@ -65,6 +65,7 @@ from src.learning.analyzer import (
 )
 from src.learning.autolearn import AutonomousLearner, is_forex_symbol
 from src.live.chart_snapshot import FRIENDLY_STRATEGIES, render_chart_snapshot
+from src.live.deriv_hub import DerivStreamHub
 from src.live.executor import DerivDemoExecutor, select_multiplier_for_sl
 from src.live.notifier import AlertNotifier, friendly_direction, friendly_symbol
 from src.live.scanner import LiveLSFScanner
@@ -78,6 +79,7 @@ REPORTS_DIR = PROJECT_ROOT / "reports"
 WEB_DIR = PROJECT_ROOT / "web"
 
 SCANNERS: dict[str, LiveLSFScanner] = {}
+STREAM_HUB: DerivStreamHub | None = None
 EXECUTOR = DerivDemoExecutor()
 NOTIFIER = AlertNotifier()
 LEARNER = AutonomousLearner()
@@ -86,6 +88,9 @@ _LEARN_TASK: asyncio.Task[None] | None = None
 _MANUAL_LEARN_TASK: asyncio.Task[None] | None = None
 _PROFIT_LOCK_TASK: asyncio.Task[None] | None = None
 _LEARNING_LOCK = asyncio.Lock()
+_EXEC_SYMBOL_LOCKS: dict[str, asyncio.Lock] = {}
+_LAST_EXEC_TS: dict[str, float] = {}
+_EXEC_SYMBOL_COOLDOWN_SEC: float = 300.0
 _LIVE_GUARDIANS: dict[str, RiskGuardian] = {}
 _PROFIT_LOCK_PEAKS: dict[int, float] = {}
 _FRIEND_EXECUTORS: dict[str, DerivDemoExecutor] = {}
@@ -510,6 +515,8 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "tp1_r": 1.0,
         "tp2_r": 2.0,
         "pinned": True,
+        "auto_trade_paused": True,
+        "paused_since_epoch": 1798276000,
     },
     # Forex & Gold (London/NY killzone 07:00-17:00 UTC)
     "frxEURUSD": {
@@ -749,9 +756,30 @@ async def _auto_execute_demo(
     expires_epoch: int | None = None,
     ttl_sec: int = 600,
 ) -> None:
+    sym_lock = _EXEC_SYMBOL_LOCKS.setdefault(sig.symbol, asyncio.Lock())
+    async with sym_lock:
+        await _auto_execute_demo_locked(sig, expires_epoch=expires_epoch, ttl_sec=ttl_sec)
+
+
+async def _auto_execute_demo_locked(
+    sig: TradeSignal,
+    expires_epoch: int | None = None,
+    ttl_sec: int = 600,
+) -> None:
     try:
+        # Strict per-symbol cooldown: prevents double-firing 2 identical trades seconds apart
+        now_mono = time.time()
+        last_ts = _LAST_EXEC_TS.get(sig.symbol, 0.0)
+        if now_mono - last_ts < _EXEC_SYMBOL_COOLDOWN_SEC:
+            sc_cd = SCANNERS.get(sig.symbol)
+            if sc_cd is not None:
+                sc_cd._log_event("COOLDOWN", f"Skipped duplicate {sig.direction.value} within {int(_EXEC_SYMBOL_COOLDOWN_SEC)}s")
+            if STATE.pending_signal and STATE.pending_signal.get("symbol") == sig.symbol:
+                STATE.pending_signal["status"] = "SKIPPED (DUPLICATE_COOLDOWN)"
+            return
+
         # Closed-loop self-learning guardrail: respect auto-pause, muted buckets, and Trade DNA rules
-        now_ep = int(time.time())
+        now_ep = int(now_mono)
         exp_ep = int(expires_epoch if expires_epoch is not None else (now_ep + ttl_sec))
         now_utc_hour = datetime.now(tz=timezone.utc).hour
         sc = SCANNERS.get(sig.symbol)
@@ -809,6 +837,9 @@ async def _auto_execute_demo(
             "status": "PENDING",
             "dna_ctx": dna_ctx,
         }
+
+        # Record cooldown timestamp before placing any trades so a second simultaneous signal cannot slip through
+        _LAST_EXEC_TS[sig.symbol] = time.time()
 
         # 1. Owner handling: Auto-Trade vs Ask Me First (1-Tap Approval)
         recs: list[dict[str, Any]] = []
@@ -910,14 +941,14 @@ async def _auto_execute_demo(
                     STATE.pending_signal["status"] = f"SKIPPED ({risk_reason})"
                 _notify_shield_pause("owner", _get_owner_telegram_chat_id(), risk_reason)
 
-        # 2. Friends handling: respect EACH friend's Pro status + Auto-Trade vs Ask Me First mode!
-        for friend in AUTH_STORE.list_active_friends_with_creds():
+        # 2. Friends handling: run all Pro friends in PARALLEL for fast execution!
+        async def _execute_pro_friend(friend: dict[str, Any]) -> None:
             if not friend.get("is_pro"):
-                continue
+                return
             pat = friend.get("_deriv_pat")
             app_id = friend.get("_deriv_app_id")
             if not pat or not app_id:
-                continue
+                return
             if str(friend.get("execution_mode", "Demo Autonomous")) == "1-Tap Approval":
                 _queue_user_pending_signal(friend["id"], base_card)
                 if friend.get("telegram_chat_id"):
@@ -928,7 +959,7 @@ async def _auto_execute_demo(
                         caption=_format_approval_alert(base_card, f_rr, ttl_sec),
                         reply_markup=NOTIFIER.build_approval_markup(base_card["id"]),
                     )
-                continue
+                return
 
             try:
                 f_mode = str(friend.get("account_mode", "demo")).lower()
@@ -965,7 +996,7 @@ async def _auto_execute_demo(
                     )
                     if not f_allowed:
                         _notify_shield_pause(f"friend:{friend['id']}", friend.get("telegram_chat_id"), f_reason)
-                        continue
+                        return
                     f_risk = round(max(1.0, f_shield["risk_per_trade_usd"] * risk_mult), 2)
                     f_tp2_r = f_shield["target_rr"]
                     f_tp1_r = min(1.0, f_tp2_r * 0.5)
@@ -992,7 +1023,10 @@ async def _auto_execute_demo(
                         )
             except Exception as f_exc:
                 logger.warning("Friend execution skipped for %s: %s", friend.get("id"), f_exc)
-                continue
+
+        pro_friends = AUTH_STORE.list_active_friends_with_creds()
+        if pro_friends:
+            await asyncio.gather(*[_execute_pro_friend(f) for f in pro_friends], return_exceptions=True)
 
         # 3. Built-in $10,000 Practice Wallet friends (users without Deriv linked yet!)
         for p_friend in AUTH_STORE.list_active_practice_friends():
@@ -1235,8 +1269,10 @@ def _hot_apply_learned_profiles(base_cfg) -> None:
 
 
 async def _restart_scanner_with_strategy(sym: str, strategy: str, base_cfg) -> None:
-    """Stop the old scanner for `sym` and start a fresh one using the newly promoted strategy."""
+    """Stop the old scanner for `sym` and register a fresh one on the shared Deriv Stream Hub."""
     old = SCANNERS.get(sym)
+    if STREAM_HUB is not None:
+        STREAM_HUB.unregister_scanner(sym)
     if old is not None:
         try:
             await old.stop()
@@ -1244,8 +1280,11 @@ async def _restart_scanner_with_strategy(sym: str, strategy: str, base_cfg) -> N
             pass
     overrides = LIVE_SYMBOL_PROFILES.get(sym, {})
     sc = _build_scanner_for_symbol(sym, strategy, base_cfg, overrides)
-    sc.start()
     SCANNERS[sym] = sc
+    if STREAM_HUB is not None:
+        STREAM_HUB.register_scanner(sc)
+    else:
+        sc.start()
 
 
 async def _run_full_learning_cycle(refresh_candles: bool = True) -> dict[str, Any]:
@@ -1753,17 +1792,19 @@ async def _register_telegram_webhook() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global _LEARN_TASK, _PROFIT_LOCK_TASK
+    global _LEARN_TASK, _PROFIT_LOCK_TASK, STREAM_HUB
     cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
     SCANNERS.clear()
+    STREAM_HUB = DerivStreamHub(cfg.deriv.ws_url)
     for sym, overrides in LIVE_SYMBOL_PROFILES.items():
         if sym not in cfg.symbols:
             continue
         learned_strat = None if overrides.get("pinned") else LEARNER.profiles.get(sym, {}).get("strategy")
         strategy = str(learned_strat or overrides.get("strategy", "lsf"))
         sc = _build_scanner_for_symbol(sym, strategy, cfg, overrides)
-        sc.start()
         SCANNERS[sym] = sc
+        STREAM_HUB.register_scanner(sc)
+    STREAM_HUB.start()
     # Seed EXECUTOR with any open trades recorded in persisted trade_dna.json so
     # proposal_open_contract tracks them immediately even if Deriv rate-limits `portfolio` on boot.
     try:
@@ -1797,6 +1838,9 @@ async def lifespan(_app: FastAPI):
             _LEARN_TASK.cancel()
         if _PROFIT_LOCK_TASK is not None:
             _PROFIT_LOCK_TASK.cancel()
+        if STREAM_HUB is not None:
+            await STREAM_HUB.stop()
+            STREAM_HUB = None
         for sc in SCANNERS.values():
             await sc.stop()
         SCANNERS.clear()
@@ -3110,6 +3154,10 @@ def connect_my_broker(req: UserBrokerConnectRequest, request: Request) -> dict[s
 
 
 def _practice_live_price(symbol: str, fallback: float) -> float:
+    if STREAM_HUB is not None:
+        px = STREAM_HUB.get_live_price(symbol)
+        if px is not None and px > 0:
+            return float(px)
     sc = SCANNERS.get(symbol)
     if sc is not None and sc.status.last_price is not None and float(sc.status.last_price) > 0:
         return float(sc.status.last_price)
@@ -4505,9 +4553,61 @@ GRANULARITY_MAP: dict[str, int] = {
 
 @app.websocket("/ws/live/{symbol}")
 async def live_candle_stream(websocket: WebSocket, symbol: str, timeframe: str = "M5") -> None:
-    """Relay real-time Deriv WebSocket historical + live ticking OHLC candles to the browser."""
+    """Relay real-time Deriv historical + live ticking OHLC candles to the browser.
+
+    For M5/M15/H1/H4/D1 on any active market, serves directly from the shared in-memory
+    `DerivStreamHub` (zero extra Deriv WebSockets -> zero HTTP 429s, instant load!).
+    Falls back to a direct Deriv WS only for M1 or unlisted symbols.
+    """
     await websocket.accept()
-    granularity = GRANULARITY_MAP.get(timeframe.upper(), 300)
+    tf_up = timeframe.upper()
+
+    if STREAM_HUB is not None and tf_up in ("M5", "M15", "H1", "H4", "D1") and symbol in SCANNERS:
+        q, entry = STREAM_HUB.subscribe_chart(symbol, tf_up)
+        try:
+            hist = STREAM_HUB.get_chart_history(symbol, tf_up)
+            if hist:
+                await websocket.send_json(
+                    {
+                        "type": "history",
+                        "symbol": symbol,
+                        "timeframe": tf_up,
+                        "candles": hist,
+                    }
+                )
+
+            async def _pump_hub() -> None:
+                while True:
+                    msg = await q.get()
+                    await websocket.send_json(msg)
+
+            async def _watch_hub_client() -> None:
+                while True:
+                    await websocket.receive_text()
+
+            pump_task = asyncio.create_task(_pump_hub())
+            watch_task = asyncio.create_task(_watch_hub_client())
+            _, pending = await asyncio.wait(
+                {pump_task, watch_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for t in pending:
+                t.cancel()
+                try:
+                    await t
+                except BaseException:
+                    pass
+        except WebSocketDisconnect:
+            return
+        except Exception as exc:
+            try:
+                await websocket.send_json({"type": "error", "message": str(exc)})
+            except Exception:
+                pass
+        finally:
+            STREAM_HUB.unsubscribe_chart(symbol, entry)
+        return
+
+    granularity = GRANULARITY_MAP.get(tf_up, 300)
     candle_count = 365 if granularity >= 86400 else (720 if granularity >= 14400 else 2000)
     cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
     deriv_url = cfg.deriv.ws_url

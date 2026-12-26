@@ -867,19 +867,20 @@ function updateSignalPriceLines() {
   }
 }
 
-function connectLiveChart(symbol, timeframe) {
+function connectLiveChart(symbol, timeframe, isReconnect = false) {
   ensureTvChart();
   if (liveWs) {
     liveWs.onclose = null;
     liveWs.close();
     liveWs = null;
   }
-  // Immediately clear stale overlays/series from the previous symbol so differing
-  // Forex vs 24/7 timestamps can NEVER merge and push candles off to the left edge!
-  chartBars = [];
-  clearAllChartOverlays();
-  if (candleSeries) {
-    try { candleSeries.setData([]); } catch { /* ignore */ }
+  // Only wipe bars when switching symbol/timeframe — NEVER on transient reconnects (prevents flickering!)
+  if (!isReconnect) {
+    chartBars = [];
+    clearAllChartOverlays();
+    if (candleSeries) {
+      try { candleSeries.setData([]); } catch { /* ignore */ }
+    }
   }
 
   const badge = document.getElementById("liveBadge");
@@ -990,7 +991,7 @@ function connectLiveChart(symbol, timeframe) {
       badge.innerHTML = `<span class="dot"></span>RECONNECTING`;
     }
     setTimeout(() => {
-      if (currentSymbol === symbol && currentTf === timeframe) connectLiveChart(symbol, timeframe);
+      if (currentSymbol === symbol && currentTf === timeframe) connectLiveChart(symbol, timeframe, true);
     }, 3000);
   };
 }
@@ -1101,13 +1102,17 @@ function updateAutoShieldPreview() {
   const warnHtml = sh.high_risk_warning
     ? `<div style="margin-top:6px;padding:6px 8px;border-radius:4px;background:rgba(245,158,11,0.12);color:var(--amber);font-weight:600;">${sh.high_risk_warning}</div>`
     : "";
+  const isOwnerUser = !currentUser || currentUser.role === "owner";
+  const protectCell = isOwnerUser
+    ? `<div>Momentum Guard: <strong class="mt5-pos">Arms at +$${sh.momentum_watch_usd.toFixed(2)} (+${sh.momentum_watch_r}R)</strong></div>`
+    : `<div>Profit Protection: <strong class="mt5-pos">Auto-Active</strong></div>`;
   box.innerHTML = `
     <div style="font-weight:700;margin-bottom:6px;">Your Auto-Calculated Safety Shield (on $${sh.balance.toFixed(2)} balance)</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;" class="mono">
       <div>Risk / Trade: <strong>$${sh.risk_per_trade_usd.toFixed(2)} (${sh.effective_risk_pct.toFixed(1)}%)</strong></div>
       <div>1:${sh.target_rr} Profit Goal: <strong class="mt5-pos">+$${sh.default_target_usd.toFixed(2)}</strong></div>
       <div>Auto Daily Cap: <strong class="mt5-neg">-$${sh.daily_loss_lock_usd.toFixed(2)} (${sh.daily_loss_lock_pct.toFixed(1)}%)</strong></div>
-      <div>Momentum Guard: <strong class="mt5-pos">Arms at +$${sh.momentum_watch_usd.toFixed(2)} (+${sh.momentum_watch_r}R)</strong></div>
+      ${protectCell}
       <div>Account Kill-Switch: <strong class="mt5-neg">-$${sh.max_drawdown_kill_usd.toFixed(2)} (${sh.max_drawdown_kill_pct.toFixed(1)}%)</strong></div>
       <div>Max Open Trades: <strong>${sh.max_open_trades} at once</strong></div>
     </div>
@@ -1130,12 +1135,16 @@ function renderShieldBarsAndList(shield, liveRisk) {
   }
   const riskListEl = document.getElementById("riskConfigList");
   if (riskListEl) {
+    const isOwnerUser = !currentUser || currentUser.role === "owner";
     const modeLabel = shield.risk_mode === "fixed_usd"
       ? `$${Number(shield.risk_per_trade_usd).toFixed(2)} Fixed (${Number(shield.effective_risk_pct).toFixed(1)}%)`
       : `${Number(shield.effective_risk_pct).toFixed(2)}% ($${Number(shield.risk_per_trade_usd).toFixed(2)} / trade)`;
+    const targetTxt = isOwnerUser
+      ? `+$${Number(shield.default_target_usd).toFixed(2)} (Momentum Guard at +$${Number(shield.momentum_watch_usd).toFixed(2)})`
+      : `+$${Number(shield.default_target_usd).toFixed(2)} · Auto-Protected`;
     riskListEl.innerHTML = `
       <div class="risk-row"><span>Your Risk Per Trade</span><strong>${modeLabel}</strong></div>
-      <div class="risk-row"><span>Your Profit Target (1:${rr})</span><strong class="mt5-pos">+$${Number(shield.default_target_usd).toFixed(2)} (Momentum Guard at +$${Number(shield.momentum_watch_usd).toFixed(2)})</strong></div>
+      <div class="risk-row"><span>Your Profit Target (1:${rr})</span><strong class="mt5-pos">${targetTxt}</strong></div>
       <div class="risk-row"><span>Auto Daily Loss Cap</span><strong>Stops at -$${Number(shield.daily_loss_lock_usd).toFixed(2)} (-${Number(shield.daily_loss_lock_pct).toFixed(1)}%)</strong></div>
       <div class="risk-row"><span>Account Kill-Switch</span><strong>Full stop at -$${Number(shield.max_drawdown_kill_usd).toFixed(2)} (-${Number(shield.max_drawdown_kill_pct).toFixed(1)}%)</strong></div>
       <div class="risk-row"><span>Max Simultaneous Trades</span><strong>${shield.max_open_trades} open trades max</strong></div>
@@ -2480,6 +2489,57 @@ async function init() {
 
     const ownerCard = document.getElementById("ownerFriendsCard");
     if (ownerCard) ownerCard.style.display = isOwner ? "block" : "none";
+    const signalCard = document.getElementById("signalCard");
+    if (signalCard) signalCard.style.display = isOwner ? "" : "none";
+    const ownerModeCard = document.getElementById("ownerTradingModeCard");
+    if (ownerModeCard) ownerModeCard.style.display = isOwner ? "" : "none";
+    const kpiPfRow = document.getElementById("kpiPfRow");
+    if (kpiPfRow) kpiPfRow.style.display = isOwner ? "" : "none";
+    const ownerThemeSec = document.getElementById("ownerThemeSection");
+    if (ownerThemeSec) ownerThemeSec.style.display = isOwner ? "" : "none";
+    const accTabBtn = document.getElementById("safetyAccountTabBtn");
+    if (accTabBtn) accTabBtn.textContent = isOwner ? "App & Friends" : "Account";
+
+    const hasPro = isOwner || Boolean(user.is_pro);
+    const customRiskBadge = document.getElementById("customRiskBadge");
+    if (customRiskBadge) {
+      customRiskBadge.textContent = hasPro ? "CUSTOM" : "PRO";
+      customRiskBadge.className = `badge ${hasPro ? "cyan" : "status"}`;
+    }
+    const mySettingsForm = document.getElementById("mySettingsForm");
+    if (mySettingsForm) {
+      mySettingsForm.style.display = hasPro ? "" : "none";
+    }
+    const mySettingsFb = document.getElementById("mySettingsFeedback");
+    if (mySettingsFb && !hasPro) {
+      mySettingsFb.textContent = "Free Practice accounts use safe Balanced defaults (0.5% risk · 1:2 target). Upgrade to Pro to customize risk & profit goals.";
+    }
+
+    const memberAccCard = document.getElementById("memberAccountCard");
+    if (memberAccCard) {
+      memberAccCard.style.display = isOwner ? "none" : "block";
+      if (!isOwner) {
+        const badgeEl = document.getElementById("memberPlanBadge");
+        const nameEl = document.getElementById("memberAccountName");
+        const descEl = document.getElementById("memberAccountPlanDesc");
+        if (nameEl) nameEl.textContent = `${user.name || "Member"} · ${user.email || ""}`;
+        if (user.is_pro) {
+          const daysLeft = user.pro_days_left;
+          if (badgeEl) {
+            badgeEl.textContent = daysLeft != null ? `PRO · ${daysLeft}d LEFT` : "PRO · LIFETIME";
+            badgeEl.className = "badge long";
+          }
+          if (descEl) descEl.textContent = "Pro active — 24/7 Deriv Auto-Trading, Telegram Live Alerts & Custom Risk unlocked.";
+        } else {
+          if (badgeEl) {
+            badgeEl.textContent = "FREE PLAN";
+            badgeEl.className = "badge status";
+          }
+          if (descEl) descEl.textContent = "Free $10,000 Practice Wallet active. Upgrade to Pro anytime to connect Deriv & Telegram.";
+        }
+      }
+    }
+
     document.querySelectorAll('[data-view="bot"]').forEach(el => {
       el.style.display = isOwner ? "" : "none";
     });
@@ -2976,7 +3036,10 @@ async function init() {
   refreshLiveTelemetry();
   loadDerivTrades(false);
   setInterval(refreshLiveTelemetry, 10000);
-  setInterval(() => loadDerivTrades(false), 15000);
+  setInterval(() => {
+    loadDerivTrades(false);
+    refreshAccountHeaderFn(false);
+  }, 15000);
 
   window.addEventListener("resize", () => {
     resizeWebCharts();

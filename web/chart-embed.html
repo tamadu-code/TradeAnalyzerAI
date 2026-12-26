@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>TradeAnalyzerAI Live Chart</title>
   <script src="/static/vendor/lightweight-charts.js"></script>
-  <script src="/static/indicators.js?v=20261224l"></script>
+  <script src="/static/indicators.js?v=20261226a"></script>
   <style>
     :root { --bg:#0B0E11; --surf:#131722; --txt:#E6EDF3; --mut:#848E9C; --bd:#232A38; --blue:#2979FF; --green:#26A69A; --red:#F23645; }
     [data-theme="light"] { --bg:#FFFFFF; --surf:#F5F7FA; --txt:#111827; --mut:#6B7280; --bd:#E1E5EC; }
@@ -628,22 +628,26 @@
       }
     }
 
-    function connectStream(symbol, tf) {
+    function connectStream(symbol, tf, isReconnect = false) {
       if (liveWs) { liveWs.onclose = null; liveWs.close(); liveWs = null; }
       if (restFallbackTimer) { clearInterval(restFallbackTimer); restFallbackTimer = null; }
       wsConnected = false;
-      bars = [];
-      clearAllOverlays();
-      if (candleSeries) {
-        try { candleSeries.setData([]); } catch {}
+      if (!isReconnect) {
+        bars = [];
+        clearAllOverlays();
+        if (candleSeries) {
+          try { candleSeries.setData([]); } catch {}
+        }
+        setStatus(`Loading ${symbol.replace(/^frx|^cry/, "")} ${tf}...`);
       }
-      setStatus(`Loading ${symbol.replace(/^frx|^cry/, "")} ${tf}...`);
 
       const dec = decOf(symbol);
       candleSeries.applyOptions({ priceFormat: { type: "price", precision: dec, minMove: Math.pow(10, -dec) } });
 
       // 1. Instant HTTPS candle bootstrap (<300ms even if WebSocket is slow or blocked on mobile)
-      loadRestCandles(symbol, tf, false);
+      if (!isReconnect || !bars.length) {
+        loadRestCandles(symbol, tf, isReconnect);
+      }
 
       // 2. Live WebSocket stream on top for real-time ticking candles
       try {
@@ -682,7 +686,7 @@
         liveWs.onclose = () => {
           wsConnected = false;
           document.getElementById("liveDot").style.background = "#F59E0B";
-          setTimeout(() => { if (curSym === symbol && curTf === tf) connectStream(symbol, tf); }, 5000);
+          setTimeout(() => { if (curSym === symbol && curTf === tf) connectStream(symbol, tf, true); }, 5000);
         };
       } catch {}
 

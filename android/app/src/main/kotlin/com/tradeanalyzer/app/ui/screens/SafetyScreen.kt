@@ -231,7 +231,7 @@ fun SafetyScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = tab.label,
+                        text = if (tab == SafetySubTab.ACCOUNT && !isOwner) "ACCOUNT" else tab.label,
                         color = if (selected) c.mt5Blue else c.textMuted,
                         fontSize = 11.sp,
                         fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
@@ -271,7 +271,11 @@ fun SafetyScreen(
                             )
                             Mt5KvRow(
                                 "$rrLabel Profit Goal",
-                                "+$${"%.2f".format(shield.defaultTargetUsd)} (Guard @ +$${"%.2f".format(shield.momentumWatchUsd)})",
+                                if (isOwner) {
+                                    "+$${"%.2f".format(shield.defaultTargetUsd)} (Guard @ +$${"%.2f".format(shield.momentumWatchUsd)})"
+                                } else {
+                                    "+$${"%.2f".format(shield.defaultTargetUsd)} · Auto-Protected"
+                                },
                                 c.mt5Green,
                             )
                             Mt5KvRow(
@@ -305,6 +309,45 @@ fun SafetyScreen(
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            if (user != null && !user.hasProAccess) {
+                                Surface(
+                                    color = c.amber.copy(alpha = 0.10f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, c.amber.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = "Unlock Custom Risk & Profit Goals",
+                                            color = c.textPrimary,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = "Free Practice accounts use safe Balanced defaults (0.5% risk · 1:2 target). Upgrade to Pro (${state.proOffer.priceLabel}) to customize your risk per trade, fixed-dollar sizing, and profit targets.",
+                                            color = c.textMuted,
+                                            fontSize = 12.sp,
+                                        )
+                                        if (state.proOffer.paymentUrl.isNotBlank()) {
+                                            Button(
+                                                onClick = {
+                                                    runCatching {
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(state.proOffer.paymentUrl)))
+                                                    }
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = c.mt5Blue, contentColor = Color.White),
+                                                shape = RoundedCornerShape(5.dp),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Text("Upgrade to Pro (${state.proOffer.priceLabel})", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = { riskMode = "pct" },
@@ -466,6 +509,7 @@ fun SafetyScreen(
                                     .height(44.dp),
                             ) {
                                 Text("Save Risk & Goal", fontWeight = FontWeight.Bold)
+                            }
                             }
                         }
                         HorizontalDivider(color = c.border, thickness = 1.dp)
@@ -1045,6 +1089,77 @@ fun SafetyScreen(
                                     }
                                     HorizontalDivider(color = c.border, thickness = 0.8.dp)
                                 }
+                            }
+                            HorizontalDivider(color = c.border, thickness = 1.dp)
+                        }
+                    }
+
+                    // Non-owner My Plan & Account card
+                    if (!isOwner && user != null) {
+                        item {
+                            Mt5SectionBar(
+                                title = "My Plan & Account",
+                                trailing = {
+                                    Mt5TagPill(
+                                        text = user.proLabel,
+                                        color = if (user.hasProAccess) c.mt5Green else c.amber,
+                                    )
+                                },
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "${user.name} · ${user.email}",
+                                    color = c.textPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = if (user.hasProAccess) {
+                                        "Pro active — 24/7 Deriv Auto-Trading, Telegram Live Alerts & Custom Risk unlocked."
+                                    } else {
+                                        "Free \$10,000 Practice Wallet active. Upgrade to Pro (${state.proOffer.priceLabel}) to unlock Deriv Auto-Trading, Telegram Alerts & Custom Risk."
+                                    },
+                                    color = c.textMuted,
+                                    fontSize = 12.sp,
+                                )
+                                if (!user.hasProAccess && state.proOffer.paymentUrl.isNotBlank()) {
+                                    Button(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(state.proOffer.paymentUrl)))
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = c.mt5Blue, contentColor = Color.White),
+                                        shape = RoundedCornerShape(5.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("Upgrade to Pro (${state.proOffer.priceLabel})", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                if (state.proOffer.communityUrl.isNotBlank()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(state.proOffer.communityUrl)))
+                                            }
+                                        },
+                                        border = BorderStroke(1.dp, c.mt5Blue.copy(alpha = 0.65f)),
+                                        shape = RoundedCornerShape(5.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("Join Community Group", color = c.mt5Blue, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                Text(
+                                    text = "Built & owned by Tamoruk Technologies Ltd",
+                                    color = c.textMuted,
+                                    fontSize = 11.sp,
+                                )
                             }
                             HorizontalDivider(color = c.border, thickness = 1.dp)
                         }
