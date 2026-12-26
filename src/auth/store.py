@@ -136,6 +136,14 @@ CREATE TABLE IF NOT EXISTS practice_wallets (
     balance DOUBLE PRECISION NOT NULL DEFAULT 10000.0,
     state_json TEXT NOT NULL DEFAULT '{}'
 );
+
+CREATE TABLE IF NOT EXISTS sent_alerts (
+    alert_key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    chat_id TEXT,
+    sent_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sent_alerts_kind ON sent_alerts(kind);
 """
 
 SQLITE_SCHEMA = """
@@ -186,6 +194,14 @@ CREATE TABLE IF NOT EXISTS practice_wallets (
     balance REAL NOT NULL DEFAULT 10000.0,
     state_json TEXT NOT NULL DEFAULT '{}'
 );
+
+CREATE TABLE IF NOT EXISTS sent_alerts (
+    alert_key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    chat_id TEXT,
+    sent_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sent_alerts_kind ON sent_alerts(kind);
 """
 
 
@@ -759,3 +775,56 @@ class AuthStore:
                     (user_id, bal, payload),
                 )
                 conn.commit()
+
+    # ---------- Persistent Telegram Alert Deduplication Ledger ----------
+    def has_alert_been_sent(self, alert_key: str) -> bool:
+        key = str(alert_key or "").strip()
+        if not key:
+            return False
+        p = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(f"SELECT 1 FROM sent_alerts WHERE alert_key = {p} LIMIT 1", (key,))
+            return cur.fetchone() is not None
+
+    def mark_alert_sent(self, alert_key: str, kind: str = "generic", chat_id: str | None = None) -> bool:
+        """Atomically record an alert as SENT in persistent storage.
+
+        Returns True if this call newly marked the alert (safe to send),
+        or False if this exact alert_key was ALREADY sent previously.
+        """
+        key = str(alert_key or "").strip()
+        if not key:
+            return False
+        p = self._ph()
+        now_iso = datetime.now(tz=timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            if self.is_postgres:
+                cur.execute(
+                    f"INSERT INTO sent_alerts (alert_key, kind, chat_id, sent_at) VALUES ({p}, {p}, {p}, {p}) "
+                    f"ON CONFLICT (alert_key) DO NOTHING",
+                    (key, str(kind or "generic"), str(chat_id or "") or None, now_iso),
+                )
+                return bool(cur.rowcount and cur.rowcount > 0)
+            cur.execute(
+                f"INSERT OR IGNORE INTO sent_alerts (alert_key, kind, chat_id, sent_at) VALUES ({p}, {p}, {p}, {p})",
+                (key, str(kind or "generic"), str(chat_id or "") or None, now_iso),
+            )
+            conn.commit()
+            return bool(cur.rowcount and cur.rowcount > 0)
+
+    def list_sent_alert_keys(self, kind: str | None = None, limit: int = 5000) -> set[str]:
+        p = self._ph()
+        lim = max(1, min(20000, int(limit)))
+        with self._connect() as conn:
+            cur = conn.cursor()
+            if kind:
+                cur.execute(
+                    f"SELECT alert_key FROM sent_alerts WHERE kind = {p} ORDER BY sent_at DESC LIMIT {lim}",
+                    (str(kind),),
+                )
+            else:
+                cur.execute(f"SELECT alert_key FROM sent_alerts ORDER BY sent_at DESC LIMIT {lim}")
+            rows = cur.fetchall()
+            return {str(r["alert_key"] if isinstance(r, dict) else r[0]) for r in rows}

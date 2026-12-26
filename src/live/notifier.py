@@ -6,11 +6,37 @@ import os
 import secrets
 import threading
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from src.data.deriv_account import load_dotenv
 
 logger = logging.getLogger(__name__)
+WAT_TZ = timezone(timedelta(hours=1))
+
+
+def format_wat_timestamp(epoch: float | int | None = None) -> str:
+    """Format a Unix epoch (or current time) in readable WAT (West Africa Time)."""
+    dt = (
+        datetime.fromtimestamp(float(epoch), tz=WAT_TZ)
+        if epoch is not None and float(epoch) > 0
+        else datetime.now(tz=WAT_TZ)
+    )
+    return dt.strftime("%Y-%m-%d %I:%M %p WAT")
+
+
+def stamp_alert_text(text: str, max_len: int | None = None) -> str:
+    """Append a uniform WAT sent timestamp & sent badge to every outgoing Telegram alert."""
+    body = str(text or "").strip()
+    if not body:
+        return body
+    if "🕒" in body:
+        return body[:max_len] if max_len else body
+    footer = f"\n<i>🕒 {format_wat_timestamp()} · Sent ✓</i>"
+    if max_len is not None and len(body) + len(footer) > max_len:
+        keep = max(0, max_len - len(footer) - 1)
+        body = body[:keep].rstrip() + "…"
+    return body + footer
 
 FRIENDLY_SYMBOL_NAMES: dict[str, str] = {
     "R_10": "Volatility 10",
@@ -162,7 +188,7 @@ class AlertNotifier:
 
         _add_field("chat_id", str(chat_id))
         if caption:
-            _add_field("caption", caption[:1020])
+            _add_field("caption", stamp_alert_text(caption, max_len=1020))
             _add_field("parse_mode", "HTML")
         if reply_markup is not None:
             _add_field("reply_markup", json.dumps(reply_markup))
@@ -239,7 +265,7 @@ class AlertNotifier:
             return False
         payload: dict[str, Any] = {
             "chat_id": str(chat_id),
-            "text": text,
+            "text": stamp_alert_text(text, max_len=4090),
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         }

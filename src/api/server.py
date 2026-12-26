@@ -68,7 +68,7 @@ from src.live.chart_snapshot import FRIENDLY_STRATEGIES, render_chart_snapshot
 from src.live.deriv_hub import DerivStreamHub
 from src.live.executor import DerivDemoExecutor, select_multiplier_for_sl
 from src.live.news_shield import EconomicNewsShield
-from src.live.notifier import AlertNotifier, friendly_direction, friendly_symbol
+from src.live.notifier import AlertNotifier, format_wat_timestamp, friendly_direction, friendly_symbol
 from src.live.scanner import LiveLSFScanner
 from src.models import TradeSignal
 from src.risk.guardian import RiskGuardian
@@ -145,8 +145,28 @@ _FRIEND_EXECUTOR_KEYS: dict[str, tuple[str, str, str]] = {}
 _TELEGRAM_LINK_CODES: dict[str, dict[str, Any]] = {}
 _NOTIFIED_CLOSED_CIDS: set[int] = set()
 _CLOSED_ALERT_SEEDED: bool = False
+_REAL_CLOSED_ALERT_SEEDED: bool = False
 _SHIELD_ALERTS_SENT: set[tuple[str, str, str]] = set()
 SESSION_COOKIE_NAME = "tta_session"
+
+
+def _claim_alert_once(alert_key: str, kind: str, chat_id: str | None = None) -> bool:
+    """Persistently claim a one-time Telegram alert key in SQLite/Postgres so restarts NEVER resend it."""
+    try:
+        return AUTH_STORE.mark_alert_sent(alert_key, kind=kind, chat_id=chat_id)
+    except Exception as exc:
+        logger.debug("Persistent alert dedup check failed for %s: %s", alert_key, exc)
+        return True
+
+
+def _mark_closed_contract_notified(cid: int, kind: str = "closed_trade") -> None:
+    """Record a closed contract_id in both RAM and persistent DB so after-trade alerts never repeat."""
+    c_int = int(cid)
+    _NOTIFIED_CLOSED_CIDS.add(c_int)
+    try:
+        AUTH_STORE.mark_alert_sent(f"closed:{c_int}", kind=kind, chat_id=_get_owner_telegram_chat_id())
+    except Exception as exc:
+        logger.debug("Failed persisting closed alert key for #%s: %s", c_int, exc)
 
 
 def _get_friend_executor(
@@ -339,6 +359,8 @@ def _notify_shield_pause(account_key: str, chat_id: str | None, reason: str | No
     if dedup_key in _SHIELD_ALERTS_SENT:
         return
     _SHIELD_ALERTS_SENT.add(dedup_key)
+    if not _claim_alert_once(f"shield:{account_key}:{utc_day}:{kind}", kind="shield", chat_id=chat_id):
+        return
     NOTIFIER.send_to_bg(chat_id, f"{headline}\n{body}\n<i>Detail: {reason}</i>")
 
 
@@ -1906,7 +1928,7 @@ async def _evaluate_and_protect_open_trades(
                         orig_tp_price=tr.get("take_profit_price"),
                         locked_pnl_usd=profit,
                     )
-                    _NOTIFIED_CLOSED_CIDS.add(cid_int)
+                    _mark_closed_contract_notified(cid_int, kind="time_harvest")
                     _DERIV_TRADES_CACHE["ts"] = 0.0
                     _DERIV_ACC_CACHE["ts"] = 0.0
                 active_cids.discard(cid_int)
@@ -1941,7 +1963,7 @@ async def _evaluate_and_protect_open_trades(
                         orig_tp_price=tr.get("take_profit_price"),
                         locked_pnl_usd=profit,
                     )
-                    _NOTIFIED_CLOSED_CIDS.add(cid_int)
+                    _mark_closed_contract_notified(cid_int, kind="trailing_stop")
                     _DERIV_TRADES_CACHE["ts"] = 0.0
                     _DERIV_ACC_CACHE["ts"] = 0.0
                 active_cids.discard(cid_int)
@@ -1972,7 +1994,7 @@ async def _evaluate_and_protect_open_trades(
                         orig_tp_price=tr.get("take_profit_price"),
                         locked_pnl_usd=profit,
                     )
-                    _NOTIFIED_CLOSED_CIDS.add(cid_int)
+                    _mark_closed_contract_notified(cid_int, kind="momentum_guard")
                     _DERIV_TRADES_CACHE["ts"] = 0.0
                     _DERIV_ACC_CACHE["ts"] = 0.0
                 active_cids.discard(cid_int)
@@ -1988,9 +2010,73 @@ async def _evaluate_and_protect_open_trades(
     return active_cids
 
 
+def _process_owner_closed_trade_alerts(
+    closed_trades: list[dict[str, Any]],
+    *,
+    seeded: bool,
+    account_tag: str = "",
+) -> bool:
+    """Send deduplicated, timestamped after-trade alerts for newly closed Owner contracts.
+
+    Returns updated `seeded` flag (never flips to True on an empty first Deriv response).
+    """
+    if not closed_trades:
+        return seeded
+
+    owner_chat = _get_owner_telegram_chat_id()
+    now_ep = time.time()
+
+    # On first non-empty cycle after boot, seed historical closed trades into persistent DB without spamming
+    if not seeded:
+        for ct in closed_trades:
+            c_id = ct.get("contract_id")
+            if c_id is not None:
+                _mark_closed_contract_notified(int(c_id), kind="closed_trade_seeded")
+        return True
+
+    sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
+    for ct in closed_trades:
+        c_id = ct.get("contract_id")
+        if c_id is None:
+            continue
+        c_int = int(c_id)
+        if c_int in _NOTIFIED_CLOSED_CIDS:
+            continue
+        _NOTIFIED_CLOSED_CIDS.add(c_int)
+
+        # Recency safety net: never spam old historical trades (> 30 min old) if Deriv history shifts
+        sell_ep = ct.get("sell_time")
+        try:
+            sell_ep_f = float(sell_ep) if sell_ep is not None else 0.0
+        except Exception:
+            sell_ep_f = 0.0
+        if sell_ep_f > 0 and (now_ep - sell_ep_f) > 1800:
+            _claim_alert_once(f"closed:{c_int}", kind="closed_trade_stale", chat_id=owner_chat)
+            continue
+
+        # Atomic persistent check — guarantees this contract_id can NEVER alert twice across restarts
+        if not _claim_alert_once(f"closed:{c_int}", kind="closed_trade", chat_id=owner_chat):
+            continue
+
+        pnl = float(ct.get("profit", 0.0) or 0.0)
+        stake = float(ct.get("buy_price", 0.0) or 0.0)
+        diag = LEARNER.dna_recorder.get_diagnosis(str(c_int), closed_trade=ct, symbol_tweaks=sym_tw)
+        headline = diag.get("headline") or ("Trade Won" if pnl >= 0 else "Trade Stopped")
+        summary = diag.get("outcome_summary") or ""
+        icon = "🎉" if pnl >= 0 else "🛡"
+        tag_prefix = f"[{account_tag}] " if account_tag else ""
+        closed_at_line = f"\nClosed: <b>{format_wat_timestamp(sell_ep_f)}</b>" if sell_ep_f > 0 else ""
+        _notify_owner(
+            f"{icon} <b>{tag_prefix}{headline}</b>\n"
+            f"Result: <b>${pnl:+.2f}</b> (Risked ${stake:.2f}){closed_at_line}\n"
+            f"{summary}"
+        )
+    return True
+
+
 async def _profit_lock_watcher() -> None:
     """Rate-limit-safe 5s watcher: protects Owner & Friends with Trailing Stop + Momentum Guard."""
-    global _CLOSED_ALERT_SEEDED
+    global _CLOSED_ALERT_SEEDED, _REAL_CLOSED_ALERT_SEEDED
     cycle_num = 0
     while True:
         try:
@@ -2007,34 +2093,9 @@ async def _profit_lock_watcher() -> None:
             if LEARNER.dna_recorder.finalize_closed_trades(closed_trades) > 0:
                 LEARNER.refresh_dna_tweaks()
 
-            # Seed historical closed trades on first cycle so restarts never spam old Telegram alerts
-            if not _CLOSED_ALERT_SEEDED:
-                for ct in closed_trades:
-                    c_id = ct.get("contract_id")
-                    if c_id is not None:
-                        _NOTIFIED_CLOSED_CIDS.add(int(c_id))
-                _CLOSED_ALERT_SEEDED = True
-            else:
-                sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
-                for ct in closed_trades:
-                    c_id = ct.get("contract_id")
-                    if c_id is None:
-                        continue
-                    c_int = int(c_id)
-                    if c_int in _NOTIFIED_CLOSED_CIDS:
-                        continue
-                    _NOTIFIED_CLOSED_CIDS.add(c_int)
-                    pnl = float(ct.get("profit", 0.0) or 0.0)
-                    stake = float(ct.get("buy_price", 0.0) or 0.0)
-                    diag = LEARNER.dna_recorder.get_diagnosis(str(c_int), closed_trade=ct, symbol_tweaks=sym_tw)
-                    headline = diag.get("headline") or ("Trade Won" if pnl >= 0 else "Trade Stopped")
-                    summary = diag.get("outcome_summary") or ""
-                    icon = "🎉" if pnl >= 0 else "🛡"
-                    _notify_owner(
-                        f"{icon} <b>{headline}</b>\n"
-                        f"Result: <b>${pnl:+.2f}</b> (Risked ${stake:.2f})\n"
-                        f"{summary}"
-                    )
+            _CLOSED_ALERT_SEEDED = _process_owner_closed_trade_alerts(
+                closed_trades, seeded=_CLOSED_ALERT_SEEDED, account_tag="DEMO LAB"
+            )
 
             owner_rr = _get_owner_risk_prefs()[3]
             owner_bal_watch = float((_DERIV_ACC_CACHE.get("data") or {}).get("balance") or 1000.0)
@@ -2065,6 +2126,10 @@ async def _profit_lock_watcher() -> None:
                     REAL_EXECUTOR.set_account_mode("real", allow_real=True)
                     r_book = await REAL_EXECUTOR.get_demo_trades(limit=50, portfolio_ttl=60.0, profit_table_ttl=90.0)
                     r_open = r_book.get("open_trades", [])
+                    r_closed = r_book.get("closed_trades", [])
+                    _REAL_CLOSED_ALERT_SEEDED = _process_owner_closed_trade_alerts(
+                        r_closed, seeded=_REAL_CLOSED_ALERT_SEEDED, account_tag="REAL MONEY"
+                    )
                     r_bal = float((_DERIV_REAL_ACC_CACHE.get("data") or {}).get("balance") or 10.0)
                     r_eff_rr = min(owner_rr, max_allowed_rr_for_balance(r_bal))
                     r_active = await _evaluate_and_protect_open_trades(
@@ -2097,6 +2162,11 @@ async def _profit_lock_watcher() -> None:
             for ev in LEARNER.dna_recorder.update_post_exit_watches(market_bars):
                 ev_sym = friendly_symbol(ev["symbol"])
                 ev_v = ev["verdict"]
+                ev_cid = ev.get("contract_id")
+                if ev_cid is not None and not _claim_alert_once(
+                    f"post_exit:{ev_cid}:{ev_v}", kind="post_exit", chat_id=_get_owner_telegram_chat_id()
+                ):
+                    continue
                 locked_p = ev["locked_pnl_usd"]
                 stake_v = ev["stake_usd"]
                 manual_tag = " (Manual Close)" if str(ev.get("exit_kind") or "").upper() == "MANUAL_CLOSE" else ""
@@ -4123,7 +4193,7 @@ async def close_all_deriv_demo_trades(request: Request) -> dict[str, Any]:
         for cid_int, sold_for in closed_map.items():
             _start_manual_close_post_exit_watch(cid_int, sold_for=sold_for)
             _PROFIT_LOCK_PEAKS.pop(cid_int, None)
-            _NOTIFIED_CLOSED_CIDS.add(cid_int)
+            _mark_closed_contract_notified(cid_int, kind="manual_close_all")
         if _DERIV_TRADES_CACHE.get("data") is not None:
             _DERIV_TRADES_CACHE["data"]["open_trades"] = [
                 t for t in _DERIV_TRADES_CACHE["data"].get("open_trades", [])
@@ -4159,7 +4229,7 @@ async def close_deriv_demo_trade(contract_id: int, request: Request) -> dict[str
         cid_int = int(contract_id)
         _start_manual_close_post_exit_watch(cid_int, sold_for=res.get("sold_for"))
         _PROFIT_LOCK_PEAKS.pop(cid_int, None)
-        _NOTIFIED_CLOSED_CIDS.add(cid_int)
+        _mark_closed_contract_notified(cid_int, kind="manual_close")
         # Immediately evict closed contract from cached open_trades so UI never flickers stale rows
         if _DERIV_TRADES_CACHE.get("data") is not None:
             _DERIV_TRADES_CACHE["data"]["open_trades"] = [
