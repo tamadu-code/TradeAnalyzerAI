@@ -195,6 +195,7 @@ def render_chart_snapshot(
     target_rr: float | None = None,
     timeframe: str = "M5",
     visible_bars: int = 65,
+    show_strategy: bool = False,
 ) -> bytes | None:
     """Render a crisp dark-mode MT5 candlestick chart snapshot PNG in memory (~250ms, thread-safe)."""
     try:
@@ -408,10 +409,11 @@ def render_chart_snapshot(
             fontsize=12.5,
             fontweight="bold",
         )
+        strat_banner = f"Strategy: {strat_lbl}" if show_strategy else "Engine: Tamoruk AI"
         fig.text(
             0.03,
             0.902,
-            f"Strategy: {strat_lbl}   |   4H: {h4_txt} · 1H: {h1_txt}   |   Indicators: {ind_verdict} {ind_votes}".strip(),
+            f"{strat_banner}   |   4H: {h4_txt} · 1H: {h1_txt}   |   Indicators: {ind_verdict} {ind_votes}".strip(),
             color=mut_col,
             fontsize=9.2,
             fontweight="semibold",

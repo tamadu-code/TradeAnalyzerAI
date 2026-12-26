@@ -3425,10 +3425,12 @@ async def telegram_webhook(request: Request) -> dict[str, Any]:
                 return {"ok": True, "linked": False}
             existing = AUTH_STORE.get_user_by_telegram_chat_id(chat_id)
             if existing:
+                raw_m = STATE.execution_mode if existing.get("role") == "owner" else str(existing.get("execution_mode") or "Demo Autonomous")
+                friendly_m = "Ask Me First" if raw_m == "1-Tap Approval" else "Auto-Trade"
                 NOTIFIER.send_to_bg(
                     chat_id,
                     f"👋 Hi <b>{existing['name']}</b>! Your TradeAnalyzerAI alerts are <b>ACTIVE</b>.\n"
-                    f"Mode: <b>{existing.get('execution_mode')}</b> · Profit Goal: <b>1:{float(existing.get('target_rr') or 2.0):g}</b>",
+                    f"Mode: <b>{friendly_m}</b> · Profit Goal: <b>1:{float(existing.get('target_rr') or 2.0):g}</b>",
                 )
             else:
                 NOTIFIER.send_to_bg(
@@ -3471,20 +3473,22 @@ async def telegram_webhook(request: Request) -> dict[str, Any]:
                     r_bal_str = f" (${float(r_acc['balance']):.2f})" if r_acc.get("balance") is not None else ""
                     d_bal_str = f" (${float(d_acc['balance']):.2f})" if d_acc.get("balance") is not None else ""
                     bot_lbl = "PAUSED (STOP ALL)" if STATE.emergency_stop else "ACTIVE 24/7"
+                    mode_lbl = "Ask Me First" if STATE.execution_mode == "1-Tap Approval" else "Auto-Trade"
                     NOTIFIER.send_to_bg(
                         chat_id,
                         f"📊 <b>TradeAnalyzerAI Owner Status</b>\n"
                         f"Real Money: <b>{'LIVE (A-List 55%+ WR)' if real_on else 'OFF'}</b>{r_bal_str}\n"
                         f"Demo Lab: <b>ACTIVE 24/7</b>{d_bal_str}\n"
-                        f"Bot: <b>{bot_lbl}</b> · Mode: <b>{STATE.execution_mode}</b>\n"
+                        f"Bot: <b>{bot_lbl}</b> · Mode: <b>{mode_lbl}</b>\n"
                         f"Profit Goal: <b>1:{float(existing.get('target_rr') or 2.0):g}</b>",
                     )
                 else:
+                    user_mode_lbl = "Ask Me First" if str(existing.get("execution_mode") or "") == "1-Tap Approval" else "Auto-Trade"
                     NOTIFIER.send_to_bg(
                         chat_id,
                         f"📊 <b>TradeAnalyzerAI Status</b>\n"
                         f"Account: <b>{existing['name']}</b> ({existing.get('account_mode', 'demo').upper()})\n"
-                        f"Bot: <b>{'ACTIVE' if existing.get('active') else 'PAUSED'}</b> · Mode: <b>{existing.get('execution_mode')}</b>\n"
+                        f"Bot: <b>{'ACTIVE' if existing.get('active') else 'PAUSED'}</b> · Mode: <b>{user_mode_lbl}</b>\n"
                         f"Profit Goal: <b>1:{float(existing.get('target_rr') or 2.0):g}</b>",
                     )
             else:
