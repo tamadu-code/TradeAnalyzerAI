@@ -274,13 +274,16 @@ def _render_live_snapshot(
     return png, analysis
 
 
-def _format_chart_analysis_caption(symbol: str, analysis: dict[str, Any]) -> str:
+def _format_chart_analysis_caption(symbol: str, analysis: dict[str, Any], is_owner: bool = False) -> str:
     sym_name = friendly_symbol(symbol)
     strat = str(analysis.get("strategy") or "lsf")
     sec = analysis.get("secondary_strategy")
-    strat_lbl = FRIENDLY_STRATEGIES.get(strat, strat)
-    if sec and sec != strat:
-        strat_lbl = f"{strat_lbl} + {FRIENDLY_STRATEGIES.get(str(sec), str(sec))}"
+    if is_owner:
+        strat_lbl = FRIENDLY_STRATEGIES.get(strat, strat)
+        if sec and sec != strat:
+            strat_lbl = f"{strat_lbl} + {FRIENDLY_STRATEGIES.get(str(sec), str(sec))}"
+    else:
+        strat_lbl = "Tamoruk AI Engine"
     h4 = str(analysis.get("h4_bias") or "NEUTRAL").upper()
     h1 = str(analysis.get("h1_bias") or "NEUTRAL").upper()
     h4_txt = "Going Up 🟢" if h4 == "LONG" else ("Going Down 🔴" if h4 == "SHORT" else "Sideways ⚪")
@@ -295,11 +298,13 @@ def _format_chart_analysis_caption(symbol: str, analysis: dict[str, Any]) -> str
     zones_cnt = len(analysis.get("liquidity_pools") or [])
     px = analysis.get("last_price")
     px_str = f" · Price: <code>{float(px):.4f}</code>" if px is not None else ""
+    extra_line = f"Strategy: <b>{strat_lbl}</b>\n" if is_owner else f"Engine: <b>{strat_lbl}</b>\n"
+    zones_part = f" · Watching {zones_cnt} key zones" if is_owner else ""
     return (
         f"📊 <b>{sym_name} Live Chart Analysis</b>{px_str}\n"
-        f"Strategy: <b>{strat_lbl}</b>\n"
+        f"{extra_line}"
         f"4H Trend: <b>{h4_txt}</b> | 1H Trend: <b>{h1_txt}</b>\n"
-        f"5-Indicator Score: <b>{verdict} ({votes})</b> · Watching {zones_cnt} key zones"
+        f"5-Indicator Score: <b>{verdict} ({votes})</b>{zones_part}"
     )
 
 
@@ -3451,18 +3456,37 @@ async def telegram_webhook(request: Request) -> dict[str, Any]:
                 )
                 return {"ok": True}
             snap_png, snap_an = await asyncio.to_thread(_render_live_snapshot, sym)
-            NOTIFIER.send_photo_bg(chat_id, snap_png, caption=_format_chart_analysis_caption(sym, snap_an))
+            tg_user = AUTH_STORE.get_user_by_telegram_chat_id(chat_id)
+            is_owner_tg = bool(tg_user and tg_user.get("role") == "owner") or (chat_id == (_get_owner_telegram_chat_id() or ""))
+            NOTIFIER.send_photo_bg(chat_id, snap_png, caption=_format_chart_analysis_caption(sym, snap_an, is_owner=is_owner_tg))
             return {"ok": True}
         if chat_id and text.startswith("/status"):
             existing = AUTH_STORE.get_user_by_telegram_chat_id(chat_id)
             if existing:
-                NOTIFIER.send_to_bg(
-                    chat_id,
-                    f"📊 <b>TradeAnalyzerAI Status</b>\n"
-                    f"Account: <b>{existing['name']}</b> ({existing.get('account_mode', 'demo').upper()})\n"
-                    f"Bot: <b>{'ACTIVE' if existing.get('active') else 'PAUSED'}</b> · Mode: <b>{existing.get('execution_mode')}</b>\n"
-                    f"Profit Goal: <b>1:{float(existing.get('target_rr') or 2.0):g}</b>",
-                )
+                is_owner_tg = existing.get("role") == "owner"
+                if is_owner_tg:
+                    real_on = STATE.trading_account_mode == "real"
+                    r_acc = _DERIV_REAL_ACC_CACHE.get("data") or {}
+                    d_acc = _DERIV_ACC_CACHE.get("data") or {}
+                    r_bal_str = f" (${float(r_acc['balance']):.2f})" if r_acc.get("balance") is not None else ""
+                    d_bal_str = f" (${float(d_acc['balance']):.2f})" if d_acc.get("balance") is not None else ""
+                    bot_lbl = "PAUSED (STOP ALL)" if STATE.emergency_stop else "ACTIVE 24/7"
+                    NOTIFIER.send_to_bg(
+                        chat_id,
+                        f"📊 <b>TradeAnalyzerAI Owner Status</b>\n"
+                        f"Real Money: <b>{'LIVE (A-List 55%+ WR)' if real_on else 'OFF'}</b>{r_bal_str}\n"
+                        f"Demo Lab: <b>ACTIVE 24/7</b>{d_bal_str}\n"
+                        f"Bot: <b>{bot_lbl}</b> · Mode: <b>{STATE.execution_mode}</b>\n"
+                        f"Profit Goal: <b>1:{float(existing.get('target_rr') or 2.0):g}</b>",
+                    )
+                else:
+                    NOTIFIER.send_to_bg(
+                        chat_id,
+                        f"📊 <b>TradeAnalyzerAI Status</b>\n"
+                        f"Account: <b>{existing['name']}</b> ({existing.get('account_mode', 'demo').upper()})\n"
+                        f"Bot: <b>{'ACTIVE' if existing.get('active') else 'PAUSED'}</b> · Mode: <b>{existing.get('execution_mode')}</b>\n"
+                        f"Profit Goal: <b>1:{float(existing.get('target_rr') or 2.0):g}</b>",
+                    )
             else:
                 NOTIFIER.send_to_bg(chat_id, "Your Telegram is not linked yet. Tap <b>Connect Telegram</b> inside TradeAnalyzerAI.")
             return {"ok": True}
@@ -3484,7 +3508,9 @@ async def telegram_webhook(request: Request) -> dict[str, Any]:
                     NOTIFIER.answer_callback_query, cb_id, f"Drawing {friendly_symbol(sym)} chart...", False
                 )
                 snap_png, snap_an = await asyncio.to_thread(_render_live_snapshot, sym)
-                NOTIFIER.send_photo_bg(chat_id, snap_png, caption=_format_chart_analysis_caption(sym, snap_an))
+                tg_user = AUTH_STORE.get_user_by_telegram_chat_id(chat_id)
+                is_owner_tg = bool(tg_user and tg_user.get("role") == "owner") or (chat_id == (_get_owner_telegram_chat_id() or ""))
+                NOTIFIER.send_photo_bg(chat_id, snap_png, caption=_format_chart_analysis_caption(sym, snap_an, is_owner=is_owner_tg))
             else:
                 await asyncio.to_thread(NOTIFIER.answer_callback_query, cb_id, "Unknown market.", True)
             return {"ok": True}

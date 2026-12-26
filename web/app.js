@@ -1315,6 +1315,33 @@ function renderState(state) {
   document.querySelectorAll(".mode-btn").forEach(b => {
     b.classList.toggle("active", b.dataset.mode === state.execution_mode);
   });
+  const isAskFirst = state.execution_mode === "1-Tap Approval";
+  const tExecDot = document.getElementById("tradeExecDot");
+  const tExecLbl = document.getElementById("tradeExecLabel");
+  const tExecSub = document.getElementById("tradeExecSub");
+  const tExecBadge = document.getElementById("tradeExecBadge");
+  const sExecBadge = document.getElementById("safetyExecModeBadge");
+  const sExecDesc = document.getElementById("safetyExecModeDesc");
+  if (tExecDot) tExecDot.className = `active-acc-dot ${isAskFirst ? "demo" : "real"}`;
+  if (tExecLbl) tExecLbl.textContent = isAskFirst ? "Ask Me First: ON" : "Auto-Trade: ON";
+  if (tExecSub) {
+    tExecSub.textContent = isAskFirst
+      ? "Sends Telegram & in-app Approve/Skip buttons before entering · Tap to change"
+      : "Bot enters qualifying setups automatically · Tap to change";
+  }
+  if (tExecBadge) {
+    tExecBadge.textContent = isAskFirst ? "ASK FIRST" : "AUTO";
+    tExecBadge.className = `badge ${isAskFirst ? "status" : "long"}`;
+  }
+  if (sExecBadge) {
+    sExecBadge.textContent = isAskFirst ? "ASK ME FIRST" : "AUTO-TRADE";
+    sExecBadge.className = `badge ${isAskFirst ? "status" : "long"}`;
+  }
+  if (sExecDesc) {
+    sExecDesc.textContent = isAskFirst
+      ? "Ask Me First: when a setup appears, you get a chart + 1-Tap Approve/Skip button on Telegram and in the Trade tab."
+      : "Auto-Trade ON: the bot enters verified setups automatically with Stop Loss, Take Profit & Profit-Lock.";
+  }
 
   // Show 1-tap Reset Kill-Switch banner ONLY when max drawdown kill-switch is actually tripped
   const ksBanner = document.getElementById("killSwitchBanner");
@@ -3287,6 +3314,14 @@ async function init() {
       }
     }
   };
+  const tradeExecBar = document.getElementById("tradeExecModeBar");
+  if (tradeExecBar) {
+    tradeExecBar.addEventListener("click", () => {
+      setView("safety");
+      setSafetySubTab("risk");
+    });
+  }
+
   const resetKsBtn = document.getElementById("btnResetKillSwitch");
   if (resetKsBtn) {
     resetKsBtn.addEventListener("click", async () => {
