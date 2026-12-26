@@ -275,6 +275,11 @@ object PlainEnglish {
         "R_50" to "Vol 50",
         "R_75" to "Vol 75",
         "R_100" to "Vol 100",
+        "1HZ25V" to "Vol 25 (1s)",
+        "1HZ50V" to "Vol 50 (1s)",
+        "1HZ75V" to "Vol 75 (1s)",
+        "1HZ100V" to "Vol 100 (1s)",
+        "JD50" to "Jump 50",
         "frxEURUSD" to "EUR/USD",
         "frxGBPUSD" to "GBP/USD",
         "frxUSDJPY" to "USD/JPY",
@@ -291,6 +296,11 @@ object PlainEnglish {
         "R_50" -> "Volatility 50"
         "R_75" -> "Volatility 75"
         "R_100" -> "Volatility 100"
+        "1HZ25V" -> "Volatility 25 (1s)"
+        "1HZ50V" -> "Volatility 50 (1s)"
+        "1HZ75V" -> "Volatility 75 (1s)"
+        "1HZ100V" -> "Volatility 100 (1s)"
+        "JD50" -> "Jump 50"
         "frxEURUSD" -> "EUR / USD"
         "frxGBPUSD" -> "GBP / USD"
         "frxUSDJPY" -> "USD / JPY"

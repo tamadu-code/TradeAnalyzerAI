@@ -11,7 +11,7 @@ import time
 import urllib.parse
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +51,8 @@ from src.engine.forex_strategies import (
     ForexTrendPullbackEngine,
 )
 from src.engine.mt5_strategies import (
+    MT5DonchianBreakoutConfig,
+    MT5DonchianBreakoutEngine,
     MT5H4BreakoutRetestEngine,
     MT5MeanReversionEngine,
     MT5SqueezeMACDEngine,
@@ -146,6 +148,8 @@ _TELEGRAM_LINK_CODES: dict[str, dict[str, Any]] = {}
 _NOTIFIED_CLOSED_CIDS: set[int] = set()
 _CLOSED_ALERT_SEEDED: bool = False
 _REAL_CLOSED_ALERT_SEEDED: bool = False
+_PREV_OPEN_DEMO_CIDS: set[int] = set()
+_PREV_OPEN_REAL_CIDS: set[int] = set()
 _SHIELD_ALERTS_SENT: set[tuple[str, str, str]] = set()
 SESSION_COOKIE_NAME = "tta_session"
 
@@ -224,6 +228,36 @@ def _notify_owner(
         NOTIFIER.send_photo_bg(chat_id, photo_bytes, caption=text, reply_markup=reply_markup)
     else:
         NOTIFIER.send_to_bg(chat_id, text, reply_markup=reply_markup)
+
+
+def _notify_owner_with_chart_bg(
+    text: str,
+    *,
+    symbol: str,
+    direction: str,
+    entry: float,
+    stop_loss: float,
+    target_rr: float,
+    reply_markup: dict[str, Any] | None = None,
+) -> None:
+    """Render chart snapshot & send Telegram alert on a background thread without delaying order execution."""
+    chat_id = _get_owner_telegram_chat_id()
+    if not chat_id or not NOTIFIER.bot_configured:
+        return
+
+    def _worker() -> None:
+        png: bytes | None = None
+        try:
+            png, _ = _render_live_snapshot(symbol, direction, entry, stop_loss, None, target_rr)
+        except Exception as exc:
+            logger.debug("Background chart snapshot failed for %s: %s", symbol, exc)
+        if png:
+            NOTIFIER.send_photo(chat_id, png, caption=text, reply_markup=reply_markup)
+        else:
+            NOTIFIER.send_to(chat_id, text, reply_markup=reply_markup)
+
+    import threading
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 SYMBOL_ALIASES: dict[str, str] = {
@@ -1022,23 +1056,17 @@ async def _auto_execute_demo_locked(
         owner_id = owners[0]["id"] if owners else "owner"
         owner_rr_pref = _get_owner_risk_prefs()[3]
         setup_png: bytes | None = None
-        if NOTIFIER.bot_configured:
-            setup_png, _ = await asyncio.to_thread(
-                _render_live_snapshot,
-                sig.symbol,
-                sig.direction.value,
-                float(sig.entry_price),
-                float(sig.stop_loss),
-                None,
-                owner_rr_pref,
-            )
 
         if STATE.execution_mode == "1-Tap Approval":
             _queue_user_pending_signal(owner_id, base_card)
-            _notify_owner(
+            _notify_owner_with_chart_bg(
                 _format_approval_alert(base_card, owner_rr_pref, ttl_sec),
+                symbol=sig.symbol,
+                direction=sig.direction.value,
+                entry=float(sig.entry_price),
+                stop_loss=float(sig.stop_loss),
+                target_rr=owner_rr_pref,
                 reply_markup=NOTIFIER.build_approval_markup(base_card["id"]),
-                photo_bytes=setup_png,
             )
         else:
             owner_risk_pct, owner_risk_mode, owner_risk_usd, owner_target_rr = _get_owner_risk_prefs()
@@ -1121,12 +1149,16 @@ async def _auto_execute_demo_locked(
                     used_mult = leg_recs[0].get("multiplier")
                     mult_tag = f" · {used_mult}x" if used_mult else ""
                     be_r = leg_shield.get("be_arm_r", 1.15)
-                    _notify_owner(
+                    _notify_owner_with_chart_bg(
                         f"🚀 <b>Trade Opened ({mode_tag})</b>\n"
                         f"<b>{dir_txt}</b> · {sym_name}{mult_tag}\n"
                         f"Risking: <b>${risk_usd:.2f}</b> · Target: <b>1:{leg_tp2_r:g} (+${risk_usd * leg_tp2_r:.2f})</b>\n"
                         f"Break-Even+ locks at +${risk_usd * be_r:.2f} (+{be_r:g}R)",
-                        photo_bytes=setup_png,
+                        symbol=sig.symbol,
+                        direction=sig.direction.value,
+                        entry=float(sig.entry_price),
+                        stop_loss=float(sig.stop_loss),
+                        target_rr=leg_tp2_r,
                     )
                 return leg_recs
 
@@ -1619,30 +1651,43 @@ def _seconds_until_next_learning_cycle(interval_sec: int = 6 * 3600) -> int:
     """Compute exact sleep duration until the next 6h learning cycle (survives deploys/restarts!)."""
     if not LEARNER.profiles:
         return 60
-    raw_ts = str(LEARNER.last_run_utc or "").strip()
-    if not raw_ts:
-        return 60
-    try:
-        iso = raw_ts.replace("Z", "+00:00")
-        last_dt = datetime.fromisoformat(iso)
-        if last_dt.tzinfo is None:
-            last_dt = last_dt.replace(tzinfo=timezone.utc)
-        elapsed = time.time() - last_dt.timestamp()
-        if elapsed >= interval_sec:
+    last_ep = float(getattr(LEARNER, "last_run_epoch", 0.0) or 0.0)
+    if last_ep <= 0.0:
+        raw_ts = str(LEARNER.last_run_utc or "").strip()
+        if not raw_ts:
             return 60
-        return max(60, int(interval_sec - elapsed))
-    except Exception:
+        try:
+            if raw_ts.endswith("WAT"):
+                wat_tz = timezone(timedelta(hours=1))
+                clean = raw_ts[:-3].strip()
+                last_dt = datetime.strptime(clean, "%Y-%m-%d %I:%M %p").replace(tzinfo=wat_tz)
+            else:
+                iso = raw_ts.replace("Z", "+00:00")
+                last_dt = datetime.fromisoformat(iso)
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+            last_ep = last_dt.timestamp()
+        except Exception:
+            return 60
+    elapsed = time.time() - last_ep
+    if elapsed >= interval_sec:
         return 60
+    return max(60, int(interval_sec - elapsed))
 
 
 async def _periodic_autonomous_learning() -> None:
     """Autonomous background self-learning loop: strictly runs every 6 hours even across restarts."""
+    interval_sec = 6 * 3600
     while True:
         try:
-            wait_sec = _seconds_until_next_learning_cycle(6 * 3600)
+            wait_sec = _seconds_until_next_learning_cycle(interval_sec)
             logger.info("Next autonomous learning cycle scheduled in %.1f minutes.", wait_sec / 60.0)
             await asyncio.sleep(wait_sec)
-            if LEARNER.enabled:
+            # Re-check after waking up in case a manual cycle ran while sleeping
+            remaining = _seconds_until_next_learning_cycle(interval_sec)
+            if remaining > 120:
+                continue
+            if LEARNER.enabled and not LEARNER.running:
                 await _run_full_learning_cycle(refresh_candles=True)
         except asyncio.CancelledError:
             break
@@ -2076,7 +2121,7 @@ def _process_owner_closed_trade_alerts(
 
 async def _profit_lock_watcher() -> None:
     """Rate-limit-safe 5s watcher: protects Owner & Friends with Trailing Stop + Momentum Guard."""
-    global _CLOSED_ALERT_SEEDED, _REAL_CLOSED_ALERT_SEEDED
+    global _CLOSED_ALERT_SEEDED, _REAL_CLOSED_ALERT_SEEDED, _PREV_OPEN_DEMO_CIDS, _PREV_OPEN_REAL_CIDS
     cycle_num = 0
     while True:
         try:
@@ -2086,8 +2131,16 @@ async def _profit_lock_watcher() -> None:
                 continue
 
             await EXECUTOR.keepalive_ping(idle_seconds=20.0)
-            book = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=120.0, profit_table_ttl=90.0)
+            demo_port_ttl = 15.0 if _PREV_OPEN_DEMO_CIDS else 60.0
+            book = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=demo_port_ttl, profit_table_ttl=45.0)
             open_trades = book.get("open_trades", [])
+            cur_open_cids = {int(t["contract_id"]) for t in open_trades if t.get("contract_id") is not None}
+            # If an open Demo trade just closed on Deriv (SL/TP hit), force-refresh profit_table NOW for instant Telegram alert!
+            if _PREV_OPEN_DEMO_CIDS and (_PREV_OPEN_DEMO_CIDS - cur_open_cids):
+                book = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=15.0, profit_table_ttl=0.0)
+                open_trades = book.get("open_trades", [])
+                cur_open_cids = {int(t["contract_id"]) for t in open_trades if t.get("contract_id") is not None}
+            _PREV_OPEN_DEMO_CIDS = cur_open_cids
             closed_trades = book.get("closed_trades", [])
             sync_closed_demo_trades(closed_trades)
             if LEARNER.dna_recorder.finalize_closed_trades(closed_trades) > 0:
@@ -2124,8 +2177,15 @@ async def _profit_lock_watcher() -> None:
                 try:
                     REAL_EXECUTOR.client = _get_owner_deriv_client()
                     REAL_EXECUTOR.set_account_mode("real", allow_real=True)
-                    r_book = await REAL_EXECUTOR.get_demo_trades(limit=50, portfolio_ttl=60.0, profit_table_ttl=90.0)
+                    real_port_ttl = 15.0 if _PREV_OPEN_REAL_CIDS else 60.0
+                    r_book = await REAL_EXECUTOR.get_demo_trades(limit=50, portfolio_ttl=real_port_ttl, profit_table_ttl=45.0)
                     r_open = r_book.get("open_trades", [])
+                    cur_real_cids = {int(t["contract_id"]) for t in r_open if t.get("contract_id") is not None}
+                    if _PREV_OPEN_REAL_CIDS and (_PREV_OPEN_REAL_CIDS - cur_real_cids):
+                        r_book = await REAL_EXECUTOR.get_demo_trades(limit=50, portfolio_ttl=15.0, profit_table_ttl=0.0)
+                        r_open = r_book.get("open_trades", [])
+                        cur_real_cids = {int(t["contract_id"]) for t in r_open if t.get("contract_id") is not None}
+                    _PREV_OPEN_REAL_CIDS = cur_real_cids
                     r_closed = r_book.get("closed_trades", [])
                     _REAL_CLOSED_ALERT_SEEDED = _process_owner_closed_trade_alerts(
                         r_closed, seeded=_REAL_CLOSED_ALERT_SEEDED, account_tag="REAL MONEY"
@@ -4684,11 +4744,18 @@ def _build_plain_english_playbook(attribution: dict[str, Any], profiles: dict[st
                 f"In unseen test data, this rule won {p.get('oos_wr', 0)}% of trades "
                 f"(making ${p.get('oos_pf', 0)} for every $1 lost)."
             )
+        eff_paused, eff_pause_reason = _is_symbol_paused(sym)
+        eff_status = "PAUSED" if eff_paused else "ACTIVE"
+        eff_sentence = (
+            f"PAUSED — {eff_pause_reason or 'held back automatically until test results improve'}"
+            if eff_paused
+            else "ACTIVE — approved for live Demo auto-trading"
+        )
         market_rules.append(
             {
                 "symbol": sym,
-                "status": "ACTIVE" if p.get("active") else "PAUSED",
-                "headline": f"{sym}: {status_sentence}",
+                "status": eff_status,
+                "headline": f"{sym}: {eff_sentence}",
                 "plain_rule": plain_rule,
             }
         )
@@ -5050,6 +5117,24 @@ def _build_simulator_for_request(req: BacktestRunRequest, cfg) -> tuple[Backtest
             mt5_supertrend_config=st_cfg,
         )
         return sim, "mt5_supertrend"
+
+    if strat == "mt5_donchian_breakout":
+        sec_p = overrides.get("secondary_params") or {}
+        dc_cfg = MT5DonchianBreakoutConfig(
+            period=int(sec_p.get("period", 20)),
+            sl_atr_mult=float(sec_p.get("sl_atr_mult", 1.5)),
+            tp_r=float(req.tp2_r),
+        )
+        tm_cfg = replace(cfg.trade_management, tp2_r=req.tp2_r, tp1_r=min(1.5, req.tp2_r * 0.5))
+        dc_engine = MT5DonchianBreakoutEngine(symbol=req.symbol, config=dc_cfg, tm_config=tm_cfg)
+        sim = BacktestSimulator(
+            replace(cfg, trade_management=tm_cfg),
+            symbol=req.symbol,
+            initial_balance=req.balance,
+            strategy="mt5_donchian_breakout",
+            custom_engine=dc_engine,
+        )
+        return sim, f"mt5_donchian_{dc_cfg.period}"
 
     if strat == "h4_breakout_retest":
         br_cfg, tm_cfg = LEARNER.build_h4_breakout_retest_config(req.symbol, overrides)

@@ -167,6 +167,7 @@ class AutonomousLearner:
         }
         self.dna_recorder = TradeDNARecorder()
         self.last_run_utc: str | None = None
+        self.last_run_epoch: float = 0.0
         self.running: bool = False
         self.progress_pct: float = 0.0
         self.progress_message: str = ""
@@ -186,6 +187,10 @@ class AutonomousLearner:
             if isinstance(raw.get("dna_tweaks"), dict):
                 self.dna_tweaks = dict(raw["dna_tweaks"])
             self.last_run_utc = raw.get("last_run_utc")
+            try:
+                self.last_run_epoch = float(raw.get("last_run_epoch") or 0.0)
+            except Exception:
+                self.last_run_epoch = 0.0
         except Exception as exc:
             logger.warning("Failed to load learned state from %s: %s", self.state_path, exc)
 
@@ -196,6 +201,7 @@ class AutonomousLearner:
             {
                 "enabled": self.enabled,
                 "last_run_utc": self.last_run_utc,
+                "last_run_epoch": self.last_run_epoch,
                 "profiles": self.profiles,
                 "live_guardrails": self.live_guardrails,
                 "dna_tweaks": self.dna_tweaks,
@@ -370,6 +376,7 @@ class AutonomousLearner:
                 self.history = staged_history[:30]
             # Persist incrementally after each market finishes so progress is never lost
             self.last_run_utc = now_utc
+            self.last_run_epoch = time.time()
             self._save()
             if on_symbol_done is not None and new_prof is not None:
                 try:
@@ -380,6 +387,7 @@ class AutonomousLearner:
         self.profiles = staged_profiles
         self.history = staged_history[:30]
         self.last_run_utc = now_utc
+        self.last_run_epoch = time.time()
         self.progress_pct = 100.0
         self.current_symbol = None
         self.progress_message = f"Completed {len(valid_syms)} markets at {now_utc}"
