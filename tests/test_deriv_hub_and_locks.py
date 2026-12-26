@@ -103,3 +103,33 @@ def test_time_decay_profit_harvester_thresholds() -> None:
     # 8h+ but in drawdown: does not force-close a losing trade early (SL handles losses)
     close8_loss, _, _ = server.evaluate_time_decay_harvest(8.2 * 3600, -0.20, 0.10)
     assert close8_loss is False
+
+    # Small account (< $100, e.g. $10 or $50): faster 2.5h / 4h / 6h harvest!
+    c25, f25, _ = server.evaluate_time_decay_harvest(2.6 * 3600, 0.35, 0.45, balance=10.0)
+    assert c25 is False and f25 == 0.15
+    c4, _, _ = server.evaluate_time_decay_harvest(4.1 * 3600, 0.30, 0.40, balance=10.0)
+    assert c4 is True
+
+
+def test_balance_unlocked_profit_goal_ladder_and_adaptive_be() -> None:
+    # Balance-unlocked RR ladder
+    assert server.max_allowed_rr_for_balance(10.0) == 1.5
+    assert server.max_allowed_rr_for_balance(50.0) == 2.0
+    assert server.max_allowed_rr_for_balance(250.0) == 2.5
+    assert server.max_allowed_rr_for_balance(1000.0) == 4.0
+
+    # $10 account automatically clamps 1:3.0 request down to 1:1.5 and arms BE at +0.70R
+    sh10 = server.compute_auto_risk_shield(balance=10.0, risk_pct=2.0, role="owner", target_rr=3.0)
+    assert sh10["target_rr"] == 1.5
+    assert sh10["be_arm_r"] == 0.70
+    assert sh10["max_open_trades"] == 2
+    assert server.compute_trailing_floor_r(0.72, target_rr=1.5, balance=10.0) == 0.10
+    assert server.compute_trailing_floor_r(0.60, target_rr=1.5, balance=10.0) is None
+
+    # R_10 is paused
+    assert server._is_symbol_paused("R_10")[0] is True
+
+    # Real-Money A-List approves proven winners (R_50, cryBTCUSD) and holds unproven symbols on Demo
+    assert server.is_real_money_approved("R_50")[0] is True
+    assert server.is_real_money_approved("cryBTCUSD")[0] is True
+    assert server.is_real_money_approved("R_10")[0] is False

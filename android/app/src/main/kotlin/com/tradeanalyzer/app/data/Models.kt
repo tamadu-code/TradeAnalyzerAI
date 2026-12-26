@@ -336,7 +336,15 @@ object PlainEnglish {
         val maxPct = if (isOwner) 2.0 else 1.0
         val clampedPct = riskPct.coerceIn(0.25, maxPct)
         val reqUsd = riskUsd.coerceAtLeast(0.0)
-        val rr = targetRr.coerceIn(1.5, 4.0)
+        val maxAllowedRr = when {
+            bal <= 0.0 -> 2.0
+            bal < 50.0 -> 1.5
+            bal < 200.0 -> 2.0
+            bal < 500.0 -> 2.5
+            else -> 4.0
+        }
+        val reqRr = targetRr.coerceIn(1.5, 4.0)
+        val rr = if (bal > 0.0) minOf(reqRr, maxAllowedRr) else reqRr
         val watchR = (rr * 0.70).coerceAtLeast(1.05)
         val maxFixed = if (bal > 0.0) (bal * 0.06).coerceAtLeast(1.0) else reqUsd.coerceAtLeast(1.0)
 
@@ -367,6 +375,10 @@ object PlainEnglish {
             else -> 5
         }
         val warn = when {
+            bal > 0.0 && reqRr > maxAllowedRr -> {
+                val nextTier = if (bal < 50.0) "$50 for 1:2.0" else if (bal < 200.0) "$200 for 1:2.5" else "$500+ for all goals"
+                "Profit Goal auto-locked at 1:$maxAllowedRr for your $${"%.2f".format(bal)} balance (reach $nextTier)."
+            }
             effPct > 2.5 -> "Aggressive risk (${"%.1f".format(effPct)}% / trade). Auto-shields cap daily loss at -$${"%.2f".format(dailyUsd)} (${"%.1f".format(dailyPct)}%) and max $maxOpen open trades."
             wasCapped -> "Requested $${"%.2f".format(reqUsd)} exceeded the 6% safety ceiling and was capped at $${"%.2f".format(actualUsd)}/trade."
             else -> null

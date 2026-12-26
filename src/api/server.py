@@ -92,7 +92,51 @@ _EXEC_SYMBOL_LOCKS: dict[str, asyncio.Lock] = {}
 _LAST_EXEC_TS: dict[str, float] = {}
 _EXEC_SYMBOL_COOLDOWN_SEC: float = 300.0
 _LIVE_GUARDIANS: dict[str, RiskGuardian] = {}
+_LAST_ACCOUNT_BALANCES: dict[str, float] = {}
 _PROFIT_LOCK_PEAKS: dict[int, float] = {}
+REAL_MONEY_SEED_WINNERS: set[str] = {"R_50", "cryBTCUSD", "cryETHUSD"}
+
+
+def max_allowed_rr_for_balance(balance: float) -> float:
+    """Balance-Unlocked Profit Goal Ladder: protects small accounts and unlocks bigger goals as balance grows."""
+    bal = max(0.0, float(balance or 0.0))
+    if bal <= 0.0:
+        return 2.0
+    if bal < 50.0:
+        return 1.5
+    if bal < 200.0:
+        return 2.0
+    if bal < 500.0:
+        return 2.5
+    return 4.0
+
+
+def is_real_money_approved(symbol: str) -> tuple[bool, str]:
+    """Demo Proving Ground -> Real-Money A-List Filter.
+
+    Demo & Practice accounts trade ALL active markets 24/7 to gather live proof.
+    Real-Money accounts ONLY trade proven winners (seed winners unless cold, OR any
+    active market that has achieved >= 3 closed live Demo trades, >= 55% WR, net > 0).
+    """
+    is_paused, pause_reason = _is_symbol_paused(symbol)
+    if is_paused:
+        return (False, f"PAUSED ({pause_reason})")
+    recs = [
+        r for r in LEARNER.dna_recorder.records.values()
+        if r.get("closed") and str(r.get("symbol", "")) == symbol
+    ]
+    n = len(recs)
+    if n >= 3:
+        wins = sum(1 for r in recs if float(r.get("pnl_usd", 0.0) or 0.0) > 0)
+        net = sum(float(r.get("pnl_usd", 0.0) or 0.0) for r in recs)
+        wr = wins / n
+        if wr >= 0.55 and net > 0.0:
+            return (True, f"A-LIST PROVEN ({wins}W/{n - wins}L, +${net:.2f})")
+        if n >= 5 and (wr < 0.40 or net < 0.0):
+            return (False, f"DEMO_PROVING_ONLY ({wins}W/{n - wins}L, ${net:+.2f})")
+    if symbol in REAL_MONEY_SEED_WINNERS:
+        return (True, "A-LIST VERIFIED")
+    return (False, f"DEMO_PROVING_ONLY ({n}/3 live wins needed for Real Money)")
 _FRIEND_EXECUTORS: dict[str, DerivDemoExecutor] = {}
 _FRIEND_EXECUTOR_KEYS: dict[str, tuple[str, str, str]] = {}
 _TELEGRAM_LINK_CODES: dict[str, dict[str, Any]] = {}
@@ -330,8 +374,15 @@ def compute_auto_risk_shield(
     max_pct = 2.0 if str(role or "friend").lower() == "owner" else 1.0
     clamped_pct = round(max(0.25, min(max_pct, float(risk_pct or 0.5))), 2)
     req_usd = round(max(0.0, float(risk_usd or 0.0)), 2)
-    rr = round(max(1.5, min(4.0, float(target_rr or 2.0))), 2)
+    max_allowed_rr = max_allowed_rr_for_balance(bal)
+    requested_rr = round(max(1.5, min(4.0, float(target_rr or 2.0))), 2)
+    rr = round(min(requested_rr, max_allowed_rr), 2) if bal > 0 else requested_rr
     momentum_watch_r = round(max(1.05, rr * 0.70), 2)
+    be_arm_r = compute_adaptive_be_arm_r(rr, bal)
+    rr_locked_hint: str | None = None
+    if bal > 0 and max_allowed_rr < 4.0:
+        next_tier = "$50 for 1:2.0" if bal < 50.0 else ("$200 for 1:2.5" if bal < 200.0 else "$500+ for all goals")
+        rr_locked_hint = f"Unlocked up to 1:{max_allowed_rr:g} on ${bal:.2f} balance (reach {next_tier})."
 
     was_capped = False
     max_fixed_usd = round(max(1.0, bal * 0.06), 2) if bal > 0 else max(1.0, req_usd or 1.0)
@@ -381,6 +432,10 @@ def compute_auto_risk_shield(
         "max_drawdown_kill_usd": max_drawdown_kill_usd,
         "max_open_trades": max_open_trades,
         "target_rr": rr,
+        "requested_rr": requested_rr,
+        "max_allowed_rr": max_allowed_rr,
+        "rr_locked_hint": rr_locked_hint,
+        "be_arm_r": be_arm_r,
         "default_rr": rr,
         "default_target_usd": round(actual_risk_usd * rr, 2),
         "momentum_watch_r": momentum_watch_r,
@@ -418,6 +473,21 @@ def _check_live_risk_guardian(
         max_total_open_trades=shield["max_open_trades"],
     )
     guardian = _LIVE_GUARDIANS.get(account_key)
+    prev_bal = _LAST_ACCOUNT_BALANCES.get(account_key)
+    # Automatic Withdrawal Detection: if balance drops >15% & >$5 without open-trade losses,
+    # reset shield peak/daily baseline cleanly so withdrawals NEVER falsely trip the Kill-Switch!
+    if guardian is not None and prev_bal is not None and prev_bal > 0:
+        drop_usd = prev_bal - balance
+        drop_pct = (drop_usd / prev_bal) * 100.0
+        if drop_usd >= 5.0 and drop_pct >= 15.0 and len(open_trades) == 0:
+            logger.info(
+                "Withdrawal detected for %s ($%.2f -> $%.2f): resetting RiskGuardian baseline cleanly.",
+                account_key, prev_bal, balance,
+            )
+            guardian = RiskGuardian(config=eff_risk_cfg, initial_equity=balance)
+            _LIVE_GUARDIANS[account_key] = guardian
+    _LAST_ACCOUNT_BALANCES[account_key] = balance
+
     if guardian is None:
         guardian = RiskGuardian(config=eff_risk_cfg, initial_equity=balance)
         _LIVE_GUARDIANS[account_key] = guardian
@@ -464,6 +534,8 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "killzone_end_utc": 24,
         "tp1_r": 1.0,
         "tp2_r": 2.0,
+        "auto_trade_paused": True,
+        "paused_since_epoch": 1798283000,
     },
     "R_25": {
         "strategy": "mt5_squeeze_macd",
@@ -938,6 +1010,7 @@ async def _auto_execute_demo_locked(
             open_trades = live_book.get("open_trades", [])
 
             allow_real = STATE.trading_account_mode == "real"
+            real_ok, real_reason = is_real_money_approved(sig.symbol) if allow_real else (True, "DEMO")
             owner_acc = _get_owner_deriv_client().get_active_account(
                 account_mode=STATE.trading_account_mode, allow_real=allow_real
             )
@@ -950,16 +1023,19 @@ async def _auto_execute_demo_locked(
                 role="owner",
                 target_rr=owner_target_rr,
             )
-            allowed, risk_reason, _ = _check_live_risk_guardian(
-                "owner",
-                owner_bal,
-                open_trades,
-                sig.symbol,
-                risk_pct=owner_risk_pct,
-                risk_mode=owner_risk_mode,
-                risk_usd=owner_risk_usd,
-                role="owner",
-            )
+            if not real_ok:
+                allowed, risk_reason = False, real_reason
+            else:
+                allowed, risk_reason, _ = _check_live_risk_guardian(
+                    "owner",
+                    owner_bal,
+                    open_trades,
+                    sig.symbol,
+                    risk_pct=owner_risk_pct,
+                    risk_mode=owner_risk_mode,
+                    risk_usd=owner_risk_usd,
+                    role="owner",
+                )
             if allowed:
                 risk_usd = round(max(1.0, owner_shield["risk_per_trade_usd"] * risk_mult), 2)
                 owner_tp2_r = owner_shield["target_rr"]
@@ -1437,18 +1513,42 @@ async def _periodic_autonomous_learning() -> None:
             await asyncio.sleep(300)
 
 
-def compute_trailing_floor_r(peak_r: float) -> float | None:
-    """Compute 6-month backtest-verified Late Break-Even+ Lock (in R multiples).
+def compute_adaptive_be_arm_r(target_rr: float = 2.0, balance: float = 1000.0) -> float:
+    """Adaptive Break-Even arming threshold (in R) scaled to Profit Goal & Account Size."""
+    rr = max(1.5, min(4.0, float(target_rr or 2.0)))
+    is_small = 0.0 < float(balance or 0.0) < 100.0
+    if rr <= 1.60:
+        return 0.70 if is_small else 0.85
+    if rr <= 2.10:
+        return 0.95 if is_small else 1.15
+    return 1.15 if is_small else 1.40
 
-    Gives trades full room to breathe through normal pullbacks and reach 1:2 TP (+$1,340 vs -$340):
-    - Peak < +1.40R : None (full breathing room; Deriv built-in SL protects downside)
-    - +1.40R..1.99R : +0.05R (Late Break-Even+ Lock once 70% to 1:2 TP — can never lose!)
-    - Peak >= +2.00R: smoothly trails 0.50R behind peak (minimum +1.25R) for 1:3 / 1:4 runners
+
+def compute_trailing_floor_r(
+    peak_r: float,
+    target_rr: float = 2.0,
+    balance: float = 1000.0,
+) -> float | None:
+    """Adaptive Break-Even+ & Trailing Stop scaled to Profit Goal & Account Size.
+
+    Small accounts (< $100) lock Break-Even earlier (+0.70R on 1:1.5, +0.95R on 1:2.0)
+    so winners never reverse into -10% account losses; larger accounts get fuller breathing room.
     """
-    if peak_r < 1.40:
+    rr = max(1.5, min(4.0, float(target_rr or 2.0)))
+    is_small = 0.0 < float(balance or 0.0) < 100.0
+    arm_r = compute_adaptive_be_arm_r(rr, balance)
+    if peak_r < arm_r:
         return None
+    if rr <= 1.60:
+        return 0.10 if peak_r < 1.25 else round(max(0.45, peak_r - 0.35), 2)
+    if rr <= 2.10:
+        lock_base = 0.15 if is_small else 0.20
+        step_r = 1.55 if is_small else 1.65
+        if peak_r < step_r:
+            return lock_base
+        return round(max(0.80, peak_r - 0.45), 2)
     if peak_r < 2.00:
-        return 0.05
+        return 0.25 if is_small else 0.30
     return round(max(1.25, peak_r - 0.50), 2)
 
 
@@ -1556,8 +1656,9 @@ def _compute_trailing_stop_price(tr: dict[str, Any], floor_usd: float | None) ->
 def _enrich_open_trades_with_trailing(
     open_trades: list[dict[str, Any]],
     default_rr: float | None = None,
+    balance: float = 1000.0,
 ) -> list[dict[str, Any]]:
-    """Attach live Trailing Stop peak, locked profit floor, moving SL price & Momentum Guard state."""
+    """Attach live Adaptive Trailing Stop peak, locked profit floor, moving SL price & Momentum Guard state."""
     eff_default_rr = float(default_rr) if default_rr is not None else _get_owner_risk_prefs()[3]
     out: list[dict[str, Any]] = []
     for tr in open_trades:
@@ -1567,12 +1668,13 @@ def _enrich_open_trades_with_trailing(
         profit = float(item.get("profit", 0.0) or 0.0)
         cur_r = profit / stake
         peak_r = _effective_peak_r(int(cid), cur_r, stake) if cid is not None else max(0.0, cur_r)
-        floor_r = compute_trailing_floor_r(peak_r)
         pos_rr = _position_target_rr(item, eff_default_rr)
+        arm_r = compute_adaptive_be_arm_r(pos_rr, balance)
+        floor_r = compute_trailing_floor_r(peak_r, target_rr=pos_rr, balance=balance)
         watch_r = round(max(1.05, pos_rr * 0.70), 2)
         floor_usd = round(floor_r * stake, 2) if floor_r is not None else None
         item["trailing_active"] = floor_r is not None
-        item["trailing_arm_r"] = 1.40
+        item["trailing_arm_r"] = arm_r
         item["momentum_guard_r"] = watch_r
         item["momentum_guard_active"] = peak_r >= watch_r
         item["trailing_peak_usd"] = round(peak_r * stake, 2)
@@ -1584,15 +1686,30 @@ def _enrich_open_trades_with_trailing(
 
 
 def evaluate_time_decay_harvest(
-    age_sec: float, cur_r: float, peak_r: float
+    age_sec: float, cur_r: float, peak_r: float, balance: float = 1000.0
 ) -> tuple[bool, float | None, str]:
-    """Time-Decay Profit Harvester: prevents long-running winners from reversing into losses.
+    """Adaptive Time-Decay Profit Harvester (scales automatically by Account Size).
 
-    - 8h+ open & green (+0.10R+): close & bank stale winner to free capital.
-    - 6h+ open & solid profit (+0.35R+): close & bank profit immediately.
-    - 4h+ open & peaked +0.50R+: raise trailing floor to at least +0.25R so it can never turn red.
+    Small accounts (< $100, e.g. $10-$50):
+    - 6h+ open & green (+0.10R+): close & bank stale winner.
+    - 4h+ open & solid profit (+0.25R+): close & bank profit.
+    - 2.5h+ open & peaked +0.40R+: lock +0.15R profit floor.
+
+    Standard/large accounts ($100+):
+    - 8h+ open & green (+0.10R+): close & bank stale winner.
+    - 6h+ open & solid profit (+0.35R+): close & bank profit.
+    - 4h+ open & peaked +0.50R+: lock +0.25R profit floor.
     """
     if age_sec <= 0:
+        return False, None, ""
+    is_small = 0.0 < float(balance or 0.0) < 100.0
+    if is_small:
+        if age_sec >= 6 * 3600 and cur_r >= 0.10:
+            return True, None, f"Open {age_sec / 3600:.1f}h (small-acct) · banked stale winner (+{cur_r:.2f}R)"
+        if age_sec >= 4 * 3600 and cur_r >= 0.25:
+            return True, None, f"Open {age_sec / 3600:.1f}h (small-acct) · banked profit (+{cur_r:.2f}R)"
+        if age_sec >= 2.5 * 3600 and peak_r >= 0.40:
+            return False, 0.15, f"Open {age_sec / 3600:.1f}h (small-acct) · locked +0.15R profit floor"
         return False, None, ""
     if age_sec >= 8 * 3600 and cur_r >= 0.10:
         return True, None, f"Open {age_sec / 3600:.1f}h · banked stale winner (+{cur_r:.2f}R)"
@@ -1610,6 +1727,7 @@ async def _evaluate_and_protect_open_trades(
     notify_fn,
     *,
     track_dna: bool = False,
+    balance: float = 1000.0,
 ) -> set[int]:
     """Run Stepped Trailing Stop & Momentum Guard across open positions on one Deriv executor."""
     active_cids: set[int] = set()
@@ -1644,16 +1762,16 @@ async def _evaluate_and_protect_open_trades(
 
         purchase_ep = int(tr.get("purchase_time") or 0)
         age_sec = max(0.0, time.time() - purchase_ep) if purchase_ep > 0 else 0.0
-        time_close, time_floor_r, time_reason = evaluate_time_decay_harvest(age_sec, cur_r, peak_r)
+        pos_rr = _position_target_rr(tr, default_rr)
+        time_close, time_floor_r, time_reason = evaluate_time_decay_harvest(age_sec, cur_r, peak_r, balance=balance)
 
-        floor_r = compute_trailing_floor_r(peak_r)
+        floor_r = compute_trailing_floor_r(peak_r, target_rr=pos_rr, balance=balance)
         if time_floor_r is not None:
             floor_r = max(floor_r, time_floor_r) if floor_r is not None else time_floor_r
         if track_dna:
             LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=(floor_r is not None))
 
         ind_summary = sc.get_indicator_summary() if sc is not None else None
-        pos_rr = _position_target_rr(tr, default_rr)
         mom_close, mom_reason = should_close_failing_momentum(cur_r, peak_r, direction, ind_summary, target_rr=pos_rr)
 
         if time_close and tr.get("is_valid_to_sell", True):
@@ -1803,17 +1921,19 @@ async def _profit_lock_watcher() -> None:
                     )
 
             owner_rr = _get_owner_risk_prefs()[3]
+            owner_bal_watch = float((_DERIV_ACC_CACHE.get("data") or {}).get("balance") or 1000.0)
             active_cids = await _evaluate_and_protect_open_trades(
                 EXECUTOR,
                 open_trades,
                 default_rr=owner_rr,
                 notify_fn=_notify_owner,
                 track_dna=True,
+                balance=owner_bal_watch,
             )
 
             # Share fresh verified snapshot (with live trailing floors) with REST endpoint
             still_open = [t for t in open_trades if t.get("contract_id") is not None and int(t["contract_id"]) in active_cids]
-            book["open_trades"] = _enrich_open_trades_with_trailing(still_open, default_rr=owner_rr)
+            book["open_trades"] = _enrich_open_trades_with_trailing(still_open, default_rr=owner_rr, balance=owner_bal_watch)
             _DERIV_TRADES_CACHE["ts"] = time.time()
             _DERIV_TRADES_CACHE["data"] = book
 
@@ -3361,9 +3481,9 @@ def _practice_mark_and_protect_wallet(user_id: str, default_rr: float = 2.0) -> 
 
         purchase_ep = int(tr.get("purchase_time") or 0)
         age_sec = max(0.0, now_ep - purchase_ep) if purchase_ep > 0 else 0.0
-        time_close, time_floor_r, _ = evaluate_time_decay_harvest(age_sec, cur_r, peak_r)
+        time_close, time_floor_r, _ = evaluate_time_decay_harvest(age_sec, cur_r, peak_r, balance=bal)
 
-        floor_r = compute_trailing_floor_r(peak_r)
+        floor_r = compute_trailing_floor_r(peak_r, target_rr=rr, balance=bal)
         if time_floor_r is not None:
             floor_r = max(floor_r, time_floor_r) if floor_r is not None else time_floor_r
         exit_r: float | None = None

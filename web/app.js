@@ -1090,7 +1090,9 @@ function computeLocalRiskShield(balance, riskPct, riskMode, riskUsd, role, targe
   const maxPct = String(role || "friend").toLowerCase() === "owner" ? 2.0 : 1.0;
   const clampedPct = Math.round(Math.max(0.25, Math.min(maxPct, Number(riskPct || 0.5))) * 100) / 100;
   const reqUsd = Math.round(Math.max(0, Number(riskUsd || 0)) * 100) / 100;
-  const rr = Math.round(Math.max(1.5, Math.min(4.0, Number(targetRr || 2.0))) * 100) / 100;
+  const maxAllowedRr = bal <= 0 ? 2.0 : (bal < 50 ? 1.5 : (bal < 200 ? 2.0 : (bal < 500 ? 2.5 : 4.0)));
+  const reqRr = Math.round(Math.max(1.5, Math.min(4.0, Number(targetRr || 2.0))) * 100) / 100;
+  const rr = bal > 0 ? Math.min(reqRr, maxAllowedRr) : reqRr;
   const momentumWatchR = Math.round(Math.max(1.05, rr * 0.70) * 100) / 100;
   const maxFixedUsd = bal > 0 ? Math.round(Math.max(1, bal * 0.06) * 100) / 100 : Math.max(1, reqUsd || 1);
 
@@ -1118,7 +1120,10 @@ function computeLocalRiskShield(balance, riskPct, riskMode, riskUsd, role, targe
   const maxOpen = bal < 100 ? 2 : (bal < 500 ? 3 : 5);
 
   let warning = null;
-  if (effPct > 2.5) {
+  if (bal > 0 && reqRr > maxAllowedRr) {
+    const nextTier = bal < 50 ? "$50 for 1:2.0" : (bal < 200 ? "$200 for 1:2.5" : "$500+ for all goals");
+    warning = `Profit Goal auto-locked at 1:${maxAllowedRr} for your $${bal.toFixed(2)} balance (reach ${nextTier}).`;
+  } else if (effPct > 2.5) {
     warning = `Aggressive risk (${effPct.toFixed(1)}% per trade). Auto-shields cap daily loss at -$${dailyUsd.toFixed(2)} (${dailyPct.toFixed(1)}%) and max ${maxOpen} open trades.`;
   } else if (wasCapped) {
     warning = `Requested $${reqUsd.toFixed(2)}/trade exceeded the 6% safety ceiling and was capped at $${actualUsd.toFixed(2)}/trade for your $${bal.toFixed(2)} balance.`;
