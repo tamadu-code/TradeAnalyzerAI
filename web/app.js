@@ -3133,7 +3133,7 @@ async function init() {
       return;
     }
     if (noteEl) {
-      noteEl.textContent = (typeof currentUser !== "undefined" && currentUser && currentUser.is_owner)
+      noteEl.textContent = (typeof currentUser !== "undefined" && currentUser && currentUser.role === "owner")
         ? "Dual-Run Note: Your Demo Lab keeps scanning and testing all 18 markets in the background while your Real account trades only proven A-List winners."
         : "Tip: Make sure you have tested your setup on Practice Demo first and only trade funds you are comfortable risking.";
     }
@@ -3178,6 +3178,11 @@ async function init() {
       if (fb) {
         fb.className = "card-sub mt5-pos";
         fb.textContent = `Switched to ${mode.toUpperCase()} account ${res.account.account_id} ($${Number(res.account.balance).toFixed(2)} ${res.account.currency}).`;
+      }
+      if (currentUser && currentUser.role === "owner") {
+        ownerViewMode = mode;
+        try { localStorage.setItem("tta_owner_view_mode", ownerViewMode); } catch (_) {}
+        updateOwnerViewButtons();
       }
       renderState(await api("/api/state"));
       await refreshAll();

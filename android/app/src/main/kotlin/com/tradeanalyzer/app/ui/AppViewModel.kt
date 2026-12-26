@@ -681,6 +681,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update {
                     it.copy(
                         tradingAccountMode = res,
+                        ownerViewMode = if (it.user?.isOwner == true) res else it.ownerViewMode,
                         bannerMessage = if (res == "real") "Switched to REAL MONEY account!" else "Switched to Practice (Demo) account.",
                     )
                 }
