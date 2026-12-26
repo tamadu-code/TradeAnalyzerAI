@@ -864,8 +864,8 @@ function updateSignalPriceLines() {
     }
   }
 
-  let hasTradeSlTp = false;
   const openOnSym = (latestOpenTrades || []).filter(t => t.symbol === currentSymbol);
+  let hasTradeSlTp = openOnSym.length > 0;
   const markers = [];
   const dec = symbolDecimals(currentSymbol);
 
@@ -878,7 +878,7 @@ function updateSignalPriceLines() {
         lineWidth: 2,
         lineStyle: 0,
         axisLabelVisible: true,
-        title: `Entry ${isBuy ? "BUY" : "SELL"} (${Number(t.profit || 0) >= 0 ? "+" : ""}$${Number(t.profit || 0).toFixed(2)})`,
+        title: `Entry (${isBuy ? "BUY" : "SELL"}) ${Number(t.profit || 0) >= 0 ? "+" : ""}$${Number(t.profit || 0).toFixed(2)}`,
       }));
     }
     const barT = snapEpochToChartBar(chartBars, Number(t.purchase_time || 0));
@@ -900,15 +900,15 @@ function updateSignalPriceLines() {
         color: lockedPos ? "#10B981" : "#F59E0B",
         lineWidth: 2,
         lineStyle: 0,
-        title: lockedPos ? `SL Locked (+$${flUsd.toFixed(2)})` : "SL Break-Even ($0)",
+        title: lockedPos ? `Stop Loss Locked (+$${flUsd.toFixed(2)})` : "Stop Loss Break-Even ($0)",
       }));
     } else if (t.stop_loss_price != null) {
       hasTradeSlTp = true;
-      priceLines.push(candleSeries.createPriceLine({ price: t.stop_loss_price, color: "#F23645", lineWidth: 2, lineStyle: 2, title: "SL" }));
+      priceLines.push(candleSeries.createPriceLine({ price: t.stop_loss_price, color: "#F23645", lineWidth: 2, lineStyle: 2, title: "Stop Loss" }));
     }
     if (t.take_profit_price != null) {
       hasTradeSlTp = true;
-      priceLines.push(candleSeries.createPriceLine({ price: t.take_profit_price, color: "#26A69A", lineWidth: 2, lineStyle: 2, title: "TP" }));
+      priceLines.push(candleSeries.createPriceLine({ price: t.take_profit_price, color: "#26A69A", lineWidth: 2, lineStyle: 2, title: "Take Profit" }));
     }
   });
 
@@ -987,8 +987,8 @@ function updateSignalPriceLines() {
       const estSl = dir === "SHORT" ? (estEntry + slDist) : (estEntry - slDist);
       const estTp = dir === "SHORT" ? (estEntry - tpDist) : (estEntry + tpDist);
       priceLines.push(
-        candleSeries.createPriceLine({ price: estSl, color: "rgba(242, 54, 69, 0.85)", lineWidth: 1, lineStyle: 2, title: `Est. SL (${dirLbl})` }),
-        candleSeries.createPriceLine({ price: estTp, color: "rgba(38, 166, 154, 0.85)", lineWidth: 1, lineStyle: 2, title: `Est. TP (1:${rr})` }),
+        candleSeries.createPriceLine({ price: estSl, color: "rgba(242, 54, 69, 0.85)", lineWidth: 1, lineStyle: 2, title: `Est. Stop Loss` }),
+        candleSeries.createPriceLine({ price: estTp, color: "rgba(38, 166, 154, 0.85)", lineWidth: 1, lineStyle: 2, title: `Est. Take Profit (1:${rr})` }),
         candleSeries.createPriceLine({ price: estEntry, color: "#00B0FF", lineWidth: 2, lineStyle: 2, axisLabelVisible: true, title: `Est. Entry (${dirLbl})` })
       );
     }
