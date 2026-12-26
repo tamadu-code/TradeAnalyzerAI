@@ -12,3 +12,7 @@ data/live_trades.jsonl
 data/trade_memory.jsonl
 data/learned_profiles.json
 reports/
+*.jks
+*.keystore
+android/keystore.properties
+android/key.properties

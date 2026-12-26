@@ -1,7 +1,10 @@
 package com.tradeanalyzer.app.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.webkit.CookieManager
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
@@ -20,7 +23,34 @@ private class PersistentCookieJar(
     context: Context,
     private val baseUrl: String,
 ) : CookieJar {
-    private val prefs = context.getSharedPreferences("tta_cookies", Context.MODE_PRIVATE)
+    private val prefs: SharedPreferences = createSecurePrefs(context)
+
+    private fun createSecurePrefs(context: Context): SharedPreferences {
+        return runCatching {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            val enc = EncryptedSharedPreferences.create(
+                context,
+                "tta_cookies_enc",
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+            // One-time migration from legacy plaintext SharedPreferences -> encrypted store
+            val legacy = context.getSharedPreferences("tta_cookies", Context.MODE_PRIVATE)
+            val legacyTok = legacy.getString("tta_session", null)
+            if (!legacyTok.isNullOrBlank() && enc.getString("tta_session", null).isNullOrBlank()) {
+                enc.edit().putString("tta_session", legacyTok).apply()
+            }
+            if (!legacyTok.isNullOrBlank()) {
+                legacy.edit().clear().apply()
+            }
+            enc
+        }.getOrElse {
+            context.getSharedPreferences("tta_cookies", Context.MODE_PRIVATE)
+        }
+    }
 
     init {
         syncToWebView(prefs.getString("tta_session", null))

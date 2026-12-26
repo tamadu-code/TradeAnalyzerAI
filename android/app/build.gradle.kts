@@ -1,8 +1,26 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
 }
+
+val keystoreProperties = Properties().apply {
+  val f = rootProject.file("keystore.properties")
+  if (f.exists()) f.inputStream().use { load(it) }
+}
+val releaseStorePath = (System.getenv("ANDROID_KEYSTORE_PATH") ?: keystoreProperties.getProperty("storeFile"))?.trim()
+val releaseStorePassword = (System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: keystoreProperties.getProperty("storePassword"))?.trim()
+val releaseKeyAlias = (System.getenv("ANDROID_KEY_ALIAS") ?: keystoreProperties.getProperty("keyAlias"))?.trim()
+val releaseKeyPassword = (System.getenv("ANDROID_KEY_PASSWORD") ?: keystoreProperties.getProperty("keyPassword") ?: releaseStorePassword)?.trim()
+val releaseStoreFile = releaseStorePath?.takeIf { it.isNotEmpty() }?.let { path ->
+  val raw = File(path)
+  if (raw.isAbsolute) raw else rootProject.file(path)
+}
+val hasReleaseSigning = releaseStoreFile != null && releaseStoreFile.exists() &&
+  !releaseStorePassword.isNullOrEmpty() && !releaseKeyAlias.isNullOrEmpty() && !releaseKeyPassword.isNullOrEmpty()
 
 base {
   archivesName.set("TradeAnalyzerAI")
@@ -19,9 +37,25 @@ android {
     versionName = "1.0.0"
   }
 
+  signingConfigs {
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = releaseStoreFile
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
+    }
+  }
+
   buildTypes {
     release {
-      isMinifyEnabled = false
+      if (hasReleaseSigning) {
+        signingConfig = signingConfigs.getByName("release")
+      }
+      isDebuggable = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }
@@ -69,6 +103,7 @@ dependencies {
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.material.icons)
   implementation(libs.okhttp)
+  implementation(libs.androidx.security.crypto)
   // Tooling
   debugImplementation(libs.androidx.compose.ui.tooling)
   // Instrumented tests
@@ -96,6 +131,13 @@ val copyNamedDebugApk by tasks.registering(Copy::class) {
   from(layout.buildDirectory.file("outputs/apk/debug/TradeAnalyzerAI-debug.apk"))
   into(layout.buildDirectory.dir("outputs/apk"))
   rename("TradeAnalyzerAI-debug.apk", "TradeAnalyzerAI.apk")
+}
+
+val copyNamedReleaseApk by tasks.registering(Copy::class) {
+  mustRunAfter("packageRelease", "createReleaseApkListingFileRedirect")
+  from(layout.buildDirectory.file("outputs/apk/release/TradeAnalyzerAI-release.apk"))
+  into(layout.buildDirectory.dir("outputs/apk"))
+  rename("TradeAnalyzerAI-release.apk", "TradeAnalyzerAI.apk")
 }
 
 tasks.matching { it.name == "assembleDebug" }.configureEach {
