@@ -321,7 +321,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setOwnerViewMode(mode: String) {
         val clean = if (mode.equals("real", ignoreCase = true)) "real" else "demo"
         _ui.update { it.copy(ownerViewMode = clean) }
-        refreshDashboard(forceRefresh = true)
+        refreshDashboard(forceRefresh = false)
     }
 
     fun bootstrap() {

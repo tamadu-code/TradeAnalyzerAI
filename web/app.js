@@ -3270,13 +3270,14 @@ async function init() {
   };
 
   refreshLiveTelemetryFn = refreshLiveTelemetry;
-  // Wire Owner independent per-device Demo/Real view buttons + 3-month History filters
+  // Wire Owner independent per-device Demo/Real view buttons (INSTANT cached swap + background sync!)
   document.querySelectorAll("[data-owner-view]").forEach(btn => {
     btn.addEventListener("click", async () => {
       ownerViewMode = btn.dataset.ownerView;
       try { localStorage.setItem("tta_owner_view_mode", ownerViewMode); } catch (_) {}
       updateOwnerViewButtons();
-      await Promise.all([refreshAccountHeaderFn(true), loadDerivTrades(true)]);
+      // Pass force=false so server returns warm in-memory Demo/Real cache in <50ms!
+      await Promise.all([refreshAccountHeaderFn(false), loadDerivTrades(false)]);
     });
   });
   const syncFilterButtons = () => {
