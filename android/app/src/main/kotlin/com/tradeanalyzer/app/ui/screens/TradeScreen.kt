@@ -123,38 +123,52 @@ fun TradeScreen(
             if (isOwner) {
                 item {
                     val activeView = state.ownerViewMode.ifBlank { state.tradingAccountMode }
+                    val isRealView = activeView.equals("real", ignoreCase = true)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(c.surface)
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(
-                            text = "DEVICE VIEW",
-                            color = c.textMuted,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("demo" to "Demo Lab", "real" to "Real Money").forEach { (key, lbl) ->
-                                val act = activeView.equals(key, ignoreCase = true)
-                                Surface(
-                                    color = if (act) c.mt5Blue else c.bg,
-                                    shape = RoundedCornerShape(4.dp),
-                                    border = BorderStroke(1.dp, if (act) c.mt5Blue else c.border),
-                                    modifier = Modifier.clickable { onSelectOwnerViewMode(key) },
-                                ) {
-                                    Text(
-                                        text = lbl,
-                                        color = if (act) Color.White else c.textPrimary,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (act) FontWeight.Bold else FontWeight.Medium,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    )
-                                }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .background(if (isRealView) c.mt5Green else c.mt5Blue, CircleShape),
+                            )
+                            Column {
+                                Text(
+                                    text = if (isRealView) "Viewing: Real Money" else "Viewing: Demo Lab",
+                                    color = c.textPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = if (isRealView) "Live · A-List winners (55%+ WR)" else "Practice · All 18 markets",
+                                    color = c.textMuted,
+                                    fontSize = 10.5.sp,
+                                )
                             }
+                        }
+                        Surface(
+                            color = if (isRealView) c.bg else c.mt5Red.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, if (isRealView) c.border else c.mt5Red.copy(alpha = 0.55f)),
+                            modifier = Modifier.clickable { onSelectOwnerViewMode(if (isRealView) "demo" else "real") },
+                        ) {
+                            Text(
+                                text = if (isRealView) "View Demo Lab ⇄" else "View Real Money ⇄",
+                                color = if (isRealView) c.textPrimary else c.mt5Red,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
                         }
                     }
                     HorizontalDivider(color = c.border, thickness = 1.dp)

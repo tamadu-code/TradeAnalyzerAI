@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -106,6 +107,7 @@ fun SafetyScreen(
     }
     var telegramId by remember(user?.telegramChatId) { mutableStateOf(user?.telegramChatId ?: "") }
     var brokerMode by remember(user?.accountMode) { mutableStateOf(if (user?.accountMode == "real") "real" else "demo") }
+    var showDerivRelink by remember { mutableStateOf(false) }
     var showManualToken by remember { mutableStateOf(false) }
     var showManualTgId by remember { mutableStateOf(false) }
     var showConfirmRealDialog by remember { mutableStateOf(false) }
@@ -678,109 +680,198 @@ fun SafetyScreen(
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                text = when {
-                                    user?.brokerConnected == true && isOwner && isRealLive ->
-                                        "Connected to ${user.derivAccountId ?: "Deriv"} — actively trading REAL money with Trailing Stop & Momentum Guard."
-                                    user?.brokerConnected == true ->
-                                        "Connected to ${user.derivAccountId ?: "Deriv"} (${activeMode.uppercase()}). Switch Practice vs Real or reconnect below."
-                                    else ->
-                                        "Sign in with your Deriv email & password — zero API tokens or App IDs required."
-                                },
-                                color = c.textMuted,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = {
-                                        brokerMode = "demo"
-                                        if (isOwner) onSwitchTradingAccountMode("demo", false)
-                                    },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (!isRealLive) c.mt5Green else c.surfaceElevated,
-                                        contentColor = if (!isRealLive) Color.White else c.textPrimary,
-                                    ),
-                                    shape = RoundedCornerShape(4.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) { Text("Practice (Demo)", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                                Button(
-                                    onClick = {
-                                        brokerMode = "real"
-                                        if (isOwner) showConfirmRealDialog = true
-                                    },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isRealLive) c.mt5Red else c.surfaceElevated,
-                                        contentColor = if (isRealLive) Color.White else c.textPrimary,
-                                    ),
-                                    shape = RoundedCornerShape(4.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) { Text("Real Money", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            val derivLinked = (user?.brokerConnected == true) || isOwner
+                            // Clear Active Account Status Card
+                            Surface(
+                                color = if (isRealLive) c.mt5Green.copy(alpha = 0.09f) else c.mt5Blue.copy(alpha = 0.08f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isRealLive) c.mt5Green.copy(alpha = 0.4f) else c.mt5Blue.copy(alpha = 0.3f),
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(9.dp)
+                                                .background(if (isRealLive) c.mt5Green else c.mt5Blue, CircleShape),
+                                        )
+                                        Text(
+                                            text = if (isRealLive) {
+                                                "Active Account: Real Money (LIVE)"
+                                            } else {
+                                                "Active Account: Practice (Demo)"
+                                            },
+                                            color = c.textPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    Text(
+                                        text = when {
+                                            isRealLive && isOwner ->
+                                                "Real Money auto-trading is ACTIVE on A-List winners (55%+ WR) with Profit-Lock ON. Demo Lab runs in the background."
+                                            isRealLive ->
+                                                "Real Money auto-trading is ACTIVE on ${user?.derivAccountId ?: "Deriv"} with Profit-Lock & Safety Shields ON."
+                                            derivLinked ->
+                                                "Trading safely on Practice (Demo). Real Money auto-trading is OFF."
+                                            else ->
+                                                "Sign in with your Deriv email & password — zero API tokens or App IDs required."
+                                        },
+                                        color = c.textMuted,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
+                                    )
+                                }
                             }
+
+                            // Single Toggle Button: Switch to Real Money OR Switch Back to Practice (Demo)
                             Button(
                                 onClick = {
-                                    onStartDerivOAuth(activeMode) { launchUrl ->
-                                        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(launchUrl))
-                                        context.startActivity(browserIntent)
+                                    if (isRealLive) {
+                                        brokerMode = "demo"
+                                        if (isOwner) onSwitchTradingAccountMode("demo", false)
+                                    } else {
+                                        brokerMode = "real"
+                                        if (isOwner) showConfirmRealDialog = true
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = c.mt5Blue,
+                                    containerColor = if (isRealLive) c.mt5Blue else c.mt5Red,
                                     contentColor = Color.White,
                                 ),
-                                shape = RoundedCornerShape(5.dp),
+                                shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(46.dp),
+                                    .height(44.dp),
                             ) {
-                                Text("Connect With Deriv (1-Click)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(
+                                    text = if (isRealLive) "Switch Back to Practice (Demo)" else "Switch to Real Money →",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
                             }
-                            Text(
-                                text = if (showManualToken) "Hide manual API token form ▲" else "Advanced: Connect manually with API Token ▼",
-                                color = c.mt5Blue,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .clickable { showManualToken = !showManualToken }
-                                    .padding(vertical = 4.dp),
-                            )
-                            if (showManualToken) {
-                                OutlinedTextField(
-                                    value = pat,
-                                    onValueChange = { pat = it },
-                                    label = { Text("Deriv API Token (Read + Trade only)") },
-                                    singleLine = true,
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    colors = fieldColors,
-                                    shape = RoundedCornerShape(5.dp),
+
+                            if (derivLinked) {
+                                Surface(
+                                    color = c.mt5Green.copy(alpha = 0.08f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, c.mt5Green.copy(alpha = 0.35f)),
                                     modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedTextField(
-                                    value = appId,
-                                    onValueChange = { appId = it },
-                                    label = { Text("Deriv App ID (optional, default 1089)") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    colors = fieldColors,
-                                    shape = RoundedCornerShape(5.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .background(c.mt5Green, CircleShape),
+                                            )
+                                            Text(
+                                                text = if (!user?.derivAccountId.isNullOrBlank()) {
+                                                    "Deriv Connected (${user?.derivAccountId})"
+                                                } else {
+                                                    "Deriv Account Connected"
+                                                },
+                                                color = c.textPrimary,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                        Text(
+                                            text = if (showDerivRelink) "Hide" else "Change / Re-link",
+                                            color = c.mt5Blue,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.clickable { showDerivRelink = !showDerivRelink },
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (!derivLinked || showDerivRelink) {
                                 Button(
                                     onClick = {
-                                        onConnectBroker(pat, appId, brokerMode)
-                                        pat = ""
+                                        onStartDerivOAuth(activeMode) { launchUrl ->
+                                            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(launchUrl))
+                                            context.startActivity(browserIntent)
+                                        }
                                     },
-                                    enabled = pat.isNotBlank(),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = c.mt5Blue,
                                         contentColor = Color.White,
                                     ),
-                                    shape = RoundedCornerShape(5.dp),
+                                    shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(44.dp),
                                 ) {
-                                    Text("Verify & Connect Token", fontWeight = FontWeight.Bold)
+                                    Text("Connect With Deriv (1-Click)", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                }
+                                Text(
+                                    text = if (showManualToken) "Hide manual API token form ▲" else "Advanced: Connect manually with API Token ▼",
+                                    color = c.mt5Blue,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clickable { showManualToken = !showManualToken }
+                                        .padding(vertical = 4.dp),
+                                )
+                                if (showManualToken) {
+                                    OutlinedTextField(
+                                        value = pat,
+                                        onValueChange = { pat = it },
+                                        label = { Text("Deriv API Token (Read + Trade only)") },
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        colors = fieldColors,
+                                        shape = RoundedCornerShape(5.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    OutlinedTextField(
+                                        value = appId,
+                                        onValueChange = { appId = it },
+                                        label = { Text("Deriv App ID (optional, default 1089)") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        colors = fieldColors,
+                                        shape = RoundedCornerShape(5.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Button(
+                                        onClick = {
+                                            onConnectBroker(pat, appId, brokerMode)
+                                            pat = ""
+                                        },
+                                        enabled = pat.isNotBlank(),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = c.mt5Blue,
+                                            contentColor = Color.White,
+                                        ),
+                                        shape = RoundedCornerShape(5.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(44.dp),
+                                    ) {
+                                        Text("Verify & Connect Token", fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
@@ -806,39 +897,41 @@ fun SafetyScreen(
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                text = if (tgLinked) {
-                                    "Linked to @TamorukBot. Sends live chart snapshots, trade opened/closed alerts, Momentum Guard locks, Safety Shields & 1-Tap Approve/Skip buttons."
-                                } else {
-                                    "Tap below to open @TamorukBot in Telegram and tap Start — no Chat ID typing needed."
-                                },
-                                color = c.textMuted,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                            )
-                            Button(
-                                onClick = {
-                                    onStartTelegramLink { launchUrl ->
-                                        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(launchUrl))
-                                        context.startActivity(browserIntent)
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = c.mt5Blue,
-                                    contentColor = Color.White,
-                                ),
-                                shape = RoundedCornerShape(5.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(44.dp),
-                            ) {
-                                Text(
-                                    text = if (tgLinked) "Reconnect Telegram (@TamorukBot)" else "Connect Telegram (1-Tap)",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.5.sp,
-                                )
-                            }
                             if (tgLinked) {
+                                Surface(
+                                    color = c.mt5Green.copy(alpha = 0.08f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, c.mt5Green.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .background(c.mt5Green, CircleShape),
+                                            )
+                                            Text(
+                                                text = "Telegram Alerts Active (@TamorukBot)",
+                                                color = c.textPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                        Text(
+                                            text = "Instant trade alerts, profit-lock updates & learning summaries are delivering straight to your Telegram.",
+                                            color = c.textMuted,
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.sp,
+                                        )
+                                    }
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         onClick = onSendTelegramTest,
@@ -846,48 +939,77 @@ fun SafetyScreen(
                                             containerColor = c.mt5Green,
                                             contentColor = Color.White,
                                         ),
-                                        shape = RoundedCornerShape(5.dp),
+                                        shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier.weight(1f),
-                                    ) { Text("Send Test Alert", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                    ) { Text("Send Test Alert", fontSize = 12.5.sp, fontWeight = FontWeight.Bold) }
                                     OutlinedButton(
                                         onClick = onDisconnectTelegram,
                                         border = BorderStroke(1.dp, c.mt5Red.copy(alpha = 0.65f)),
-                                        shape = RoundedCornerShape(5.dp),
-                                    ) { Text("Disconnect", color = c.mt5Red, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                        shape = RoundedCornerShape(8.dp),
+                                    ) { Text("Disconnect", color = c.mt5Red, fontSize = 12.5.sp, fontWeight = FontWeight.Bold) }
                                 }
-                            }
-                            Text(
-                                text = if (showManualTgId) "Hide manual Chat ID ▲" else "Advanced: Enter Telegram Chat ID manually ▼",
-                                color = c.mt5Blue,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .clickable { showManualTgId = !showManualTgId }
-                                    .padding(vertical = 4.dp),
-                            )
-                            if (showManualTgId) {
-                                OutlinedTextField(
-                                    value = telegramId,
-                                    onValueChange = { telegramId = it },
-                                    label = { Text("Telegram Chat ID (optional)") },
-                                    singleLine = true,
-                                    colors = fieldColors,
-                                    shape = RoundedCornerShape(5.dp),
-                                    modifier = Modifier.fillMaxWidth(),
+                            } else {
+                                Text(
+                                    text = "Tap below to open @TamorukBot in Telegram and tap Start — no Chat ID typing needed.",
+                                    color = c.textMuted,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
                                 )
                                 Button(
                                     onClick = {
-                                        val usdVal = (riskUsdText.toDoubleOrNull() ?: 2.0).coerceAtLeast(1.0)
-                                        val rrVal = (targetRrText.toDoubleOrNull() ?: 2.0).coerceIn(1.5, 4.0)
-                                        onSaveSettings(riskPct, riskMode, usdVal, rrVal, telegramId)
+                                        onStartTelegramLink { launchUrl ->
+                                            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(launchUrl))
+                                            context.startActivity(browserIntent)
+                                        }
                                     },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = c.mt5Blue,
                                         contentColor = Color.White,
                                     ),
-                                    shape = RoundedCornerShape(5.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) { Text("Save Manual Chat ID", fontWeight = FontWeight.Bold) }
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp),
+                                ) {
+                                    Text(
+                                        text = "Connect Telegram (1-Tap)",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.5.sp,
+                                    )
+                                }
+                                Text(
+                                    text = if (showManualTgId) "Hide manual Chat ID ▲" else "Advanced: Enter Telegram Chat ID manually ▼",
+                                    color = c.mt5Blue,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clickable { showManualTgId = !showManualTgId }
+                                        .padding(vertical = 4.dp),
+                                )
+                                if (showManualTgId) {
+                                    OutlinedTextField(
+                                        value = telegramId,
+                                        onValueChange = { telegramId = it },
+                                        label = { Text("Telegram Chat ID (optional)") },
+                                        singleLine = true,
+                                        colors = fieldColors,
+                                        shape = RoundedCornerShape(5.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val usdVal = (riskUsdText.toDoubleOrNull() ?: 2.0).coerceAtLeast(1.0)
+                                            val rrVal = (targetRrText.toDoubleOrNull() ?: 2.0).coerceIn(1.5, 4.0)
+                                            onSaveSettings(riskPct, riskMode, usdVal, rrVal, telegramId)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = c.mt5Blue,
+                                            contentColor = Color.White,
+                                        ),
+                                        shape = RoundedCornerShape(5.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Text("Save Manual Chat ID", fontWeight = FontWeight.Bold) }
+                                }
                             }
                         }
                         HorizontalDivider(color = c.border, thickness = 1.dp)
