@@ -223,6 +223,9 @@ class AutonomousLearner:
         valid_syms = [s for s in symbols if s in base_config.symbols]
         total = max(1, len(valid_syms))
         for idx, sym in enumerate(valid_syms, start=1):
+            # Smooth yield: releases GIL briefly between markets so live candle ticks & trade orders never lag
+            if idx > 1:
+                time.sleep(0.25)
             self.current_symbol = sym
             c_file = cache_path(sym, "M5", self.cache_dir)
             if c_file.exists() and (now - c_file.stat().st_mtime) < max_age_sec:
@@ -335,6 +338,9 @@ class AutonomousLearner:
         total_syms = max(1, len(valid_syms))
 
         for idx, sym in enumerate(valid_syms, start=1):
+            # Smooth yield: releases GIL briefly between markets so live candle ticks & trade orders never lag
+            if idx > 1:
+                time.sleep(0.25)
             self.current_symbol = sym
             self.progress_pct = round(15.0 + ((idx - 1) / total_syms) * 82.0, 1)
             self.progress_message = f"Optimizing {idx}/{total_syms}: {sym} across 6 MT5 strategies..."

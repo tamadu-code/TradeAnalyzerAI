@@ -5090,6 +5090,30 @@ GRANULARITY_MAP: dict[str, int] = {
 }
 
 
+@app.websocket("/ws/quotes")
+async def live_quotes_stream(websocket: WebSocket) -> None:
+    """Push 1-second live Bid/Ask prices for all active markets directly from DerivStreamHub RAM."""
+    await websocket.accept()
+    last_sent: dict[str, float] = {}
+    try:
+        while True:
+            prices: dict[str, float] = {}
+            for sym, sc in list(SCANNERS.items()):
+                px = STREAM_HUB.get_live_price(sym) if STREAM_HUB is not None else sc.status.last_price
+                if px is not None:
+                    fpx = float(px)
+                    if last_sent.get(sym) != fpx:
+                        prices[sym] = fpx
+                        last_sent[sym] = fpx
+            if prices:
+                await websocket.send_json({"type": "quotes", "prices": prices})
+            await asyncio.sleep(1.0)
+    except WebSocketDisconnect:
+        return
+    except Exception:
+        return
+
+
 @app.websocket("/ws/live/{symbol}")
 async def live_candle_stream(websocket: WebSocket, symbol: str, timeframe: str = "M5") -> None:
     """Relay real-time Deriv historical + live ticking OHLC candles to the browser.

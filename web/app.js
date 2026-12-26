@@ -3270,6 +3270,37 @@ async function init() {
   };
 
   refreshLiveTelemetryFn = refreshLiveTelemetry;
+
+  // Live 1-second Quotes WebSocket stream (MT5-style real-time Bid/Ask ticking from DerivStreamHub RAM)
+  let quotesWs = null;
+  function connectLiveQuotes() {
+    try {
+      if (quotesWs) { quotesWs.onclose = null; quotesWs.close(); }
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      quotesWs = new WebSocket(`${proto}://${location.host}/ws/quotes`);
+      quotesWs.onmessage = ev => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "quotes" && msg.prices) {
+            let changed = false;
+            Object.entries(msg.prices).forEach(([sym, px]) => {
+              const num = Number(px);
+              if (!Number.isFinite(num)) return;
+              lastPrices[sym] = num;
+              if (latestScanners[sym]) latestScanners[sym].last_price = num;
+              changed = true;
+            });
+            if (changed && document.getElementById("view-quotes")?.classList.contains("active")) {
+              renderQuotesList();
+            }
+          }
+        } catch (_) {}
+      };
+      quotesWs.onclose = () => { setTimeout(connectLiveQuotes, 4000); };
+    } catch (_) {}
+  }
+  connectLiveQuotes();
+
   // Wire Owner independent per-device Demo/Real view buttons (INSTANT cached swap + background sync!)
   document.querySelectorAll("[data-owner-view]").forEach(btn => {
     btn.addEventListener("click", async () => {
