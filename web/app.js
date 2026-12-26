@@ -972,10 +972,23 @@ function updateSignalPriceLines() {
       const rr = Number((latestState && latestState.risk_shield && latestState.risk_shield.target_rr) || 2.0);
       const slDist = atr * 1.5;
       const tpDist = slDist * rr;
-      const estSl = dir === "SHORT" ? (lastPx + slDist) : (lastPx - slDist);
-      const estTp = dir === "SHORT" ? (lastPx - tpDist) : (lastPx + tpDist);
+      // Predict best nearby entry level: nearest key zone in trend direction (within 3*ATR), else EMA20/spot
+      let estEntry = lastPx;
+      const pools = (ana && Array.isArray(ana.liquidity_pools)) ? ana.liquidity_pools : [];
+      const candidates = pools
+        .map(p => Number(p.price))
+        .filter(p => Number.isFinite(p) && Math.abs(p - lastPx) <= atr * 3.0)
+        .filter(p => (dir === "SHORT" ? p >= lastPx : p <= lastPx));
+      if (candidates.length) {
+        candidates.sort((a, b) => Math.abs(a - lastPx) - Math.abs(b - lastPx));
+        estEntry = candidates[0];
+      }
+      const dirLbl = dir === "SHORT" ? "SELL" : "BUY";
+      const estSl = dir === "SHORT" ? (estEntry + slDist) : (estEntry - slDist);
+      const estTp = dir === "SHORT" ? (estEntry - tpDist) : (estEntry + tpDist);
       priceLines.push(
-        candleSeries.createPriceLine({ price: estSl, color: "rgba(242, 54, 69, 0.85)", lineWidth: 1, lineStyle: 2, title: `Est. SL (${dir === "SHORT" ? "SELL" : "BUY"})` }),
+        candleSeries.createPriceLine({ price: estEntry, color: "#38BDF8", lineWidth: 2, lineStyle: 2, axisLabelVisible: true, title: `Est. Entry (${dirLbl})` }),
+        candleSeries.createPriceLine({ price: estSl, color: "rgba(242, 54, 69, 0.85)", lineWidth: 1, lineStyle: 2, title: `Est. SL (${dirLbl})` }),
         candleSeries.createPriceLine({ price: estTp, color: "rgba(38, 166, 154, 0.85)", lineWidth: 1, lineStyle: 2, title: `Est. TP (1:${rr})` })
       );
     }
