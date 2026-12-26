@@ -81,3 +81,25 @@ def test_duplicate_trade_cooldown_blocks_second_rapid_signal() -> None:
             server._LAST_EXEC_TS.pop(sym, None)
         else:
             server._LAST_EXEC_TS[sym] = prev
+
+
+def test_time_decay_profit_harvester_thresholds() -> None:
+    # Under 4h: no time harvest
+    assert server.evaluate_time_decay_harvest(3.5 * 3600, 0.60, 0.70)[0] is False
+    assert server.evaluate_time_decay_harvest(3.5 * 3600, 0.60, 0.70)[1] is None
+
+    # 4h+ with peak >= 0.50R: locks +0.25R floor without forcing immediate close
+    close4, floor4, _ = server.evaluate_time_decay_harvest(4.2 * 3600, 0.45, 0.55)
+    assert close4 is False
+    assert floor4 == 0.25
+
+    # 6h+ with cur_r >= 0.35R: banks profit immediately
+    close6, _, _ = server.evaluate_time_decay_harvest(6.1 * 3600, 0.40, 0.50)
+    assert close6 is True
+
+    # 8h+ with cur_r >= 0.10R: banks stale green winner
+    close8, _, _ = server.evaluate_time_decay_harvest(8.2 * 3600, 0.12, 0.30)
+    assert close8 is True
+    # 8h+ but in drawdown: does not force-close a losing trade early (SL handles losses)
+    close8_loss, _, _ = server.evaluate_time_decay_harvest(8.2 * 3600, -0.20, 0.10)
+    assert close8_loss is False

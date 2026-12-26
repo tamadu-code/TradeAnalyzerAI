@@ -161,11 +161,19 @@ fun QuotesScreen(
         HorizontalDivider(color = c.border, thickness = 1.dp)
 
         // Full-bleed MT5 Quote Rows (active non-paused markets only)
+        val utcCal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+        val utcDow = utcCal.get(java.util.Calendar.DAY_OF_WEEK)
+        val utcHour = utcCal.get(java.util.Calendar.HOUR_OF_DAY)
+        val isForexWeekend = utcDow == java.util.Calendar.SATURDAY ||
+            (utcDow == java.util.Calendar.FRIDAY && utcHour >= 22) ||
+            (utcDow == java.util.Calendar.SUNDAY && utcHour < 22)
+
         LazyColumn(modifier = Modifier.fillMaxSize()) {
             items(visibleSymbols, key = { it.symbol }) { spec ->
                 val scanner = state.scanners[spec.symbol]
                 val midPrice = scanner?.lastPrice
                     ?: if (spec.symbol == state.selectedSymbol) state.candles.lastOrNull()?.close else null
+                val isFxClosed = spec.symbol.startsWith("frx") && isForexWeekend && midPrice == null
                 val halfSpread = spec.spread / 2.0
                 val bid = midPrice?.minus(halfSpread)
                 val ask = midPrice?.plus(halfSpread)
@@ -188,8 +196,8 @@ fun QuotesScreen(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = "${PlainEnglish.trendLabel(bias)} · ${scanner?.activeZones ?: 0} zones",
-                            color = c.textMuted,
+                            text = if (isFxClosed) "Weekend · Closed" else "${PlainEnglish.trendLabel(bias)} · ${scanner?.activeZones ?: 0} zones",
+                            color = if (isFxClosed) c.amber else c.textMuted,
                             fontSize = 10.5.sp,
                             fontFamily = FontFamily.Monospace,
                             maxLines = 1,
@@ -210,28 +218,43 @@ fun QuotesScreen(
                         )
                     }
 
-                    Column(
-                        modifier = Modifier.weight(0.95f),
-                        horizontalAlignment = Alignment.End,
-                    ) {
-                        Mt5SplitPriceText(price = bid, decimals = spec.decimals, color = priceColor)
-                        Text(
-                            text = "Bid",
-                            color = c.textMuted,
-                            fontSize = 10.sp,
-                        )
-                    }
+                    if (isFxClosed) {
+                        Column(
+                            modifier = Modifier.weight(1.9f),
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Mt5TagPill(text = "WEEKEND · CLOSED", color = c.amber)
+                            Text(
+                                text = "Reopens Sun 11 PM WAT",
+                                color = c.textMuted,
+                                fontSize = 10.sp,
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.weight(0.95f),
+                            horizontalAlignment = Alignment.End,
+                        ) {
+                            Mt5SplitPriceText(price = bid, decimals = spec.decimals, color = priceColor)
+                            Text(
+                                text = "Bid",
+                                color = c.textMuted,
+                                fontSize = 10.sp,
+                            )
+                        }
 
-                    Column(
-                        modifier = Modifier.weight(0.95f),
-                        horizontalAlignment = Alignment.End,
-                    ) {
-                        Mt5SplitPriceText(price = ask, decimals = spec.decimals, color = priceColor)
-                        Text(
-                            text = "Ask",
-                            color = c.textMuted,
-                            fontSize = 10.sp,
-                        )
+                        Column(
+                            modifier = Modifier.weight(0.95f),
+                            horizontalAlignment = Alignment.End,
+                        ) {
+                            Mt5SplitPriceText(price = ask, decimals = spec.decimals, color = priceColor)
+                            Text(
+                                text = "Ask",
+                                color = c.textMuted,
+                                fontSize = 10.sp,
+                            )
+                        }
                     }
                 }
                 HorizontalDivider(color = c.border, thickness = 0.8.dp)

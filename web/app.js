@@ -278,11 +278,19 @@ function syncChartSymbolDropdown() {
   }
 }
 
+function isForexWeekendNow() {
+  const now = new Date();
+  const day = now.getUTCDay(); // 0=Sun, 5=Fri, 6=Sat
+  const hr = now.getUTCHours();
+  return day === 6 || (day === 5 && hr >= 22) || (day === 0 && hr < 22);
+}
+
 function renderQuotesList() {
   const container = document.getElementById("quotesList");
   if (!container) return;
 
   const activeCatalog = QUOTES_CATALOG.filter(item => !isSymbolPaused(item.symbol));
+  const fxWeekend = isForexWeekendNow();
   const isPaused = currentUser && currentUser.role === "friend"
     ? !currentUser.active
     : Boolean(latestState && latestState.emergency_stop);
@@ -301,14 +309,29 @@ function renderQuotesList() {
   container.innerHTML = activeCatalog.map(item => {
     const sc = latestScanners[item.symbol];
     const price = sc && sc.last_price != null ? Number(sc.last_price) : lastPrices[item.symbol];
+    const isFxClosed = item.symbol.startsWith("frx") && fxWeekend && price == null;
     const halfSpread = item.spread / 2;
     const bid = price != null ? price - halfSpread : null;
     const ask = price != null ? price + halfSpread : null;
     const bias = (sc && sc.h1_bias) ? sc.h1_bias : "NEUTRAL";
     const colorCls = bias === "SHORT" ? "mt5-neg" : "mt5-pos";
-    const biasText = bias === "LONG" ? "Up Trend" : (bias === "SHORT" ? "Down Trend" : "Sideways");
-    const zones = sc && sc.active_m15_pools != null ? `${sc.active_m15_pools} zones` : "Live";
+    const biasText = isFxClosed ? "Weekend" : (bias === "LONG" ? "Up Trend" : (bias === "SHORT" ? "Down Trend" : "Sideways"));
+    const zones = isFxClosed ? "Closed" : (sc && sc.active_m15_pools != null ? `${sc.active_m15_pools} zones` : "Live");
     const activeCls = item.symbol === currentSymbol ? " selected" : "";
+
+    const priceCols = isFxClosed
+      ? `<div class="quote-price-col mono" style="grid-column: span 2; text-align:right;">
+           <div class="badge status" style="display:inline-block;">WEEKEND · CLOSED</div>
+           <div class="quote-hl">Reopens Sun 11 PM WAT</div>
+         </div>`
+      : `<div class="quote-price-col mono">
+           <div class="mt5-price ${colorCls}">${formatMt5SplitPrice(bid, item.dec)}</div>
+           <div class="quote-hl">Bid</div>
+         </div>
+         <div class="quote-price-col mono">
+           <div class="mt5-price ${colorCls}">${formatMt5SplitPrice(ask, item.dec)}</div>
+           <div class="quote-hl">Ask</div>
+         </div>`;
 
     return `
       <button type="button" class="quote-row${activeCls}" data-quote-symbol="${item.symbol}">
@@ -321,14 +344,7 @@ function renderQuotesList() {
           <div class="quote-code">${item.code}</div>
           <div class="quote-desc">${item.desc}</div>
         </div>
-        <div class="quote-price-col mono">
-          <div class="mt5-price ${colorCls}">${formatMt5SplitPrice(bid, item.dec)}</div>
-          <div class="quote-hl">Bid</div>
-        </div>
-        <div class="quote-price-col mono">
-          <div class="mt5-price ${colorCls}">${formatMt5SplitPrice(ask, item.dec)}</div>
-          <div class="quote-hl">Ask</div>
-        </div>
+        ${priceCols}
       </button>`;
   }).join("");
 

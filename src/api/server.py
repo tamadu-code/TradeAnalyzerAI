@@ -1520,6 +1520,26 @@ def _enrich_open_trades_with_trailing(
     return out
 
 
+def evaluate_time_decay_harvest(
+    age_sec: float, cur_r: float, peak_r: float
+) -> tuple[bool, float | None, str]:
+    """Time-Decay Profit Harvester: prevents long-running winners from reversing into losses.
+
+    - 8h+ open & green (+0.10R+): close & bank stale winner to free capital.
+    - 6h+ open & solid profit (+0.35R+): close & bank profit immediately.
+    - 4h+ open & peaked +0.50R+: raise trailing floor to at least +0.25R so it can never turn red.
+    """
+    if age_sec <= 0:
+        return False, None, ""
+    if age_sec >= 8 * 3600 and cur_r >= 0.10:
+        return True, None, f"Open {age_sec / 3600:.1f}h · banked stale winner (+{cur_r:.2f}R)"
+    if age_sec >= 6 * 3600 and cur_r >= 0.35:
+        return True, None, f"Open {age_sec / 3600:.1f}h · banked multi-hour profit (+{cur_r:.2f}R)"
+    if age_sec >= 4 * 3600 and peak_r >= 0.50:
+        return False, 0.25, f"Open {age_sec / 3600:.1f}h · locked +0.25R profit floor"
+    return False, None, ""
+
+
 async def _evaluate_and_protect_open_trades(
     exec_inst: DerivDemoExecutor,
     open_trades: list[dict[str, Any]],
@@ -1559,7 +1579,13 @@ async def _evaluate_and_protect_open_trades(
         peak_r = _effective_peak_r(cid_int, cur_r, stake)
         _PROFIT_LOCK_PEAKS[cid_int] = peak_r
 
+        purchase_ep = int(tr.get("purchase_time") or 0)
+        age_sec = max(0.0, time.time() - purchase_ep) if purchase_ep > 0 else 0.0
+        time_close, time_floor_r, time_reason = evaluate_time_decay_harvest(age_sec, cur_r, peak_r)
+
         floor_r = compute_trailing_floor_r(peak_r)
+        if time_floor_r is not None:
+            floor_r = max(floor_r, time_floor_r) if floor_r is not None else time_floor_r
         if track_dna:
             LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=(floor_r is not None))
 
@@ -1567,7 +1593,36 @@ async def _evaluate_and_protect_open_trades(
         pos_rr = _position_target_rr(tr, default_rr)
         mom_close, mom_reason = should_close_failing_momentum(cur_r, peak_r, direction, ind_summary, target_rr=pos_rr)
 
-        if floor_r is not None and cur_r <= floor_r and tr.get("is_valid_to_sell", True):
+        if time_close and tr.get("is_valid_to_sell", True):
+            try:
+                await exec_inst.close_demo_contract(cid_int)
+                if track_dna:
+                    LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=True)
+                    LEARNER.dna_recorder.start_post_exit_watch(
+                        cid_int,
+                        symbol=sym,
+                        direction=direction,
+                        exit_kind="TIME_HARVEST",
+                        entry_spot=tr.get("entry_spot"),
+                        exit_spot=tr.get("current_spot"),
+                        orig_sl_price=tr.get("stop_loss_price"),
+                        orig_tp_price=tr.get("take_profit_price"),
+                        locked_pnl_usd=profit,
+                    )
+                    _NOTIFIED_CLOSED_CIDS.add(cid_int)
+                    _DERIV_TRADES_CACHE["ts"] = 0.0
+                    _DERIV_ACC_CACHE["ts"] = 0.0
+                active_cids.discard(cid_int)
+                _PROFIT_LOCK_PEAKS.pop(cid_int, None)
+                if sc is not None and track_dna:
+                    sc._log_event("TIME HARVEST", f"Closed {friendly_symbol(sym)} +${profit:.2f} ({time_reason})")
+                notify_fn(
+                    f"⏱ <b>Time-Profit Harvester Banked Win</b>\n"
+                    f"{friendly_symbol(sym)} · Closed <b>${profit:+.2f}</b>\n{time_reason}"
+                )
+            except Exception as close_exc:
+                logger.warning("Time-harvest close failed for #%s: %s", cid_int, close_exc)
+        elif floor_r is not None and cur_r <= floor_r and tr.get("is_valid_to_sell", True):
             floor_usd = round(floor_r * stake, 2)
             peak_usd = round(peak_r * stake, 2)
             lock_reason = (
@@ -3241,12 +3296,20 @@ def _practice_mark_and_protect_wallet(user_id: str, default_rr: float = 2.0) -> 
             tr["peak_r"] = round(peak_r, 4)
             changed = True
 
+        purchase_ep = int(tr.get("purchase_time") or 0)
+        age_sec = max(0.0, now_ep - purchase_ep) if purchase_ep > 0 else 0.0
+        time_close, time_floor_r, _ = evaluate_time_decay_harvest(age_sec, cur_r, peak_r)
+
         floor_r = compute_trailing_floor_r(peak_r)
+        if time_floor_r is not None:
+            floor_r = max(floor_r, time_floor_r) if floor_r is not None else time_floor_r
         exit_r: float | None = None
         if cur_r >= rr:
             exit_r = rr
         elif cur_r <= -1.0:
             exit_r = -1.0
+        elif time_close:
+            exit_r = cur_r
         elif floor_r is not None and cur_r <= floor_r:
             exit_r = floor_r
 
