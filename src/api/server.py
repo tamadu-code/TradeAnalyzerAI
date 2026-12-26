@@ -3422,6 +3422,11 @@ def _practice_open_trade(
     if entry <= 0.0 or sl_dist <= 0.0:
         return None
     is_long = direction.upper() == "LONG"
+    # Match Deriv Multipliers' exact SL/TP distance so Practice Wallet, Deriv Demo & Deriv Real align 100%!
+    mult = select_multiplier_for_sl(symbol, entry_price=entry, stop_loss=sl)
+    if mult > 0:
+        sl_dist = entry * (0.94 / float(mult))
+        sl = (entry - sl_dist) if is_long else (entry + sl_dist)
     rr = round(max(1.5, min(4.0, float(target_rr or 2.0))), 2)
     tp = (entry + sl_dist * rr) if is_long else (entry - sl_dist * rr)
     cid = int(wallet["next_cid"])
