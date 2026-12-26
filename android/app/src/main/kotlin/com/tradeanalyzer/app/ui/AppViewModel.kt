@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.WebSocket
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -91,6 +92,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private var pollJob: Job? = null
     private var viewSwitchJob: Job? = null
+    private var quotesWs: WebSocket? = null
+    private var quotesReconnectJob: Job? = null
     private var networkCallbackRegistered = false
     private var tfManualOverride = false
     private val accountCacheByMode = mutableMapOf<String, AccountSummary>()
@@ -127,6 +130,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        quotesReconnectJob?.cancel()
+        runCatching { quotesWs?.close(1000, "cleared") }
+        quotesWs = null
         if (networkCallbackRegistered) {
             runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
         }
@@ -556,11 +562,77 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun startQuotesStream() {
+        quotesReconnectJob?.cancel()
+        runCatching { quotesWs?.close(1000, "reconnecting") }
+        quotesWs = null
+        if (!_ui.value.authenticated || _ui.value.isOffline) return
+        quotesWs = api.openQuotesWebSocket(
+            onPrices = { prices ->
+                _ui.update { st ->
+                    val updatedScanners = if (st.scanners.isNotEmpty()) {
+                        val m = st.scanners.toMutableMap()
+                        var changed = false
+                        for ((sym, px) in prices) {
+                            val cur = m[sym]
+                            if (cur != null && cur.lastPrice != px) {
+                                m[sym] = cur.copy(lastPrice = px)
+                                changed = true
+                            }
+                        }
+                        if (changed) m else st.scanners
+                    } else st.scanners
+
+                    val updatedOpen = if (st.openTrades.isNotEmpty()) {
+                        var tChanged = false
+                        val list = st.openTrades.map { t ->
+                            val livePx = prices[t.symbol]
+                            if (livePx != null && livePx != t.currentSpot) {
+                                tChanged = true
+                                val entry = t.entrySpot
+                                val prevSpot = t.currentSpot
+                                var nextProfit = t.profit
+                                if (entry != null && prevSpot != null && kotlin.math.abs(prevSpot - entry) > 1e-9 && kotlin.math.abs(t.profit) > 0.01) {
+                                    val dir = if (t.contractType == "MULTDOWN") -1.0 else 1.0
+                                    val prevDelta = (prevSpot - entry) * dir
+                                    val newDelta = (livePx - entry) * dir
+                                    if (kotlin.math.abs(prevDelta) > 1e-9) {
+                                        val est = t.profit * (newDelta / prevDelta)
+                                        if (est.isFinite() && est > -t.buyPrice * 1.05) {
+                                            nextProfit = (kotlin.math.round(est * 100.0) / 100.0).coerceAtLeast(-t.buyPrice)
+                                        }
+                                    }
+                                }
+                                val nextPct = if (t.buyPrice > 0.0) (nextProfit / t.buyPrice) * 100.0 else t.profitPct
+                                t.copy(currentSpot = livePx, profit = nextProfit, profitPct = nextPct)
+                            } else t
+                        }
+                        if (tChanged) list else st.openTrades
+                    } else st.openTrades
+
+                    if (updatedScanners === st.scanners && updatedOpen === st.openTrades) st
+                    else st.copy(scanners = updatedScanners, openTrades = updatedOpen)
+                }
+            },
+            onClosed = {
+                quotesWs = null
+                quotesReconnectJob?.cancel()
+                quotesReconnectJob = viewModelScope.launch {
+                    delay(4_000)
+                    if (isActive && _ui.value.authenticated && !_ui.value.isOffline) {
+                        startQuotesStream()
+                    }
+                }
+            },
+        )
+    }
+
     private fun startPolling() {
+        startQuotesStream()
         pollJob?.cancel()
         pollJob = viewModelScope.launch {
             while (isActive) {
-                delay(15_000)
+                delay(8_000)
                 if (_ui.value.authenticated) {
                     refreshDashboard(forceRefresh = false)
                 }

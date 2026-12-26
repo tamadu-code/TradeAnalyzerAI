@@ -14,6 +14,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -735,5 +738,42 @@ class TradeApiClient(
                 }
             }
         }
+    }
+
+    fun openQuotesWebSocket(
+        onPrices: (Map<String, Double>) -> Unit,
+        onClosed: () -> Unit,
+    ): WebSocket {
+        val wsBase = baseUrl.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
+        val req = Request.Builder().url("$wsBase/ws/quotes").build()
+        return client.newWebSocket(
+            req,
+            object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    runCatching {
+                        val obj = JSONObject(text)
+                        if (obj.optString("type") == "quotes") {
+                            val pricesObj = obj.optJSONObject("prices") ?: return
+                            val out = HashMap<String, Double>(pricesObj.length())
+                            val keys = pricesObj.keys()
+                            while (keys.hasNext()) {
+                                val sym = keys.next()
+                                val px = pricesObj.optDouble(sym, Double.NaN)
+                                if (!px.isNaN() && px > 0.0) out[sym] = px
+                            }
+                            if (out.isNotEmpty()) onPrices(out)
+                        }
+                    }
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    onClosed()
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    onClosed()
+                }
+            },
+        )
     }
 }
