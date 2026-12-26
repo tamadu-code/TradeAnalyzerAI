@@ -321,15 +321,20 @@ class DerivDemoExecutor:
         multiplier: int | None = None,
     ) -> dict[str, Any]:
         demo = self._get_cached_demo()
-        stake = round(max(1.0, float(stake_usd)), 2)
-        sl_usd = round(max(1.0, min(float(stop_loss_usd), stake)), 2)
-        tp_usd = round(max(1.0, float(take_profit_usd)), 2)
+        raw_stake = max(1.0, float(stake_usd))
+        raw_sl = float(stop_loss_usd)
+        raw_tp = float(take_profit_usd)
         max_cap = MAX_STAKE_BY_SYMBOL.get(symbol)
-        if max_cap is not None and stake_usd > max_cap:
-            ratio = max_cap / stake_usd
-            stake_usd = max_cap
-            take_profit_usd = round(take_profit_usd * ratio, 2)
-            stop_loss_usd = round(stop_loss_usd * ratio, 2)
+        if max_cap is not None and raw_stake > max_cap:
+            ratio = max_cap / raw_stake
+            raw_stake = max_cap
+            raw_tp = raw_tp * ratio
+            raw_sl = raw_sl * ratio
+        stake = round(raw_stake, 2)
+        sl_cap = round(stake * 0.90, 2) if symbol.upper().startswith("JD") else stake
+        sl_floor = 0.50 if symbol.upper().startswith("JD") else 1.0
+        sl_usd = round(max(sl_floor, min(raw_sl, sl_cap)), 2)
+        tp_usd = round(max(1.0, raw_tp), 2)
         mult = multiplier if multiplier is not None else DEFAULT_MULTIPLIERS.get(symbol, 400)
         contract_type = "MULTUP" if direction.upper() == Direction.LONG.value else "MULTDOWN"
 
