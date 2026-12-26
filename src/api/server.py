@@ -2038,8 +2038,13 @@ async def _profit_lock_watcher() -> None:
             _DERIV_TRADES_CACHE["ts"] = time.time()
             _DERIV_TRADES_CACHE["data"] = book
 
-            # Also protect Owner Real open positions in background 24/7 whenever Real mode is active or has open trades!
-            if STATE.trading_account_mode == "real" or (_DERIV_REAL_TRADES_CACHE.get("data") or {}).get("open_trades"):
+            # Also protect Owner Real open positions in background 24/7 whenever Real mode is active,
+            # on first startup check (ts == 0), or while any Real trade remains open!
+            if (
+                STATE.trading_account_mode == "real"
+                or float(_DERIV_REAL_TRADES_CACHE.get("ts") or 0.0) == 0.0
+                or (_DERIV_REAL_TRADES_CACHE.get("data") or {}).get("open_trades")
+            ):
                 try:
                     REAL_EXECUTOR.client = _get_owner_deriv_client()
                     REAL_EXECUTOR.set_account_mode("real", allow_real=True)
@@ -2168,6 +2173,14 @@ async def lifespan(_app: FastAPI):
         SCANNERS[sym] = sc
         STREAM_HUB.register_scanner(sc)
     STREAM_HUB.start()
+    # Restore persisted Owner trading mode (Demo vs Real) across restarts so 24/7 Real trading never drops unexpectedly.
+    try:
+        saved_owner_mode = AUTH_STORE.get_setting("owner_trading_account_mode", "demo").strip().lower()
+        if saved_owner_mode == "real":
+            STATE.trading_account_mode = "real"
+            logger.info("Restored persisted Owner trading_account_mode=real across restart.")
+    except Exception as exc:
+        logger.warning("Could not restore owner_trading_account_mode: %s", exc)
     # Seed EXECUTOR with any open trades recorded in persisted trade_dna.json so
     # proposal_open_contract tracks them immediately even if Deriv rate-limits `portfolio` on boot.
     try:
@@ -4185,6 +4198,10 @@ async def switch_trading_account_mode(req: TradingAccountModeRequest, request: R
         raise HTTPException(status_code=400, detail=f"Could not verify {want.upper()} Deriv account: {exc}") from exc
 
     STATE.trading_account_mode = want
+    try:
+        AUTH_STORE.set_setting("owner_trading_account_mode", want)
+    except Exception as exc:
+        logger.warning("Could not persist owner_trading_account_mode=%s: %s", want, exc)
     # Keep EXECUTOR dedicated to Demo Lab and REAL_EXECUTOR dedicated to Real Money (True Dual-Run!)
     if want == "real":
         await REAL_EXECUTOR.close()
