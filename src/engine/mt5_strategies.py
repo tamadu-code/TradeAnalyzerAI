@@ -1942,6 +1942,10 @@ class MT5DonchianBreakoutEngine:
         self.tm_config = tm_config or TradeManagementConfig()
         self.h1_ema50 = IncrementalEMA(50)
         self.h1_close: float | None = None
+        self._h4_agg = H4CandleAggregator()
+        self._h4_ema_fast = IncrementalEMA(20)
+        self._h4_ema_slow = IncrementalEMA(50)
+        self._h4_close: float | None = None
         self.m15_atr = IncrementalATR(14)
         self._highs: deque[float] = deque(maxlen=self.config.period)
         self._lows: deque[float] = deque(maxlen=self.config.period)
@@ -1949,9 +1953,24 @@ class MT5DonchianBreakoutEngine:
         self._last_sig_ts: int = 0
         self.active_trend: Direction = Direction.NEUTRAL
 
+    @property
+    def h4_trend(self) -> Direction:
+        f, s = self._h4_ema_fast.value, self._h4_ema_slow.value
+        if f is None or s is None or self._h4_close is None:
+            return Direction.NEUTRAL
+        if f > s and self._h4_close > s:
+            return Direction.LONG
+        if f < s and self._h4_close < s:
+            return Direction.SHORT
+        return Direction.NEUTRAL
+
     def on_h1_close(self, h1_candle: Candle) -> Direction:
         ema = self.h1_ema50.update(h1_candle.close)
         self.h1_close = h1_candle.close
+        for h4 in self._h4_agg.update(h1_candle):
+            self._h4_ema_fast.update(h4.close)
+            self._h4_ema_slow.update(h4.close)
+            self._h4_close = h4.close
         if ema is not None:
             self.active_trend = Direction.LONG if h1_candle.close > ema else Direction.SHORT
         return self.active_trend
@@ -1974,7 +1993,8 @@ class MT5DonchianBreakoutEngine:
             prev_lo = min(self._lows)
             tp1_r = float(self.tm_config.tp1_r)
             tp2_r = float(self.tm_config.tp2_r)
-            if m15_candle.close > prev_hi and self.h1_close > ema:
+            h4_dir = self.h4_trend
+            if m15_candle.close > prev_hi and self.h1_close > ema and h4_dir != Direction.SHORT:
                 sl = m15_candle.close - self.config.sl_atr_mult * atr
                 risk = m15_candle.close - sl
                 if risk > 0:
@@ -1987,10 +2007,10 @@ class MT5DonchianBreakoutEngine:
                         tp1=m15_candle.close + tp1_r * risk,
                         tp2=m15_candle.close + tp2_r * risk,
                         confluence_score=80,
-                        reason=f"Donchian {self.config.period}-bar M15 Breakout LONG (H1 aligned)",
+                        reason=f"Donchian {self.config.period}-bar M15 Breakout LONG (H4/H1 aligned)",
                         timestamp=m15_candle.epoch,
                     )
-            elif m15_candle.close < prev_lo and self.h1_close < ema:
+            elif m15_candle.close < prev_lo and self.h1_close < ema and h4_dir != Direction.LONG:
                 sl = m15_candle.close + self.config.sl_atr_mult * atr
                 risk = sl - m15_candle.close
                 if risk > 0:
