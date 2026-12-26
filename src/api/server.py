@@ -3477,7 +3477,9 @@ def _practice_mark_and_protect_wallet(user_id: str, default_rr: float = 2.0) -> 
         is_long = str(tr.get("contract_type", "")).upper() == "MULTUP"
         cur_px = _practice_live_price(sym, entry)
 
-        cur_r = ((cur_px - entry) / sl_dist) if (is_long and sl_dist > 0) else (((entry - cur_px) / sl_dist) if sl_dist > 0 else 0.0)
+        raw_r = ((cur_px - entry) / sl_dist) if (is_long and sl_dist > 0) else (((entry - cur_px) / sl_dist) if sl_dist > 0 else 0.0)
+        # Simulate Deriv's ~6% Multiplier opening commission so Practice P&L matches Deriv Demo & Real from second #1!
+        cur_r = max(-1.0, raw_r - 0.06)
         prev_peak = float(tr.get("peak_r") or 0.0)
         peak_r = max(prev_peak, cur_r, 0.0)
         if peak_r > prev_peak + 0.01:
@@ -3527,7 +3529,7 @@ def _practice_mark_and_protect_wallet(user_id: str, default_rr: float = 2.0) -> 
         floor_usd = round(floor_r * stake, 2) if floor_r is not None else None
         watch_r = round(max(1.05, rr * 0.70), 2)
         tr["trailing_active"] = floor_r is not None
-        tr["trailing_arm_r"] = 1.40
+        tr["trailing_arm_r"] = compute_adaptive_be_arm_r(rr, bal)
         tr["momentum_guard_r"] = watch_r
         tr["momentum_guard_active"] = peak_r >= watch_r
         tr["trailing_peak_usd"] = round(peak_r * stake, 2)
@@ -3569,7 +3571,8 @@ def _practice_close_trade(user_id: str, contract_id: int) -> dict[str, Any]:
             stake = max(0.01, float(raw.get("buy_price") or 1.0))
             is_long = str(raw.get("contract_type", "")).upper() == "MULTUP"
             cur_px = _practice_live_price(sym, entry)
-            cur_r = ((cur_px - entry) / sl_dist) if (is_long and sl_dist > 0) else (((entry - cur_px) / sl_dist) if sl_dist > 0 else 0.0)
+            raw_r = ((cur_px - entry) / sl_dist) if (is_long and sl_dist > 0) else (((entry - cur_px) / sl_dist) if sl_dist > 0 else 0.0)
+            cur_r = max(-1.0, raw_r - 0.06)
             pnl = round(max(-stake, cur_r * stake), 2)
             sold_for = round(max(0.0, stake + pnl), 2)
             bal = round(max(0.0, bal + pnl), 2)
