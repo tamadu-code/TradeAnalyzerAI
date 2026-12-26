@@ -2399,14 +2399,23 @@ async function init() {
     const connBtn = document.getElementById("tgConnectBtn");
     const testBtn = document.getElementById("tgTestBtn");
     const discBtn = document.getElementById("tgDisconnectBtn");
+    const connBox = document.getElementById("tgConnectedBox");
+    const discNote = document.getElementById("tgDisconnectedNote");
+    const manDetails = document.getElementById("tgManualDetails");
     const linked = Boolean(user && (user.telegram_connected || user.telegram_chat_id));
     if (badge) {
       badge.textContent = linked ? "CONNECTED" : "NOT LINKED";
       badge.className = `badge ${linked ? "long" : "status"}`;
     }
-    if (connBtn) connBtn.textContent = linked ? "Reconnect Telegram" : "Connect Telegram (1-Tap)";
+    if (connBox) connBox.style.display = linked ? "block" : "none";
+    if (discNote) discNote.style.display = linked ? "none" : "block";
+    if (connBtn) {
+      connBtn.style.display = linked ? "none" : "inline-block";
+      connBtn.textContent = "Connect Telegram (1-Tap)";
+    }
     if (testBtn) testBtn.style.display = linked ? "inline-block" : "none";
     if (discBtn) discBtn.style.display = linked ? "inline-block" : "none";
+    if (manDetails) manDetails.style.display = linked ? "none" : "block";
   };
 
   const tgConnBtn = document.getElementById("tgConnectBtn");
@@ -2501,6 +2510,20 @@ async function init() {
       } finally {
         tgDiscBtn.disabled = false;
       }
+    });
+  }
+
+  // Toggle re-link Deriv OAuth box when already connected
+  const derivToggleRelinkBtn = document.getElementById("derivToggleRelinkBtn");
+  if (derivToggleRelinkBtn) {
+    derivToggleRelinkBtn.addEventListener("click", () => {
+      const box = document.getElementById("derivOAuthBox");
+      const man = document.getElementById("derivManualDetails");
+      if (!box) return;
+      const showing = box.style.display !== "none";
+      box.style.display = showing ? "none" : "flex";
+      if (man) man.style.display = showing ? "none" : "block";
+      derivToggleRelinkBtn.textContent = showing ? "Change / Re-link" : "Hide";
     });
   }
 
@@ -2832,10 +2855,31 @@ async function init() {
     if (tgInput) tgInput.value = user.telegram_chat_id || "";
     syncTelegramUi(user);
     const brokerBadge = document.getElementById("myBrokerBadge");
+    const derivLinked = Boolean(user.broker_connected || isOwner);
     if (brokerBadge) {
       brokerBadge.textContent = user.broker_connected ? `CONNECTED (${user.deriv_account_id})` : (isOwner ? "OWNER BROKER" : "CONNECT DERIV");
-      brokerBadge.className = `badge ${user.broker_connected || isOwner ? "long" : "status"}`;
+      brokerBadge.className = `badge ${derivLinked ? "long" : "status"}`;
     }
+    const derivConnBox = document.getElementById("derivConnectedBox");
+    const derivConnTitle = document.getElementById("derivConnectedTitle");
+    const derivConnSub = document.getElementById("derivConnectedSub");
+    const derivOAuthBox = document.getElementById("derivOAuthBox");
+    const derivManual = document.getElementById("derivManualDetails");
+    const derivRelinkBtn = document.getElementById("derivToggleRelinkBtn");
+    if (derivConnBox) derivConnBox.style.display = derivLinked ? "block" : "none";
+    if (derivConnTitle) {
+      derivConnTitle.textContent = user.deriv_account_id
+        ? `Deriv Connected (${user.deriv_account_id})`
+        : "Deriv Account Connected";
+    }
+    if (derivConnSub) {
+      derivConnSub.textContent = isOwner
+        ? "Your Owner Deriv profile (Demo Lab + Real Money) is connected and synced."
+        : "Your Deriv broker account is connected and ready for 24/7 automated trading.";
+    }
+    if (derivOAuthBox) derivOAuthBox.style.display = derivLinked ? "none" : "flex";
+    if (derivManual) derivManual.style.display = derivLinked ? "none" : "block";
+    if (derivRelinkBtn) derivRelinkBtn.textContent = "Change / Re-link";
   };
 
   refreshAccountHeaderFn = async (force = false) => {

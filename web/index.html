@@ -863,8 +863,20 @@
             </div>
 
             <div class="mt5-form-box">
+              <!-- Compact Connected Status Box (shown when Deriv is already linked) -->
+              <div id="derivConnectedBox" class="trading-mode-status-box real" style="display:none;margin-bottom:10px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <span class="active-acc-dot real"></span>
+                    <strong style="font-size:13px;" id="derivConnectedTitle">Deriv Account Connected</strong>
+                  </div>
+                  <button type="button" class="pill" id="derivToggleRelinkBtn" style="font-size:11.5px;padding:4px 10px;">Change / Re-link</button>
+                </div>
+                <div class="card-sub" id="derivConnectedSub" style="margin-top:5px;">Your Deriv broker account is linked and active for automated trading.</div>
+              </div>
+
               <!-- Official 1-Click Deriv OAuth Connect -->
-              <div style="background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:12px;margin-bottom:12px;display:flex;flex-direction:column;gap:10px;">
+              <div id="derivOAuthBox" style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:12px;display:flex;flex-direction:column;gap:10px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                   <div>
                     <strong style="font-size:13.5px;">1-Click Connect With Deriv (Recommended)</strong>
@@ -882,7 +894,7 @@
                 <div id="oauthFeedback" class="card-sub" style="margin-top:0;"></div>
               </div>
 
-              <details style="border:1px solid var(--border);border-radius:4px;padding:10px;">
+              <details id="derivManualDetails" style="border:1px solid var(--border);border-radius:8px;padding:10px;">
                 <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--muted);">Advanced: Connect Manually With API Token &amp; App ID</summary>
                 <form class="bt-form" id="joinVaultForm" style="margin-top:10px;">
                   <label>Deriv Access Token (pat_...)
@@ -908,17 +920,24 @@
               <span class="badge status" id="tgStatusBadge">NOT LINKED</span>
             </div>
             <div class="mt5-form-box">
-              <div style="background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:12px;margin-bottom:12px;display:flex;flex-direction:column;gap:10px;">
-                <div class="card-sub" style="margin-top:0;">Get instant chart snapshots &amp; alerts for Trades Opened, Win/Loss Closed, Momentum Guard Locks, Safety Shields &amp; 1-Tap Approve/Skip buttons.</div>
+              <div id="tgConnectedBox" class="trading-mode-status-box real" style="display:none;margin-bottom:10px;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="active-acc-dot real"></span>
+                  <strong style="font-size:13px;">Telegram Alerts Active (@TamorukBot)</strong>
+                </div>
+                <div class="card-sub" style="margin-top:5px;">Instant trade alerts, profit-lock updates &amp; learning summaries are delivering straight to your Telegram.</div>
+              </div>
+              <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:12px;display:flex;flex-direction:column;gap:10px;">
+                <div id="tgDisconnectedNote" class="card-sub" style="margin-top:0;">Get instant chart snapshots &amp; alerts for Trades Opened, Win/Loss Closed, Momentum Guard Locks, Safety Shields &amp; 1-Tap Approve/Skip buttons.</div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                   <button type="button" class="btn-primary" id="tgConnectBtn" style="flex:1;min-width:170px;">Connect Telegram (1-Tap)</button>
-                  <button type="button" class="btn-approve" id="tgTestBtn" style="display:none;">Send Test Alert</button>
+                  <button type="button" class="btn-approve" id="tgTestBtn" style="display:none;flex:1;">Send Test Alert</button>
                   <button type="button" class="pill danger" id="tgDisconnectBtn" style="display:none;">Disconnect</button>
                 </div>
                 <div id="tgFeedback" class="card-sub" style="margin-top:0;"></div>
               </div>
 
-              <details style="border:1px solid var(--border);border-radius:4px;padding:10px;">
+              <details id="tgManualDetails" style="border:1px solid var(--border);border-radius:8px;padding:10px;">
                 <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--muted);">Advanced: Enter Telegram Chat ID Manually</summary>
                 <div style="display:flex;gap:8px;margin-top:10px;align-items:flex-end;flex-wrap:wrap;">
                   <label style="flex:1;min-width:160px;font-size:12px;display:flex;flex-direction:column;gap:4px;">Telegram Chat ID
@@ -1102,6 +1121,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261226n"></script>
+  <script src="/static/app.js?v=20261226o"></script>
 </body>
 </html>
