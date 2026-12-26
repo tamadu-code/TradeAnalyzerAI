@@ -3122,12 +3122,51 @@ async function init() {
   ]);
   renderState(state);
 
+  const openRealModeConfirmModal = () => new Promise(resolve => {
+    const modal = document.getElementById("realModeConfirmModal");
+    const closeBtn = document.getElementById("realModalCloseBtn");
+    const cancelBtn = document.getElementById("realModalCancelBtn");
+    const confirmBtn = document.getElementById("realModalConfirmBtn");
+    const noteEl = document.getElementById("realModalNote");
+    if (!modal || !confirmBtn || !cancelBtn) {
+      resolve(true);
+      return;
+    }
+    if (noteEl) {
+      noteEl.textContent = (typeof currentUser !== "undefined" && currentUser && currentUser.is_owner)
+        ? "Dual-Run Note: Your Demo Lab keeps scanning and testing all 18 markets in the background while your Real account trades only proven A-List winners."
+        : "Tip: Make sure you have tested your setup on Practice Demo first and only trade funds you are comfortable risking.";
+    }
+    const cleanup = (accepted) => {
+      modal.style.display = "none";
+      modal.setAttribute("aria-hidden", "true");
+      confirmBtn.removeEventListener("click", onConfirm);
+      cancelBtn.removeEventListener("click", onCancel);
+      if (closeBtn) closeBtn.removeEventListener("click", onCancel);
+      modal.removeEventListener("click", onBackdrop);
+      document.removeEventListener("keydown", onKeyDown);
+      resolve(accepted);
+    };
+    const onConfirm = () => cleanup(true);
+    const onCancel = () => cleanup(false);
+    const onBackdrop = (ev) => { if (ev.target === modal) cleanup(false); };
+    const onKeyDown = (ev) => { if (ev.key === "Escape") cleanup(false); };
+
+    confirmBtn.addEventListener("click", onConfirm);
+    cancelBtn.addEventListener("click", onCancel);
+    if (closeBtn) closeBtn.addEventListener("click", onCancel);
+    modal.addEventListener("click", onBackdrop);
+    document.addEventListener("keydown", onKeyDown);
+
+    modal.style.display = "flex";
+    modal.setAttribute("aria-hidden", "false");
+    confirmBtn.focus();
+  });
+
   const switchTradingAccount = async mode => {
     const fb = document.getElementById("tradingModeFeedback");
     if (mode === "real") {
-      const ok = confirm(
-        "Switch bot to your REAL Deriv account?\n\nYour Layer 3 Risk Shields (max 2% per trade, -6% daily pause, -20% emergency stop, and TP1 Profit-Lock) remain strictly enforced. Make sure you tested on Practice Demo first!"
-      );
+      const ok = await openRealModeConfirmModal();
       if (!ok) return;
     }
     if (fb) fb.textContent = `Switching to ${mode.toUpperCase()} account...`;

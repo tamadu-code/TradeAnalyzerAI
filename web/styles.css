@@ -1509,3 +1509,188 @@ body.chart-mode .content {
   height: 14px;
   cursor: pointer;
 }
+
+/* Modern Confirmation Modal (Real Money Switch, etc.) */
+@keyframes modernBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes modernModalIn {
+  from { opacity: 0; transform: translateY(14px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.modern-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2500;
+  background: rgba(8, 12, 20, 0.68);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: modernBackdropIn 0.18s ease-out;
+}
+.modern-modal {
+  width: 100%;
+  max-width: 440px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+  animation: modernModalIn 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.modern-modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 18px 18px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+.modern-modal-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.modern-modal-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: #ef4444;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.modern-modal-pill {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+  margin-bottom: 4px;
+}
+.modern-modal-title {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 800;
+  color: var(--text);
+  line-height: 1.25;
+}
+.modern-modal-body {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.modern-modal-lead {
+  margin: 0;
+  font-size: 13.2px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.modern-safety-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+}
+.modern-safety-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.modern-safety-item strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 2px;
+}
+.modern-safety-item span {
+  display: block;
+  font-size: 11.8px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.modern-safety-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-top: 5px;
+  flex-shrink: 0;
+}
+.modern-safety-dot.green { background: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18); }
+.modern-safety-dot.blue { background: var(--mt5-blue); box-shadow: 0 0 0 3px rgba(41, 121, 255, 0.18); }
+.modern-safety-dot.amber { background: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.18); }
+.modern-modal-note {
+  font-size: 11.8px;
+  line-height: 1.45;
+  color: var(--muted);
+  background: rgba(41, 121, 255, 0.07);
+  border: 1px solid rgba(41, 121, 255, 0.2);
+  border-radius: 10px;
+  padding: 9px 11px;
+}
+.modern-modal-actions {
+  display: flex;
+  gap: 10px;
+  padding: 14px 18px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+.btn-modern-cancel,
+.btn-modern-danger {
+  flex: 1;
+  padding: 11px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.12s ease, opacity 0.15s ease, background 0.15s ease;
+}
+.btn-modern-cancel {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+.btn-modern-cancel:hover {
+  background: var(--border);
+}
+.btn-modern-danger {
+  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+  color: #ffffff;
+  border: none;
+  box-shadow: 0 6px 18px rgba(220, 38, 38, 0.32);
+}
+.btn-modern-danger:hover {
+  opacity: 0.94;
+  transform: translateY(-1px);
+}
+.btn-modern-danger:active {
+  transform: translateY(0);
+}
+@media (max-width: 520px) {
+  .modern-modal-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .modern-modal {
+    max-width: 100%;
+    border-radius: 20px 20px 0 0;
+    border-bottom: none;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}

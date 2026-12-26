@@ -23,7 +23,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261226c" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261226l" />
   <script src="/static/vendor/lightweight-charts.js"></script>
   <script src="/static/indicators.js?v=20261226c"></script>
 </head>
@@ -1039,6 +1039,62 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261226k"></script>
+  <!-- Modern Confirmation Modal: Switch to Real Money Account -->
+  <div id="realModeConfirmModal" class="modern-modal-backdrop" style="display:none;" aria-hidden="true">
+    <div class="modern-modal" role="dialog" aria-modal="true" aria-labelledby="realModalTitle">
+      <div class="modern-modal-head">
+        <div class="modern-modal-title-wrap">
+          <div class="modern-modal-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <path d="M9 12l2 2 4-4"/>
+            </svg>
+          </div>
+          <div>
+            <span class="modern-modal-pill">LIVE DERIV ACCOUNT</span>
+            <h3 id="realModalTitle" class="modern-modal-title">Switch to Real Money?</h3>
+          </div>
+        </div>
+        <button type="button" class="diag-close-btn" id="realModalCloseBtn" aria-label="Close">&times;</button>
+      </div>
+      <div class="modern-modal-body">
+        <p class="modern-modal-lead" id="realModalLead">
+          You are about to activate live trading on your <strong>Real Deriv account</strong>. All automated safety shields stay strictly locked on.
+        </p>
+        <div class="modern-safety-list">
+          <div class="modern-safety-item">
+            <span class="modern-safety-dot green"></span>
+            <div>
+              <strong>Real A-List Filter (55%+ Win Rate)</strong>
+              <span>Only proven, net-profitable markets are allowed to place real trades.</span>
+            </div>
+          </div>
+          <div class="modern-safety-item">
+            <span class="modern-safety-dot blue"></span>
+            <div>
+              <strong>Strict Risk &amp; Drawdown Shields</strong>
+              <span>Per-trade risk cap, -3% daily pause, and -10% emergency kill-switch remain active.</span>
+            </div>
+          </div>
+          <div class="modern-safety-item">
+            <span class="modern-safety-dot amber"></span>
+            <div>
+              <strong>Automatic Profit Protection</strong>
+              <span>Break-Even, Momentum Guard, and Time-Decay Harvester protect open profits automatically.</span>
+            </div>
+          </div>
+        </div>
+        <div class="modern-modal-note" id="realModalNote">
+          Tip: Make sure you have tested your setup on Practice Demo first and only trade funds you are comfortable risking.
+        </div>
+      </div>
+      <div class="modern-modal-actions">
+        <button type="button" class="btn-modern-cancel" id="realModalCancelBtn">Stay on Demo</button>
+        <button type="button" class="btn-modern-danger" id="realModalConfirmBtn">Switch to Real Money</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=20261226l"></script>
 </body>
 </html>
