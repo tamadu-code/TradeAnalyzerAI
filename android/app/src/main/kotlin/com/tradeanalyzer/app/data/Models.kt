@@ -208,6 +208,18 @@ data class TradeDnaSummary(
     val recentTrades: List<TradeDnaItem> = emptyList(),
 )
 
+data class MarketLeaderboardItem(
+    val symbol: String,
+    val name: String,
+    val wins: Int,
+    val losses: Int,
+    val total: Int,
+    val winRatePct: Double,
+    val netPnlUsd: Double,
+    val tier: String,
+    val tierReason: String = "",
+)
+
 data class LearningReport(
     val enabled: Boolean,
     val lastRunUtc: String?,
@@ -222,6 +234,7 @@ data class LearningReport(
     val progressPct: Float = 0f,
     val progressMessage: String = "",
     val dna: TradeDnaSummary = TradeDnaSummary(),
+    val marketLeaderboard: List<MarketLeaderboardItem> = emptyList(),
 )
 
 data class InviteItem(

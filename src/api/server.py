@@ -1497,13 +1497,33 @@ def _launch_background_learning(refresh_candles: bool = True) -> dict[str, Any]:
     }
 
 
+def _seconds_until_next_learning_cycle(interval_sec: int = 6 * 3600) -> int:
+    """Compute exact sleep duration until the next 6h learning cycle (survives deploys/restarts!)."""
+    if not LEARNER.profiles:
+        return 60
+    raw_ts = str(LEARNER.last_run_utc or "").strip()
+    if not raw_ts:
+        return 60
+    try:
+        iso = raw_ts.replace("Z", "+00:00")
+        last_dt = datetime.fromisoformat(iso)
+        if last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=timezone.utc)
+        elapsed = time.time() - last_dt.timestamp()
+        if elapsed >= interval_sec:
+            return 60
+        return max(60, int(interval_sec - elapsed))
+    except Exception:
+        return 60
+
+
 async def _periodic_autonomous_learning() -> None:
-    """Autonomous background self-learning loop: bootstraps empty volumes, then runs every 6 hours."""
-    first_cycle = not bool(LEARNER.profiles)
+    """Autonomous background self-learning loop: strictly runs every 6 hours even across restarts."""
     while True:
         try:
-            await asyncio.sleep(60 if first_cycle else 6 * 3600)
-            first_cycle = False
+            wait_sec = _seconds_until_next_learning_cycle(6 * 3600)
+            logger.info("Next autonomous learning cycle scheduled in %.1f minutes.", wait_sec / 60.0)
+            await asyncio.sleep(wait_sec)
             if LEARNER.enabled:
                 await _run_full_learning_cycle(refresh_candles=True)
         except asyncio.CancelledError:
@@ -4358,6 +4378,92 @@ def _build_plain_english_playbook(attribution: dict[str, Any], profiles: dict[st
     }
 
 
+def _build_market_leaderboard() -> list[dict[str, Any]]:
+    """Build Owner-only live market win-rate & profit leaderboard across all markets."""
+    stats: dict[str, dict[str, Any]] = {}
+    seen_cids: set[str] = set()
+
+    def _norm_sym(raw_sym: str, shortcode: str = "") -> str:
+        s = str(raw_sym or "").strip()
+        if s in LIVE_SYMBOL_PROFILES:
+            return s
+        sc = str(shortcode or "").upper()
+        parts = sc.split("_")
+        if len(parts) >= 3 and parts[1] == "R":
+            cand = f"R_{parts[2]}"
+            if cand in LIVE_SYMBOL_PROFILES:
+                return cand
+        if len(parts) >= 2:
+            resolved = resolve_telegram_symbol(parts[1])
+            if resolved:
+                return resolved
+        return resolve_telegram_symbol(s) or s
+
+    def _add_trade(cid: str, sym: str, pnl: float) -> None:
+        if not sym:
+            return
+        if cid and cid in seen_cids:
+            return
+        if cid:
+            seen_cids.add(cid)
+        row = stats.setdefault(sym, {"wins": 0, "losses": 0, "net_pnl": 0.0})
+        row["net_pnl"] += float(pnl)
+        if float(pnl) >= 0.0:
+            row["wins"] += 1
+        else:
+            row["losses"] += 1
+
+    # 1. Live Deriv closed trades cache
+    cached_book = _DERIV_TRADES_CACHE.get("data") or {}
+    for ct in cached_book.get("closed_trades", []) or []:
+        sym = _norm_sym(str(ct.get("symbol") or ""), str(ct.get("shortcode") or ""))
+        _add_trade(str(ct.get("contract_id") or ""), sym, float(ct.get("profit", 0.0) or 0.0))
+
+    # 2. Trade DNA persisted closed trades
+    for cid, rec in LEARNER.dna_recorder.records.items():
+        if rec.get("closed"):
+            sym = _norm_sym(str(rec.get("symbol") or ""))
+            _add_trade(str(cid), sym, float(rec.get("pnl_usd", 0.0) or 0.0))
+
+    # 3. Persisted synced live trade history
+    for tr in collect_trade_history():
+        sym = _norm_sym(str(tr.get("symbol") or ""), str(tr.get("shortcode") or ""))
+        _add_trade(str(tr.get("contract_id") or ""), sym, float(tr.get("pnl", tr.get("profit", 0.0)) or 0.0))
+
+    leaderboard: list[dict[str, Any]] = []
+    all_syms = set(LIVE_SYMBOL_PROFILES.keys()) | set(stats.keys())
+    for sym in all_syms:
+        st = stats.get(sym, {"wins": 0, "losses": 0, "net_pnl": 0.0})
+        w = int(st["wins"])
+        l = int(st["losses"])
+        tot = w + l
+        wr = round((w / tot) * 100.0, 1) if tot > 0 else 0.0
+        net = round(float(st["net_pnl"]), 2)
+        paused, _ = _is_symbol_paused(sym)
+        if paused:
+            tier, tier_reason = "PAUSED", "Paused (auto-retested every 6h)"
+        else:
+            real_ok, r_reason = is_real_money_approved(sym)
+            tier = "REAL A-LIST" if real_ok else "DEMO LAB"
+            tier_reason = r_reason
+        leaderboard.append(
+            {
+                "symbol": sym,
+                "name": friendly_symbol(sym),
+                "wins": w,
+                "losses": l,
+                "total": tot,
+                "win_rate_pct": wr,
+                "net_pnl_usd": net,
+                "tier": tier,
+                "tier_reason": tier_reason,
+            }
+        )
+    # Sort: markets with trades first (by net profit descending), then active untraded markets
+    leaderboard.sort(key=lambda r: (0 if r["total"] > 0 else 1, -r["net_pnl_usd"], -r["win_rate_pct"], r["symbol"]))
+    return leaderboard
+
+
 @app.get("/api/learning/report")
 def get_learning_report(request: Request) -> dict[str, Any]:
     _require_owner(request)
@@ -4377,6 +4483,7 @@ def get_learning_report(request: Request) -> dict[str, Any]:
         "live_guardrails": LEARNER.live_guardrails,
         "dna_tweaks": live_dna,
         "profiles": LEARNER.profiles,
+        "market_leaderboard": _build_market_leaderboard(),
         "playbook": _build_plain_english_playbook(attribution, LEARNER.profiles, cfg),
         "history": LEARNER.history[:20],
     }

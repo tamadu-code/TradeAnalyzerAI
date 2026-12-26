@@ -159,6 +159,76 @@ fun LearningScreen(
             HorizontalDivider(color = c.border, thickness = 1.dp)
         }
 
+        // 1b. Owner Live Market Leaderboard (Top Performers & Real-Money A-List)
+        val leaderboard = report?.marketLeaderboard.orEmpty()
+        if (isOwner && leaderboard.isNotEmpty()) {
+            item {
+                Mt5SectionBar(
+                    title = "Live Market Leaderboard (${leaderboard.size})",
+                    trailing = { Mt5TagPill(text = "TOP PERFORMERS", color = c.mt5Green) },
+                )
+            }
+            items(leaderboard.size) { idx ->
+                val m = leaderboard[idx]
+                val tierColor = when (m.tier) {
+                    "REAL A-LIST" -> c.mt5Green
+                    "PAUSED" -> c.mt5Red
+                    else -> c.amber
+                }
+                val pnlColor = when {
+                    m.total == 0 -> c.textMuted
+                    m.netPnlUsd >= 0 -> c.mt5Blue
+                    else -> c.mt5Red
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(c.bg)
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "#${idx + 1} ${m.name}",
+                                color = c.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Mt5TagPill(text = m.tier, color = tierColor)
+                        }
+                        Text(
+                            text = if (m.total > 0) {
+                                "${m.wins}W / ${m.losses}L · ${"%.0f".format(m.winRatePct)}% win rate"
+                            } else {
+                                "Scanning (0 closed trades yet)"
+                            },
+                            color = c.textMuted,
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Text(
+                        text = if (m.total > 0) {
+                            "${if (m.netPnlUsd >= 0) "+" else "-"}$${"%.2f".format(kotlin.math.abs(m.netPnlUsd))}"
+                        } else "—",
+                        color = pnlColor,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+                HorizontalDivider(color = c.border, thickness = 0.7.dp)
+            }
+        }
+
         // 1b. Trade DNA Flight Recorder & Auto-Tweaks
         item {
             val dna = report?.dna ?: TradeDnaSummary()

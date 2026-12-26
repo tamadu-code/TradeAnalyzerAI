@@ -619,6 +619,22 @@ class TradeApiClient(
             recentTrades = dnaRecent,
         )
 
+        val lbArr = j.optJSONArray("market_leaderboard")
+        val leaderboard = if (lbArr == null) emptyList() else (0 until lbArr.length()).mapNotNull { i ->
+            val o = lbArr.optJSONObject(i) ?: return@mapNotNull null
+            MarketLeaderboardItem(
+                symbol = o.optString("symbol"),
+                name = o.optString("name").ifBlank { o.optString("symbol") },
+                wins = o.optInt("wins", 0),
+                losses = o.optInt("losses", 0),
+                total = o.optInt("total", 0),
+                winRatePct = o.optDouble("win_rate_pct", 0.0),
+                netPnlUsd = o.optDouble("net_pnl_usd", 0.0),
+                tier = o.optString("tier", "DEMO LAB"),
+                tierReason = o.optString("tier_reason", ""),
+            )
+        }
+
         LearningReport(
             enabled = j.optBoolean("enabled", true),
             lastRunUtc = j.optString("last_run_utc").ifBlank { null },
@@ -633,6 +649,7 @@ class TradeApiClient(
             progressPct = j.optDouble("progress_pct", 0.0).toFloat(),
             progressMessage = j.optString("progress_message"),
             dna = dnaSummary,
+            marketLeaderboard = leaderboard,
         )
     }
 

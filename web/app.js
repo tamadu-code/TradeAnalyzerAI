@@ -1803,6 +1803,33 @@ async function loadLearningReport() {
     }
     scheduleLearningPoll(isRunning);
 
+    const lbEl = document.getElementById("marketLeaderboardList");
+    if (lbEl) {
+      const lb = data.market_leaderboard || [];
+      lbEl.innerHTML = lb.length
+        ? lb.map((m, idx) => {
+          const pnl = Number(m.net_pnl_usd || 0);
+          const pnlCls = m.total === 0 ? "muted" : (pnl >= 0 ? "mt5-pos" : "mt5-neg");
+          const tierCls = m.tier === "REAL A-LIST" ? "long" : (m.tier === "PAUSED" ? "short" : "status");
+          const recTxt = m.total > 0
+            ? `${m.wins}W / ${m.losses}L (${Number(m.win_rate_pct || 0).toFixed(0)}%)`
+            : "Scanning (0 trades yet)";
+          const pnlTxt = m.total > 0 ? `${pnl >= 0 ? "+" : "-"}$${Math.abs(pnl).toFixed(2)}` : "—";
+          return `
+            <div class="risk-row" style="align-items:center;gap:8px;">
+              <div style="display:flex;flex-direction:column;gap:2px;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <strong>#${idx + 1} ${m.name}</strong>
+                  <span class="badge ${tierCls}" style="font-size:10px;padding:1px 6px;">${m.tier}</span>
+                </div>
+                <span class="muted" style="font-size:11px;">${recTxt}</span>
+              </div>
+              <strong class="${pnlCls}">${pnlTxt}</strong>
+            </div>`;
+        }).join("")
+        : `<div class="mt5-empty-row">No live trades recorded yet.</div>`;
+    }
+
     const dna = data.dna_tweaks || {};
     const dnaRec = Number(dna.total_recorded || 0);
     const dnaDiag = Number(dna.total_closed_diagnosed || 0);
