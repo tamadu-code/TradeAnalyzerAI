@@ -4173,12 +4173,21 @@ async def switch_trading_account_mode(req: TradingAccountModeRequest, request: R
         raise HTTPException(status_code=400, detail=f"Could not verify {want.upper()} Deriv account: {exc}") from exc
 
     STATE.trading_account_mode = want
-    await EXECUTOR.close()
-    EXECUTOR.client = client
-    EXECUTOR.set_account_mode(want, allow_real=(want == "real"))
-    _LIVE_GUARDIANS.pop("owner", None)
-    _DERIV_ACC_CACHE["ts"] = 0.0
-    _DERIV_TRADES_CACHE["ts"] = 0.0
+    # Keep EXECUTOR dedicated to Demo Lab and REAL_EXECUTOR dedicated to Real Money (True Dual-Run!)
+    if want == "real":
+        await REAL_EXECUTOR.close()
+        REAL_EXECUTOR.client = client
+        REAL_EXECUTOR.set_account_mode("real", allow_real=True)
+        _LIVE_GUARDIANS.pop("owner:real", None)
+        _DERIV_REAL_ACC_CACHE["ts"] = 0.0
+        _DERIV_REAL_TRADES_CACHE["ts"] = 0.0
+    else:
+        await EXECUTOR.close()
+        EXECUTOR.client = client
+        EXECUTOR.set_account_mode("demo", allow_real=False)
+        _LIVE_GUARDIANS.pop("owner", None)
+        _DERIV_ACC_CACHE["ts"] = 0.0
+        _DERIV_TRADES_CACHE["ts"] = 0.0
     return {"trading_account_mode": STATE.trading_account_mode, "account": acc}
 
 
