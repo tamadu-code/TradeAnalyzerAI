@@ -18,6 +18,7 @@ FRIENDLY_STRATEGIES: dict[str, str] = {
     "mt5_mean_reversion": "MT5 BB + RSI",
     "mt5_squeeze_macd": "MT5 Squeeze + MACD",
     "mt5_supertrend": "SuperTrend",
+    "mt5_donchian_breakout": "Donchian Breakout",
     "h4_breakout_retest": "H4 Breakout & Retest",
     "forex_trend_pullback": "Trend Pullback",
     "forex_asian_breakout": "Asian Breakout",
@@ -31,7 +32,7 @@ def _dec_for(symbol: str) -> int:
         return 3
     if s == "R_50":
         return 4
-    if s == "frxXAUUSD" or s.startswith("cry") or s in ("R_100", "R_75"):
+    if s == "frxXAUUSD" or s.startswith("cry") or s in ("R_100", "R_75", "1HZ100V", "1HZ75V", "1HZ50V", "1HZ25V", "JD50"):
         return 2
     if s.startswith("frx"):
         return 5

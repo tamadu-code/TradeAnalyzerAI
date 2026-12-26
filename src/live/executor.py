@@ -24,6 +24,11 @@ DEFAULT_MULTIPLIERS: dict[str, int] = {
     "R_50": 80,
     "R_75": 50,
     "R_100": 40,
+    "1HZ25V": 160,
+    "1HZ50V": 80,
+    "1HZ75V": 50,
+    "1HZ100V": 40,
+    "JD50": 20,
     "frxEURUSD": 100,
     "frxGBPUSD": 100,
     "frxUSDJPY": 100,
@@ -41,6 +46,11 @@ SUPPORTED_MULTIPLIERS: dict[str, list[int]] = {
     "R_50": [80, 200, 400],
     "R_75": [50, 100, 200],
     "R_100": [40, 100, 200],
+    "1HZ25V": [160, 400, 800],
+    "1HZ50V": [80, 200, 400],
+    "1HZ75V": [50, 100, 200],
+    "1HZ100V": [40, 100, 200],
+    "JD50": [20, 40, 60],
     "frxEURUSD": [100, 200, 300, 500],
     "frxGBPUSD": [100, 200, 300, 500],
     "frxUSDJPY": [100, 200, 300, 500],
@@ -49,6 +59,11 @@ SUPPORTED_MULTIPLIERS: dict[str, list[int]] = {
     "frxXAUUSD": [100, 200, 300, 500],
     "cryBTCUSD": [100, 200, 300],
     "cryETHUSD": [100, 200, 300],
+}
+
+# Deriv per-symbol max stake caps (prevents rejection when 2% balance exceeds Deriv's cap)
+MAX_STAKE_BY_SYMBOL: dict[str, float] = {
+    "JD50": 150.0,
 }
 
 
@@ -309,6 +324,12 @@ class DerivDemoExecutor:
         stake = round(max(1.0, float(stake_usd)), 2)
         sl_usd = round(max(1.0, min(float(stop_loss_usd), stake)), 2)
         tp_usd = round(max(1.0, float(take_profit_usd)), 2)
+        max_cap = MAX_STAKE_BY_SYMBOL.get(symbol)
+        if max_cap is not None and stake_usd > max_cap:
+            ratio = max_cap / stake_usd
+            stake_usd = max_cap
+            take_profit_usd = round(take_profit_usd * ratio, 2)
+            stop_loss_usd = round(stop_loss_usd * ratio, 2)
         mult = multiplier if multiplier is not None else DEFAULT_MULTIPLIERS.get(symbol, 400)
         contract_type = "MULTUP" if direction.upper() == Direction.LONG.value else "MULTDOWN"
 

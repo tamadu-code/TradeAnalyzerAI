@@ -52,6 +52,8 @@ from src.engine.mt5_strategies import (
     MT5SqueezeMACDConfig,
     MT5SqueezeMACDEngine,
     MT5SuperTrendConfig,
+    MT5DonchianBreakoutConfig,
+    MT5DonchianBreakoutEngine,
     MT5SuperTrendEngine,
     MT5TrendlineConfig,
     MT5TrendlineEngine,
@@ -824,6 +826,17 @@ class AutonomousLearner:
                     mode=mode,
                     use_h1_trend_filter=bool(src.get("use_h1_trend_filter", True)),
                     trend_tf=t_tf,
+                    killzone_start_utc=kz_s,
+                    killzone_end_utc=kz_e,
+                ),
+                tm_config=tm,
+            )
+        if strategy == "mt5_donchian_breakout":
+            return MT5DonchianBreakoutEngine(
+                symbol=symbol,
+                config=MT5DonchianBreakoutConfig(
+                    period=int(src.get("period", 20)),
+                    sl_atr_mult=float(src.get("sl_atr_mult", 1.5)),
                     killzone_start_utc=kz_s,
                     killzone_end_utc=kz_e,
                 ),

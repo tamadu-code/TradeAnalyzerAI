@@ -102,7 +102,7 @@
     function decOf(sym) {
       if (sym.endsWith("JPY")) return 3;
       if (sym === "R_50") return 4;
-      if (sym === "frxXAUUSD" || sym.startsWith("cry") || sym === "R_100" || sym === "R_75") return 2;
+      if (sym === "frxXAUUSD" || sym.startsWith("cry") || sym === "R_100" || sym === "R_75" || sym.startsWith("1HZ") || sym.startsWith("JD")) return 2;
       if (sym.startsWith("frx")) return 5;
       return 3;
     }

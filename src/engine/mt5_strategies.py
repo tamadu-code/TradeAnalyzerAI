@@ -1915,3 +1915,104 @@ class MultiStrategyEnsembleEngine:
                     metadata=meta,
                 )
         return chosen
+
+
+@dataclass(frozen=True)
+class MT5DonchianBreakoutConfig:
+    """20-bar M15 Donchian Channel Breakout aligned with H1 EMA(50) trend."""
+
+    period: int = 20
+    sl_atr_mult: float = 1.5
+    cooldown_sec: int = 3600
+    killzone_start_utc: int = 0
+    killzone_end_utc: int = 24
+
+
+class MT5DonchianBreakoutEngine:
+    """Zero-lookahead M15 Donchian Channel Breakout aligned with H1 EMA(50)."""
+
+    def __init__(
+        self,
+        symbol: str,
+        config: MT5DonchianBreakoutConfig | None = None,
+        tm_config: TradeManagementConfig | None = None,
+    ) -> None:
+        self.symbol = symbol
+        self.config = config or MT5DonchianBreakoutConfig()
+        self.tm_config = tm_config or TradeManagementConfig()
+        self.h1_ema50 = IncrementalEMA(50)
+        self.h1_close: float | None = None
+        self.m15_atr = IncrementalATR(14)
+        self._highs: deque[float] = deque(maxlen=self.config.period)
+        self._lows: deque[float] = deque(maxlen=self.config.period)
+        self._pending: TradeSignal | None = None
+        self._last_sig_ts: int = 0
+        self.active_trend: Direction = Direction.NEUTRAL
+
+    def on_h1_close(self, h1_candle: Candle) -> Direction:
+        ema = self.h1_ema50.update(h1_candle.close)
+        self.h1_close = h1_candle.close
+        if ema is not None:
+            self.active_trend = Direction.LONG if h1_candle.close > ema else Direction.SHORT
+        return self.active_trend
+
+    def on_m15_close(self, m15_candle: Candle) -> list:
+        atr = self.m15_atr.update(m15_candle)
+        ema = self.h1_ema50.value
+        hour = datetime.fromtimestamp(m15_candle.epoch, tz=timezone.utc).hour
+        in_kz = self.config.killzone_start_utc <= hour < self.config.killzone_end_utc
+        if (
+            in_kz
+            and len(self._highs) == self.config.period
+            and atr is not None
+            and atr > 0
+            and ema is not None
+            and self.h1_close is not None
+            and (m15_candle.epoch - self._last_sig_ts) >= self.config.cooldown_sec
+        ):
+            prev_hi = max(self._highs)
+            prev_lo = min(self._lows)
+            tp1_r = float(self.tm_config.tp1_r)
+            tp2_r = float(self.tm_config.tp2_r)
+            if m15_candle.close > prev_hi and self.h1_close > ema:
+                sl = m15_candle.close - self.config.sl_atr_mult * atr
+                risk = m15_candle.close - sl
+                if risk > 0:
+                    self._last_sig_ts = m15_candle.epoch
+                    self._pending = TradeSignal(
+                        symbol=self.symbol,
+                        direction=Direction.LONG,
+                        entry_price=m15_candle.close,
+                        stop_loss=sl,
+                        tp1=m15_candle.close + tp1_r * risk,
+                        tp2=m15_candle.close + tp2_r * risk,
+                        confluence_score=80,
+                        reason=f"Donchian {self.config.period}-bar M15 Breakout LONG (H1 aligned)",
+                        timestamp=m15_candle.epoch,
+                    )
+            elif m15_candle.close < prev_lo and self.h1_close < ema:
+                sl = m15_candle.close + self.config.sl_atr_mult * atr
+                risk = sl - m15_candle.close
+                if risk > 0:
+                    self._last_sig_ts = m15_candle.epoch
+                    self._pending = TradeSignal(
+                        symbol=self.symbol,
+                        direction=Direction.SHORT,
+                        entry_price=m15_candle.close,
+                        stop_loss=sl,
+                        tp1=m15_candle.close - tp1_r * risk,
+                        tp2=m15_candle.close - tp2_r * risk,
+                        confluence_score=80,
+                        reason=f"Donchian {self.config.period}-bar M15 Breakout SHORT (H1 aligned)",
+                        timestamp=m15_candle.epoch,
+                    )
+        self._highs.append(m15_candle.high)
+        self._lows.append(m15_candle.low)
+        return []
+
+    def on_m5_close(self, m5_candle: Candle) -> TradeSignal | None:
+        if self._pending is not None:
+            sig = self._pending
+            self._pending = None
+            return sig
+        return None

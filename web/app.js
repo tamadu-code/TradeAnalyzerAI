@@ -39,6 +39,11 @@ const QUOTES_CATALOG = [
   { symbol: "R_50", code: "Vol 50", desc: "Volatility 50 Index", spread: 0.015, dec: 4 },
   { symbol: "R_75", code: "Vol 75", desc: "Volatility 75 Index", spread: 12.0, dec: 2 },
   { symbol: "R_100", code: "Vol 100", desc: "Volatility 100 Index", spread: 0.40, dec: 2 },
+  { symbol: "1HZ25V", code: "Vol 25 (1s)", desc: "Volatility 25 (1s) Index", spread: 0.20, dec: 2 },
+  { symbol: "1HZ50V", code: "Vol 50 (1s)", desc: "Volatility 50 (1s) Index", spread: 0.25, dec: 2 },
+  { symbol: "1HZ75V", code: "Vol 75 (1s)", desc: "Volatility 75 (1s) Index", spread: 1.50, dec: 2 },
+  { symbol: "1HZ100V", code: "Vol 100 (1s)", desc: "Volatility 100 (1s) Index", spread: 0.90, dec: 2 },
+  { symbol: "JD50", code: "Jump 50", desc: "Jump 50 Index", spread: 1.20, dec: 2 },
   { symbol: "frxEURUSD", code: "EURUSD", desc: "Euro vs US Dollar", spread: 0.00012, dec: 5 },
   { symbol: "frxGBPUSD", code: "GBPUSD", desc: "British Pound vs USD", spread: 0.00015, dec: 5 },
   { symbol: "frxUSDJPY", code: "USDJPY", desc: "US Dollar vs Japanese Yen", spread: 0.015, dec: 3 },
@@ -64,6 +69,11 @@ const FRIENDLY_SYMBOLS = {
   R_50: "Volatility 50",
   R_75: "Volatility 75",
   R_100: "Volatility 100",
+  "1HZ25V": "Vol 25 (1s)",
+  "1HZ50V": "Vol 50 (1s)",
+  "1HZ75V": "Vol 75 (1s)",
+  "1HZ100V": "Vol 100 (1s)",
+  JD50: "Jump 50",
   frxEURUSD: "EURUSD",
   frxGBPUSD: "GBPUSD",
   frxUSDJPY: "USDJPY",
@@ -80,7 +90,7 @@ function symbolDecimals(sym) {
   const s = String(sym || "");
   if (s.endsWith("JPY")) return 3;
   if (s === "R_50") return 4;
-  if (s === "frxXAUUSD" || s.startsWith("cry") || s === "R_100" || s === "R_75") return 2;
+  if (s === "frxXAUUSD" || s.startsWith("cry") || s === "R_100" || s === "R_75" || s.startsWith("1HZ") || s.startsWith("JD")) return 2;
   if (s.startsWith("frx")) return 5;
   return 3;
 }

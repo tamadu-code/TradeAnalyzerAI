@@ -109,6 +109,46 @@ symbols:
     size_step: 0.01
     session_start_utc: null
     session_end_utc: null
+  1HZ75V:
+    name: "Volatility 75 (1s) Index"
+    spread: 1.50
+    slippage: 0.25
+    commission_per_unit: 0.0
+    point_value: 1.0
+    min_size: 0.01
+    size_step: 0.01
+    session_start_utc: null
+    session_end_utc: null
+  1HZ50V:
+    name: "Volatility 50 (1s) Index"
+    spread: 0.25
+    slippage: 0.05
+    commission_per_unit: 0.0
+    point_value: 1.0
+    min_size: 0.01
+    size_step: 0.01
+    session_start_utc: null
+    session_end_utc: null
+  1HZ25V:
+    name: "Volatility 25 (1s) Index"
+    spread: 0.20
+    slippage: 0.04
+    commission_per_unit: 0.0
+    point_value: 1.0
+    min_size: 0.01
+    size_step: 0.01
+    session_start_utc: null
+    session_end_utc: null
+  JD50:
+    name: "Jump 50 Index"
+    spread: 1.20
+    slippage: 0.25
+    commission_per_unit: 0.0
+    point_value: 1.0
+    min_size: 0.01
+    size_step: 0.01
+    session_start_utc: null
+    session_end_utc: null
   frxGBPJPY:
     name: "GBP / JPY"
     spread: 0.025         # 2.5 pips conservative spread
