@@ -347,7 +347,7 @@ class TradeApiClient(
 
     suspend fun getMyTrades(refresh: Boolean = false): Pair<List<OpenTrade>, List<ClosedTrade>> =
         withContext(Dispatchers.IO) {
-            val j = getJson("/api/me/deriv/trades${if (refresh) "?refresh=true" else ""}")
+            val j = getJson("/api/me/deriv/trades?limit=200${if (refresh) "&refresh=true" else ""}")
             val oArr = j.optJSONArray("open_trades") ?: JSONArray()
             val cArr = j.optJSONArray("closed_trades") ?: JSONArray()
             val errMsg = j.optString("error").ifBlank { j.optString("reason") }

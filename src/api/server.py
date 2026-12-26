@@ -80,7 +80,8 @@ WEB_DIR = PROJECT_ROOT / "web"
 
 SCANNERS: dict[str, LiveLSFScanner] = {}
 STREAM_HUB: DerivStreamHub | None = None
-EXECUTOR = DerivDemoExecutor()
+EXECUTOR = DerivDemoExecutor(account_mode="demo", allow_real=False)
+REAL_EXECUTOR = DerivDemoExecutor(account_mode="real", allow_real=True)
 NOTIFIER = AlertNotifier()
 LEARNER = AutonomousLearner()
 AUTH_STORE = AuthStore()
@@ -111,8 +112,8 @@ def max_allowed_rr_for_balance(balance: float) -> float:
     return 4.0
 
 
-def is_real_money_approved(symbol: str) -> tuple[bool, str]:
-    """Demo Proving Ground -> Real-Money A-List Filter.
+def is_real_money_approved(symbol: str, balance: float = 100.0) -> tuple[bool, str]:
+    """Demo Proving Ground -> Real-Money A-List Filter (>= 55% WR + positive net profit).
 
     Demo & Practice accounts trade ALL active markets 24/7 to gather live proof.
     Real-Money accounts ONLY trade proven winners (seed winners unless cold, OR any
@@ -131,12 +132,12 @@ def is_real_money_approved(symbol: str) -> tuple[bool, str]:
         net = sum(float(r.get("pnl_usd", 0.0) or 0.0) for r in recs)
         wr = wins / n
         if wr >= 0.55 and net > 0.0:
-            return (True, f"A-LIST PROVEN ({wins}W/{n - wins}L, +${net:.2f})")
-        if n >= 5 and (wr < 0.40 or net < 0.0):
+            return (True, f"A-LIST PROVEN ({wins}W/{n - wins}L, {wr * 100:.0f}% WR, +${net:.2f})")
+        if n >= 5 and (wr < 0.45 or net < 0.0):
             return (False, f"DEMO_PROVING_ONLY ({wins}W/{n - wins}L, ${net:+.2f})")
     if symbol in REAL_MONEY_SEED_WINNERS:
         return (True, "A-LIST VERIFIED")
-    return (False, f"DEMO_PROVING_ONLY ({n}/3 live wins needed for Real Money)")
+    return (False, f"DEMO_PROVING_ONLY (needs >=55% WR across 3+ Demo trades for Real Money)")
 _FRIEND_EXECUTORS: dict[str, DerivDemoExecutor] = {}
 _FRIEND_EXECUTOR_KEYS: dict[str, tuple[str, str, str]] = {}
 _TELEGRAM_LINK_CODES: dict[str, dict[str, Any]] = {}
@@ -1002,83 +1003,107 @@ async def _auto_execute_demo_locked(
             )
         else:
             owner_risk_pct, owner_risk_mode, owner_risk_usd, owner_target_rr = _get_owner_risk_prefs()
-            live_book = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=120.0, profit_table_ttl=90.0)
-            closed_list = live_book.get("closed_trades", [])
-            sync_closed_demo_trades(closed_list)
-            if LEARNER.dna_recorder.finalize_closed_trades(closed_list) > 0:
-                LEARNER.refresh_dna_tweaks()
-            open_trades = live_book.get("open_trades", [])
 
-            allow_real = STATE.trading_account_mode == "real"
-            real_ok, real_reason = is_real_money_approved(sig.symbol) if allow_real else (True, "DEMO")
-            owner_acc = _get_owner_deriv_client().get_active_account(
-                account_mode=STATE.trading_account_mode, allow_real=allow_real
-            )
-            owner_bal = float(owner_acc.get("balance", 0.0))
-            owner_shield = compute_auto_risk_shield(
-                balance=owner_bal,
-                risk_pct=owner_risk_pct,
-                risk_mode=owner_risk_mode,
-                risk_usd=owner_risk_usd,
-                role="owner",
-                target_rr=owner_target_rr,
-            )
-            if not real_ok:
-                allowed, risk_reason = False, real_reason
-            else:
+            async def _run_owner_leg(is_real_leg: bool) -> list[dict[str, Any]]:
+                leg_mode = "real" if is_real_leg else "demo"
+                leg_exec = REAL_EXECUTOR if is_real_leg else EXECUTOR
+                leg_key = "owner:real" if is_real_leg else "owner"
+                leg_exec.client = _get_owner_deriv_client()
+                leg_exec.set_account_mode(leg_mode, allow_real=is_real_leg)
+
+                leg_book = await leg_exec.get_demo_trades(limit=25, portfolio_ttl=120.0, profit_table_ttl=90.0)
+                if not is_real_leg:
+                    closed_list = leg_book.get("closed_trades", [])
+                    sync_closed_demo_trades(closed_list)
+                    if LEARNER.dna_recorder.finalize_closed_trades(closed_list) > 0:
+                        LEARNER.refresh_dna_tweaks()
+                leg_open = leg_book.get("open_trades", [])
+                leg_acc = _get_owner_deriv_client().get_active_account(
+                    account_mode=leg_mode, allow_real=is_real_leg
+                )
+                leg_bal = float(leg_acc.get("balance", 0.0))
+                if is_real_leg:
+                    real_ok, real_reason = is_real_money_approved(sig.symbol, balance=leg_bal)
+                    if not real_ok:
+                        if STATE.pending_signal:
+                            STATE.pending_signal["status"] = f"DEMO LAB ONLY ({real_reason})"
+                        return []
+                leg_shield = compute_auto_risk_shield(
+                    balance=leg_bal,
+                    risk_pct=owner_risk_pct,
+                    risk_mode=owner_risk_mode,
+                    risk_usd=owner_risk_usd,
+                    role="owner",
+                    target_rr=owner_target_rr,
+                )
                 allowed, risk_reason, _ = _check_live_risk_guardian(
-                    "owner",
-                    owner_bal,
-                    open_trades,
+                    leg_key,
+                    leg_bal,
+                    leg_open,
                     sig.symbol,
                     risk_pct=owner_risk_pct,
                     risk_mode=owner_risk_mode,
                     risk_usd=owner_risk_usd,
                     role="owner",
                 )
-            if allowed:
-                risk_usd = round(max(1.0, owner_shield["risk_per_trade_usd"] * risk_mult), 2)
-                owner_tp2_r = owner_shield["target_rr"]
-                owner_tp1_r = min(1.0, owner_tp2_r * 0.5)
-                EXECUTOR.client = _get_owner_deriv_client()
-                EXECUTOR.set_account_mode(STATE.trading_account_mode, allow_real=allow_real)
-                recs = await EXECUTOR.execute_split_trade(
+                if not allowed:
+                    if not is_real_leg and STATE.pending_signal:
+                        STATE.pending_signal["status"] = f"SKIPPED ({risk_reason})"
+                    _notify_shield_pause(leg_key, _get_owner_telegram_chat_id(), risk_reason)
+                    return []
+                risk_usd = round(max(1.0, leg_shield["risk_per_trade_usd"] * risk_mult), 2)
+                leg_tp2_r = leg_shield["target_rr"]
+                leg_tp1_r = min(1.0, leg_tp2_r * 0.5)
+                leg_recs = await leg_exec.execute_split_trade(
                     symbol=sig.symbol,
                     direction=sig.direction.value,
                     total_risk_usd=risk_usd,
-                    tp1_r=owner_tp1_r,
-                    tp2_r=owner_tp2_r,
+                    tp1_r=leg_tp1_r,
+                    tp2_r=leg_tp2_r,
                     entry_price=float(sig.entry_price),
                     stop_loss=float(sig.stop_loss),
                 )
-                for rec in recs:
-                    if rec.get("contract_id") is not None:
-                        LEARNER.dna_recorder.record_entry(
-                            contract_id=rec["contract_id"],
-                            symbol=sig.symbol,
-                            direction=sig.direction.value,
-                            stake_usd=float(rec.get("buy_price", risk_usd)),
-                            tp_usd=float(rec.get("take_profit_usd", risk_usd * owner_tp2_r)),
-                            ticket_role=str(rec.get("ticket_role", "SINGLE_TRAILING_STOP")),
-                            dna_context=dna_ctx,
-                        )
-                if recs:
+                if not is_real_leg:
+                    for rec in leg_recs:
+                        if rec.get("contract_id") is not None:
+                            LEARNER.dna_recorder.record_entry(
+                                contract_id=rec["contract_id"],
+                                symbol=sig.symbol,
+                                direction=sig.direction.value,
+                                stake_usd=float(rec.get("buy_price", risk_usd)),
+                                tp_usd=float(rec.get("take_profit_usd", risk_usd * leg_tp2_r)),
+                                ticket_role=str(rec.get("ticket_role", "SINGLE_TRAILING_STOP")),
+                                dna_context=dna_ctx,
+                            )
+                if leg_recs:
                     sym_name = friendly_symbol(sig.symbol)
                     dir_txt = friendly_direction(sig.direction.value)
-                    mode_tag = "REAL" if allow_real else "DEMO"
-                    used_mult = recs[0].get("multiplier")
+                    mode_tag = "REAL MONEY" if is_real_leg else "DEMO LAB"
+                    used_mult = leg_recs[0].get("multiplier")
                     mult_tag = f" · {used_mult}x" if used_mult else ""
+                    be_r = leg_shield.get("be_arm_r", 1.15)
                     _notify_owner(
                         f"🚀 <b>Trade Opened ({mode_tag})</b>\n"
                         f"<b>{dir_txt}</b> · {sym_name}{mult_tag}\n"
-                        f"Risking: <b>${risk_usd:.2f}</b> · Target: <b>1:{owner_tp2_r:g} (+${risk_usd * owner_tp2_r:.2f})</b>\n"
-                        f"Break-Even+ locks at +${risk_usd * 1.40:.2f} (+1.40R) · Momentum Guard at +${risk_usd * owner_shield['momentum_watch_r']:.2f}",
+                        f"Risking: <b>${risk_usd:.2f}</b> · Target: <b>1:{leg_tp2_r:g} (+${risk_usd * leg_tp2_r:.2f})</b>\n"
+                        f"Break-Even+ locks at +${risk_usd * be_r:.2f} (+{be_r:g}R)",
                         photo_bytes=setup_png,
                     )
+                return leg_recs
+
+            # Owner True Dual-Run: Demo Lab ALWAYS runs 24/7; Real Money runs IN PARALLEL on A-List winners when enabled!
+            if STATE.trading_account_mode == "real":
+                demo_res, real_res = await asyncio.gather(
+                    _run_owner_leg(False),
+                    _run_owner_leg(True),
+                    return_exceptions=True,
+                )
+                if isinstance(demo_res, list):
+                    recs.extend(demo_res)
+                if isinstance(real_res, list):
+                    recs.extend(real_res)
             else:
-                if STATE.pending_signal:
-                    STATE.pending_signal["status"] = f"SKIPPED ({risk_reason})"
-                _notify_shield_pause("owner", _get_owner_telegram_chat_id(), risk_reason)
+                recs = await _run_owner_leg(False)
 
         # 2. Friends handling: run all Pro friends in PARALLEL for fast execution!
         async def _execute_pro_friend(friend: dict[str, Any]) -> None:
@@ -1957,6 +1982,30 @@ async def _profit_lock_watcher() -> None:
             _DERIV_TRADES_CACHE["ts"] = time.time()
             _DERIV_TRADES_CACHE["data"] = book
 
+            # Also protect Owner Real open positions in background 24/7 whenever Real mode is active or has open trades!
+            if STATE.trading_account_mode == "real" or (_DERIV_REAL_TRADES_CACHE.get("data") or {}).get("open_trades"):
+                try:
+                    REAL_EXECUTOR.client = _get_owner_deriv_client()
+                    REAL_EXECUTOR.set_account_mode("real", allow_real=True)
+                    r_book = await REAL_EXECUTOR.get_demo_trades(limit=50, portfolio_ttl=60.0, profit_table_ttl=90.0)
+                    r_open = r_book.get("open_trades", [])
+                    r_bal = float((_DERIV_REAL_ACC_CACHE.get("data") or {}).get("balance") or 10.0)
+                    r_eff_rr = min(owner_rr, max_allowed_rr_for_balance(r_bal))
+                    r_active = await _evaluate_and_protect_open_trades(
+                        REAL_EXECUTOR,
+                        r_open,
+                        default_rr=r_eff_rr,
+                        notify_fn=_notify_owner,
+                        track_dna=False,
+                        balance=r_bal,
+                    )
+                    r_still = [t for t in r_open if t.get("contract_id") is not None and int(t["contract_id"]) in r_active]
+                    r_book["open_trades"] = _enrich_open_trades_with_trailing(r_still, default_rr=r_eff_rr, balance=r_bal)
+                    _DERIV_REAL_TRADES_CACHE["ts"] = time.time()
+                    _DERIV_REAL_TRADES_CACHE["data"] = r_book
+                except Exception as real_watch_exc:
+                    logger.debug("Owner Real profit-lock watch skipped: %s", real_watch_exc)
+
             # Update "What Happened Next" 4-hour shadow watches on early-closed trades
             market_bars: dict[str, tuple[float, float, float]] = {}
             for sym_k, sc_k in SCANNERS.items():
@@ -2107,6 +2156,7 @@ async def lifespan(_app: FastAPI):
         _FRIEND_EXECUTORS.clear()
         _FRIEND_EXECUTOR_KEYS.clear()
         await EXECUTOR.close()
+        await REAL_EXECUTOR.close()
 
 
 app = FastAPI(
@@ -3561,7 +3611,7 @@ def _practice_mark_and_protect_wallet(user_id: str, default_rr: float = 2.0) -> 
     if changed:
         wallet["balance"] = bal
         wallet["open_trades"] = still_open
-        wallet["closed_trades"] = closed_trades[:80]
+        wallet["closed_trades"] = closed_trades  # Never clear full trade history!
         AUTH_STORE.save_practice_wallet(user_id, bal, wallet)
 
     sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
@@ -3569,7 +3619,7 @@ def _practice_mark_and_protect_wallet(user_id: str, default_rr: float = 2.0) -> 
         "account_id": "PRACTICE-10K",
         "balance": bal,
         "open_trades": still_open,
-        "closed_trades": LEARNER.dna_recorder.enrich_closed_trades(closed_trades[:30], sym_tw),
+        "closed_trades": LEARNER.dna_recorder.enrich_closed_trades(closed_trades, sym_tw),
         "is_practice_wallet": True,
     }
 
@@ -3630,13 +3680,22 @@ def reset_my_practice_wallet(request: Request) -> dict[str, Any]:
 
 
 @app.get("/api/me/deriv/account")
-def get_my_deriv_account(request: Request, refresh: bool = False) -> dict[str, Any]:
+def get_my_deriv_account(
+    request: Request,
+    refresh: bool = False,
+    view_mode: str | None = None,
+) -> dict[str, Any]:
     user = _get_current_user(request)
     if user is None and AUTH_STORE.has_owner():
         raise HTTPException(status_code=401, detail="Please sign in to continue.")
     if user is None or user["role"] == "owner":
-        acc = dict(get_deriv_demo_account(refresh=refresh))
+        eff_mode = (view_mode or STATE.trading_account_mode or "demo").lower()
+        if eff_mode not in ("demo", "real"):
+            eff_mode = "demo"
+        acc = dict(get_deriv_demo_account(refresh=refresh, view_mode=eff_mode))
         o_pct, o_mode, o_usd, o_rr = _get_owner_risk_prefs()
+        acc["view_mode"] = eff_mode
+        acc["real_auto_trade_active"] = STATE.trading_account_mode == "real"
         acc["risk_shield"] = compute_auto_risk_shield(
             balance=float(acc.get("balance", 0.0) or 0.0),
             risk_pct=o_pct,
@@ -3726,12 +3785,20 @@ def _sanitize_trades_for_user(data: dict[str, Any], user: dict[str, Any] | None)
 
 
 @app.get("/api/me/deriv/trades")
-async def get_my_deriv_trades(request: Request, refresh: bool = False) -> dict[str, Any]:
+async def get_my_deriv_trades(
+    request: Request,
+    refresh: bool = False,
+    view_mode: str | None = None,
+    limit: int = 100,
+) -> dict[str, Any]:
     user = _get_current_user(request)
     if user is None and AUTH_STORE.has_owner():
         raise HTTPException(status_code=401, detail="Please sign in to continue.")
     if user is None or user["role"] == "owner":
-        return await get_deriv_demo_trades(refresh=refresh)
+        eff_mode = (view_mode or STATE.trading_account_mode or "demo").lower()
+        if eff_mode not in ("demo", "real"):
+            eff_mode = "demo"
+        return await get_deriv_demo_trades(refresh=refresh, view_mode=eff_mode, limit=min(500, max(20, limit)))
     creds = AUTH_STORE.get_user_broker_credentials(user["id"])
     if not creds:
         raw_p = _practice_mark_and_protect_wallet(user["id"], default_rr=float(user.get("target_rr") or 2.0))
@@ -3772,77 +3839,99 @@ def health() -> dict[str, Any]:
 
 
 _DERIV_ACC_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_DERIV_REAL_ACC_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 
 
 @app.get("/api/deriv/account")
-def get_deriv_demo_account_endpoint(request: Request, refresh: bool = False) -> dict[str, Any]:
+def get_deriv_demo_account_endpoint(
+    request: Request, refresh: bool = False, view_mode: str | None = None
+) -> dict[str, Any]:
     _require_owner(request)
-    return get_deriv_demo_account(refresh=refresh)
+    return get_deriv_demo_account(refresh=refresh, view_mode=view_mode)
 
 
-def get_deriv_demo_account(refresh: bool = False) -> dict[str, Any]:
-    """Internal owner Deriv account fetch (auth enforced by the calling endpoint)."""
+def get_deriv_demo_account(refresh: bool = False, view_mode: str | None = None) -> dict[str, Any]:
+    """Internal owner Deriv account fetch (supports independent Demo & Real views!)."""
     import time
 
+    eff_mode = (view_mode or STATE.trading_account_mode or "demo").lower()
+    is_real = eff_mode == "real"
+    cache = _DERIV_REAL_ACC_CACHE if is_real else _DERIV_ACC_CACHE
     now = time.time()
-    if not refresh and _DERIV_ACC_CACHE["data"] is not None and (now - _DERIV_ACC_CACHE["ts"]) < 30.0:
-        return _DERIV_ACC_CACHE["data"]
+    if not refresh and cache["data"] is not None and (now - cache["ts"]) < 30.0:
+        return cache["data"]
 
     client = _get_owner_deriv_client()
     if not client.is_configured:
         return {"connected": False, "reason": "DERIV_PAT / DERIV_APP_ID not configured in .env"}
     try:
-        allow_real = STATE.trading_account_mode == "real"
-        data = client.get_active_account(account_mode=STATE.trading_account_mode, allow_real=allow_real)
-        _DERIV_ACC_CACHE["ts"] = now
-        _DERIV_ACC_CACHE["data"] = data
+        data = client.get_active_account(account_mode=eff_mode, allow_real=is_real)
+        cache["ts"] = now
+        cache["data"] = data
         return data
     except Exception as exc:
         return {"connected": False, "reason": str(exc)}
 
 
 _DERIV_TRADES_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_DERIV_REAL_TRADES_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 
 
 @app.get("/api/deriv/trades")
-async def get_deriv_demo_trades_endpoint(request: Request, refresh: bool = False) -> dict[str, Any]:
+async def get_deriv_demo_trades_endpoint(
+    request: Request, refresh: bool = False, view_mode: str | None = None, limit: int = 100
+) -> dict[str, Any]:
     _require_owner(request)
-    return await get_deriv_demo_trades(refresh=refresh)
+    return await get_deriv_demo_trades(refresh=refresh, view_mode=view_mode, limit=limit)
 
 
-async def get_deriv_demo_trades(refresh: bool = False) -> dict[str, Any]:
-    """Internal owner Deriv trades fetch (auth enforced by the calling endpoint)."""
+async def get_deriv_demo_trades(
+    refresh: bool = False, view_mode: str | None = None, limit: int = 100
+) -> dict[str, Any]:
+    """Internal owner Deriv trades fetch (supports independent Demo & Real views + full 3-month history!)."""
     import time
 
+    eff_mode = (view_mode or STATE.trading_account_mode or "demo").lower()
+    is_real = eff_mode == "real"
+    cache = _DERIV_REAL_TRADES_CACHE if is_real else _DERIV_TRADES_CACHE
+    acc_cache = _DERIV_REAL_ACC_CACHE if is_real else _DERIV_ACC_CACHE
+    bal_for_trail = float((acc_cache.get("data") or {}).get("balance") or (10.0 if is_real else 1000.0))
     now = time.time()
     sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
-    if not refresh and _DERIV_TRADES_CACHE["data"] is not None and (now - _DERIV_TRADES_CACHE["ts"]) < 15.0:
-        cached = dict(_DERIV_TRADES_CACHE["data"])
-        cached["open_trades"] = _enrich_open_trades_with_trailing(cached.get("open_trades", []))
+    if not refresh and cache["data"] is not None and (now - cache["ts"]) < 15.0:
+        cached = dict(cache["data"])
+        cached["open_trades"] = _enrich_open_trades_with_trailing(cached.get("open_trades", []), balance=bal_for_trail)
         cached["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(cached.get("closed_trades", []), sym_tw)
+        cached["view_mode"] = eff_mode
         return cached
 
     try:
         ttl = 60.0 if refresh else 120.0
-        data = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=ttl, profit_table_ttl=ttl)
+        leg_exec = REAL_EXECUTOR if is_real else EXECUTOR
+        leg_exec.client = _get_owner_deriv_client()
+        leg_exec.set_account_mode(eff_mode, allow_real=is_real)
+        data = await leg_exec.get_demo_trades(limit=min(500, max(25, int(limit))), portfolio_ttl=ttl, profit_table_ttl=ttl)
         closed_raw = data.get("closed_trades", [])
-        sync_closed_demo_trades(closed_raw)
-        if LEARNER.dna_recorder.finalize_closed_trades(closed_raw) > 0:
-            LEARNER.refresh_dna_tweaks()
-            sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
-        data["open_trades"] = _enrich_open_trades_with_trailing(data.get("open_trades", []))
+        if not is_real:
+            sync_closed_demo_trades(closed_raw)
+            if LEARNER.dna_recorder.finalize_closed_trades(closed_raw) > 0:
+                LEARNER.refresh_dna_tweaks()
+                sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
+        data["open_trades"] = _enrich_open_trades_with_trailing(data.get("open_trades", []), balance=bal_for_trail)
         data["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(closed_raw, sym_tw)
-        _DERIV_TRADES_CACHE["ts"] = now
-        _DERIV_TRADES_CACHE["data"] = data
+        data["view_mode"] = eff_mode
+        cache["ts"] = now
+        cache["data"] = data
         return data
     except Exception as exc:
-        if _DERIV_TRADES_CACHE["data"] is not None:
-            cached = dict(_DERIV_TRADES_CACHE["data"])
-            cached["open_trades"] = _enrich_open_trades_with_trailing(cached.get("open_trades", []))
+        if cache["data"] is not None:
+            cached = dict(cache["data"])
+            cached["open_trades"] = _enrich_open_trades_with_trailing(cached.get("open_trades", []), balance=bal_for_trail)
             cached["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(cached.get("closed_trades", []), sym_tw)
             cached["stale"] = True
+            cached["view_mode"] = eff_mode
             return cached
-        return {"account_id": None, "open_trades": [], "closed_trades": [], "error": str(exc)}
+        return {"account_id": None, "open_trades": [], "closed_trades": [], "error": str(exc), "view_mode": eff_mode}
 
 
 @app.get("/api/trades/{contract_id}/diagnosis")

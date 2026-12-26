@@ -58,7 +58,48 @@ fun HistoryScreen(
     onRefresh: () -> Unit,
 ) {
     val c = LocalBrandColors.current
-    val deals = state.closedTrades
+    val allDeals = state.closedTrades
+    var rangeFilter by remember { mutableStateOf("recent20") }
+    var outcomeFilter by remember { mutableStateOf("all") }
+    var selectedMonth by remember { mutableStateOf<String?>(null) }
+
+    val watTz = remember { java.util.TimeZone.getTimeZone("Africa/Lagos") }
+    val monthFmt = remember {
+        SimpleDateFormat("yyyy-MM", Locale.US).apply { timeZone = watTz }
+    }
+    val monthLabelFmt = remember {
+        SimpleDateFormat("MMM yy", Locale.US).apply { timeZone = watTz }
+    }
+    val recent3Months = remember {
+        (0..2).map { offset ->
+            val cal = java.util.Calendar.getInstance(watTz)
+            cal.add(java.util.Calendar.MONTH, -offset)
+            monthFmt.format(cal.time) to monthLabelFmt.format(cal.time)
+        }
+    }
+
+    val nowSec = System.currentTimeMillis() / 1000L
+    val deals = remember(allDeals, rangeFilter, outcomeFilter, selectedMonth) {
+        val base = allDeals.filter { d ->
+            val outcomeOk = when (outcomeFilter) {
+                "win" -> d.profit >= 0.0
+                "loss" -> d.profit < 0.0
+                else -> true
+            }
+            if (!outcomeOk) return@filter false
+            val ep = if (d.sellTime > 0L) d.sellTime else d.purchaseTime
+            if (selectedMonth != null) {
+                return@filter ep > 0L && monthFmt.format(Date(ep * 1000L)) == selectedMonth
+            }
+            when (rangeFilter) {
+                "7d" -> ep >= nowSec - 7L * 86400L
+                "3m" -> ep >= nowSec - 92L * 86400L
+                else -> true
+            }
+        }
+        if (rangeFilter == "recent20" && selectedMonth == null) base.take(20) else base
+    }
+
     val totalProfit = deals.sumOf { it.profit }
     val wins = deals.count { it.profit >= 0 }
     val losses = deals.size - wins
@@ -109,7 +150,7 @@ fun HistoryScreen(
                     )
                     Mt5KvRow(
                         label = "Total Deals",
-                        value = "${deals.size}",
+                        value = if (allDeals.size > deals.size) "${deals.size} of ${allDeals.size}" else "${deals.size}",
                     )
                     Mt5KvRow(
                         label = "Win Rate",
@@ -120,6 +161,85 @@ fun HistoryScreen(
                         label = "Balance",
                         value = if (state.account.connected) "$${"%,.2f".format(state.account.balance)}" else "—",
                     )
+                }
+                HorizontalDivider(color = c.border, thickness = 1.dp)
+            }
+
+            // 1b. Clean 3-Month / Date / Month / Win-Loss Filter Bar
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(c.surface)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("recent20" to "Recent 20", "7d" to "7 Days", "3m" to "3 Months", "all" to "All").forEach { (key, lbl) ->
+                            val active = selectedMonth == null && rangeFilter == key
+                            Surface(
+                                color = if (active) c.mt5Blue else c.bg,
+                                shape = RoundedCornerShape(4.dp),
+                                border = BorderStroke(1.dp, if (active) c.mt5Blue else c.border),
+                                modifier = Modifier.clickable {
+                                    rangeFilter = key
+                                    selectedMonth = null
+                                },
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    color = if (active) Color.White else c.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("all" to "All", "win" to "Wins", "loss" to "Losses").forEach { (key, lbl) ->
+                            val active = outcomeFilter == key
+                            Surface(
+                                color = if (active) c.mt5Blue else c.bg,
+                                shape = RoundedCornerShape(4.dp),
+                                border = BorderStroke(1.dp, if (active) c.mt5Blue else c.border),
+                                modifier = Modifier.clickable { outcomeFilter = key },
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    color = if (active) Color.White else c.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                        recent3Months.forEach { (ym, lbl) ->
+                            val active = selectedMonth == ym
+                            Surface(
+                                color = if (active) c.mt5Green else c.bg,
+                                shape = RoundedCornerShape(4.dp),
+                                border = BorderStroke(1.dp, if (active) c.mt5Green else c.border),
+                                modifier = Modifier.clickable {
+                                    selectedMonth = if (active) null else ym
+                                },
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    color = if (active) Color.White else c.textMuted,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
                 }
                 HorizontalDivider(color = c.border, thickness = 1.dp)
             }

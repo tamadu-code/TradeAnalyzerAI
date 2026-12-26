@@ -32,6 +32,30 @@ let webIndManualOverride = false;
 let lastWebAutoStratKey = "";
 let currentUser = null;
 let currentThemePref = "auto";
+let ownerViewMode = localStorage.getItem("tta_owner_view_mode") || "";
+let histRangeFilter = "recent20";
+let histOutcomeFilter = "all";
+let histMonthVal = "";
+let histDateVal = "";
+
+function ownerViewQuery(prefix = "?") {
+  if (!currentUser || currentUser.role !== "owner" || !ownerViewMode) return "";
+  return `${prefix}view_mode=${encodeURIComponent(ownerViewMode)}`;
+}
+
+function updateOwnerViewButtons() {
+  const bar = document.getElementById("ownerViewSwitchBar");
+  const isOwner = Boolean(currentUser && currentUser.role === "owner");
+  if (bar) bar.style.display = isOwner ? "flex" : "none";
+  if (!isOwner) return;
+  const eff = ownerViewMode || ((latestState && latestState.trading_account_mode) || "demo");
+  document.querySelectorAll("[data-owner-view]").forEach(btn => {
+    const active = btn.dataset.ownerView === eff;
+    btn.style.background = active ? "var(--accent)" : "";
+    btn.style.color = active ? "#fff" : "";
+    btn.style.borderColor = active ? "var(--accent)" : "";
+  });
+}
 
 const QUOTES_CATALOG = [
   { symbol: "R_10", code: "Vol 10", desc: "Volatility 10 Index", spread: 0.15, dec: 3 },
@@ -1542,7 +1566,12 @@ function fmtEpochUtc(ep) {
 
 async function loadDerivTrades(forceRefresh = false) {
   try {
-    const data = await api(`/api/me/deriv/trades${forceRefresh ? "?refresh=true" : ""}`);
+    const qParts = ["limit=200"];
+    if (forceRefresh) qParts.push("refresh=true");
+    if (currentUser && currentUser.role === "owner" && ownerViewMode) {
+      qParts.push(`view_mode=${encodeURIComponent(ownerViewMode)}`);
+    }
+    const data = await api(`/api/me/deriv/trades?${qParts.join("&")}`);
     if (data.error && !data.open_trades?.length && (latestOpenTrades.length || latestClosedTrades.length)) {
       return; // Preserve last known good positions on transient broker hiccup
     }
@@ -1633,55 +1662,94 @@ async function loadDerivTrades(forceRefresh = false) {
       }).join("")
       : `<div class="mt5-empty-row">No open positions — Bot is scanning markets</div>`;
 
-    const totalProfit = closed.reduce((acc, c) => acc + Number(c.profit || 0), 0);
-    const wins = closed.filter(c => Number(c.profit || 0) >= 0).length;
-    const wr = closed.length ? (wins / closed.length) * 100 : 0;
-
-    const histProfitEl = document.getElementById("histProfit");
-    if (histProfitEl) {
-      histProfitEl.textContent = `${totalProfit >= 0 ? "+" : "-"}$${Math.abs(totalProfit).toFixed(2)}`;
-      histProfitEl.className = `mt5-kv-val ${totalProfit >= 0 ? "mt5-pos" : "mt5-neg"}`;
-    }
-    const histCountEl = document.getElementById("histCount");
-    if (histCountEl) histCountEl.textContent = String(closed.length);
-    const histWrEl = document.getElementById("histWinRate");
-    if (histWrEl) histWrEl.textContent = `${wr.toFixed(1)}% (${wins}W / ${closed.length - wins}L)`;
-
-    const closedList = document.getElementById("closedTradesList");
-    closedList.innerHTML = closed.length
-      ? closed.map(t => {
-        const p = parseShortcodeParts(t.shortcode);
-        const isWin = t.profit >= 0;
-        const cid = String(t.contract_id || "");
-        const diag = t.diagnosis || {};
-        const peBadge = diag.post_exit_badge
-          ? ` · <span class="${diag.post_exit_verdict === "GOOD_SAVE" ? "mt5-pos" : (diag.post_exit_verdict === "CLOSED_TOO_EARLY" ? "mt5-neg" : "")}">${diag.post_exit_badge}</span>`
-          : "";
-        const durTxt = (t.purchase_time && t.sell_time) ? fmtDuration(t.purchase_time, t.sell_time) : "";
-        const timeRangeLine = (t.purchase_time && t.sell_time)
-          ? `<div class="mt5-row-sub mono">Opened ${fmtEpochWat(t.purchase_time).replace(" WAT", "")} &rarr; Closed ${fmtTimeOnlyWat(t.sell_time)}${durTxt ? ` · Ran ${durTxt}` : ""}</div>`
-          : "";
-        return `
-          <div class="mt5-row clickable" onclick="window.openTradeDiagnosis('${cid}')">
-            <div class="mt5-row-left">
-              <div class="mt5-row-top">
-                <span class="mt5-row-sym">${p.sym},</span>
-                <span class="mt5-row-dir ${p.dir}">${p.dirLabel} $${t.buy_price.toFixed(2)}</span>
-              </div>
-              <div class="mt5-row-sub mono">Return $${t.sell_price.toFixed(2)} · ${isWin ? "Profit Goal" : "Stop Protected"}${peBadge}</div>
-              ${timeRangeLine}
-              <div class="diag-tap-hint">Tap for plain-English diagnosis &rsaquo;</div>
-            </div>
-            <div class="mt5-row-right">
-              <div class="mt5-row-time mono">${durTxt ? `Ran ${durTxt}` : fmtEpochWat(t.sell_time)}</div>
-              <div class="mt5-row-pnl mono ${isWin ? "mt5-pos" : "mt5-neg"}">${isWin ? "+" : "-"}$${Math.abs(t.profit).toFixed(2)}</div>
-            </div>
-          </div>`;
-      }).join("")
-      : `<div class="mt5-empty-row">No completed deals yet</div>`;
+    renderClosedHistoryList();
   } catch (e) {
     document.getElementById("openTradesList").innerHTML = `<div class="mt5-empty-row">Unable to load trades: ${e.message}</div>`;
   }
+}
+
+function _watYmd(ep) {
+  if (!ep) return "";
+  const d = new Date((Number(ep) + 3600) * 1000);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function renderClosedHistoryList() {
+  const allClosed = latestClosedTrades || [];
+  const nowSec = Math.floor(Date.now() / 1000);
+  const curMonthWat = _watYmd(nowSec).slice(0, 7);
+
+  let filtered = allClosed.filter(t => {
+    const pnl = Number(t.profit || 0);
+    if (histOutcomeFilter === "win" && pnl < 0) return false;
+    if (histOutcomeFilter === "loss" && pnl >= 0) return false;
+    const ep = Number(t.sell_time || t.purchase_time || 0);
+    if (histDateVal) {
+      return _watYmd(ep) === histDateVal;
+    }
+    if (histMonthVal) {
+      return _watYmd(ep).slice(0, 7) === histMonthVal;
+    }
+    if (histRangeFilter === "7d") return ep >= (nowSec - 7 * 86400);
+    if (histRangeFilter === "month") return _watYmd(ep).slice(0, 7) === curMonthWat;
+    if (histRangeFilter === "3m") return ep >= (nowSec - 92 * 86400);
+    return true;
+  });
+
+  if (histRangeFilter === "recent20" && !histDateVal && !histMonthVal) {
+    filtered = filtered.slice(0, 20);
+  }
+
+  const totalProfit = filtered.reduce((acc, c) => acc + Number(c.profit || 0), 0);
+  const wins = filtered.filter(c => Number(c.profit || 0) >= 0).length;
+  const wr = filtered.length ? (wins / filtered.length) * 100 : 0;
+
+  const histProfitEl = document.getElementById("histProfit");
+  if (histProfitEl) {
+    histProfitEl.textContent = `${totalProfit >= 0 ? "+" : "-"}$${Math.abs(totalProfit).toFixed(2)}`;
+    histProfitEl.className = `mt5-kv-val ${totalProfit >= 0 ? "mt5-pos" : "mt5-neg"}`;
+  }
+  const histCountEl = document.getElementById("histCount");
+  if (histCountEl) histCountEl.textContent = `${filtered.length}${allClosed.length > filtered.length ? ` of ${allClosed.length}` : ""}`;
+  const histWrEl = document.getElementById("histWinRate");
+  if (histWrEl) histWrEl.textContent = `${wr.toFixed(1)}% (${wins}W / ${filtered.length - wins}L)`;
+
+  const closedList = document.getElementById("closedTradesList");
+  if (!closedList) return;
+  closedList.innerHTML = filtered.length
+    ? filtered.map(t => {
+      const p = parseShortcodeParts(t.shortcode);
+      const isWin = t.profit >= 0;
+      const cid = String(t.contract_id || "");
+      const diag = t.diagnosis || {};
+      const peBadge = diag.post_exit_badge
+        ? ` · <span class="${diag.post_exit_verdict === "GOOD_SAVE" ? "mt5-pos" : (diag.post_exit_verdict === "CLOSED_TOO_EARLY" ? "mt5-neg" : "")}">${diag.post_exit_badge}</span>`
+        : "";
+      const durTxt = (t.purchase_time && t.sell_time) ? fmtDuration(t.purchase_time, t.sell_time) : "";
+      const timeRangeLine = (t.purchase_time && t.sell_time)
+        ? `<div class="mt5-row-sub mono">Opened ${fmtEpochWat(t.purchase_time).replace(" WAT", "")} &rarr; Closed ${fmtTimeOnlyWat(t.sell_time)}${durTxt ? ` · Ran ${durTxt}` : ""}</div>`
+        : "";
+      return `
+        <div class="mt5-row clickable" onclick="window.openTradeDiagnosis('${cid}')">
+          <div class="mt5-row-left">
+            <div class="mt5-row-top">
+              <span class="mt5-row-sym">${p.sym},</span>
+              <span class="mt5-row-dir ${p.dir}">${p.dirLabel} $${t.buy_price.toFixed(2)}</span>
+            </div>
+            <div class="mt5-row-sub mono">Return $${t.sell_price.toFixed(2)} · ${isWin ? "Profit Goal" : "Stop Protected"}${peBadge}</div>
+            ${timeRangeLine}
+            <div class="diag-tap-hint">Tap for plain-English diagnosis &rsaquo;</div>
+          </div>
+          <div class="mt5-row-right">
+            <div class="mt5-row-time mono">${durTxt ? `Ran ${durTxt}` : fmtEpochWat(t.sell_time)}</div>
+            <div class="mt5-row-pnl mono ${isWin ? "mt5-pos" : "mt5-neg"}">${isWin ? "+" : "-"}$${Math.abs(t.profit).toFixed(2)}</div>
+          </div>
+        </div>`;
+    }).join("")
+    : `<div class="mt5-empty-row">No deals match this filter</div>`;
 }
 
 window.closeTradeDiagnosis = function() {
@@ -2728,7 +2796,14 @@ async function init() {
   };
 
   refreshAccountHeaderFn = async (force = false) => {
-    const derivAcc = await api(`/api/me/deriv/account${force ? "?refresh=true" : ""}`).catch(() => ({ connected: false }));
+    const qParts = [];
+    if (force) qParts.push("refresh=true");
+    if (currentUser && currentUser.role === "owner" && ownerViewMode) {
+      qParts.push(`view_mode=${encodeURIComponent(ownerViewMode)}`);
+    }
+    const qs = qParts.length ? `?${qParts.join("&")}` : "";
+    const derivAcc = await api(`/api/me/deriv/account${qs}`).catch(() => ({ connected: false }));
+    updateOwnerViewButtons();
     latestAccount = derivAcc;
     if (derivAcc && derivAcc.connected) {
       const balStr = `$${Number(derivAcc.balance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -3173,6 +3248,53 @@ async function init() {
   };
 
   refreshLiveTelemetryFn = refreshLiveTelemetry;
+  // Wire Owner independent per-device Demo/Real view buttons + 3-month History filters
+  document.querySelectorAll("[data-owner-view]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      ownerViewMode = btn.dataset.ownerView;
+      try { localStorage.setItem("tta_owner_view_mode", ownerViewMode); } catch (_) {}
+      updateOwnerViewButtons();
+      await Promise.all([refreshAccountHeaderFn(true), loadDerivTrades(true)]);
+    });
+  });
+  const syncFilterButtons = () => {
+    document.querySelectorAll("[data-hrange]").forEach(b => {
+      const act = !histDateVal && !histMonthVal && b.dataset.hrange === histRangeFilter;
+      b.style.background = act ? "var(--accent)" : "";
+      b.style.color = act ? "#fff" : "";
+    });
+    document.querySelectorAll("[data-houtcome]").forEach(b => {
+      const act = b.dataset.houtcome === histOutcomeFilter;
+      b.style.background = act ? "var(--accent)" : "";
+      b.style.color = act ? "#fff" : "";
+    });
+  };
+  document.querySelectorAll("[data-hrange]").forEach(b => {
+    b.addEventListener("click", () => {
+      histRangeFilter = b.dataset.hrange;
+      histMonthVal = "";
+      histDateVal = "";
+      const mEl = document.getElementById("histMonthFilter");
+      const dEl = document.getElementById("histDateFilter");
+      if (mEl) mEl.value = "";
+      if (dEl) dEl.value = "";
+      syncFilterButtons();
+      renderClosedHistoryList();
+    });
+  });
+  document.querySelectorAll("[data-houtcome]").forEach(b => {
+    b.addEventListener("click", () => {
+      histOutcomeFilter = b.dataset.houtcome;
+      syncFilterButtons();
+      renderClosedHistoryList();
+    });
+  });
+  const histM = document.getElementById("histMonthFilter");
+  const histD = document.getElementById("histDateFilter");
+  if (histM) histM.addEventListener("change", () => { histMonthVal = histM.value; histDateVal = ""; if (histD) histD.value = ""; syncFilterButtons(); renderClosedHistoryList(); });
+  if (histD) histD.addEventListener("change", () => { histDateVal = histD.value; histMonthVal = ""; if (histM) histM.value = ""; syncFilterButtons(); renderClosedHistoryList(); });
+  syncFilterButtons();
+
   refreshLiveTelemetry();
   loadDerivTrades(false);
   setInterval(refreshLiveTelemetry, 10000);
