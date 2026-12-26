@@ -873,11 +873,12 @@ function updateSignalPriceLines() {
     const isBuy = t.contract_type === "MULTUP";
     if (t.entry_spot != null) {
       priceLines.push(candleSeries.createPriceLine({
-        price: t.entry_spot,
+        price: Number(t.entry_spot),
         color: "#2979FF",
-        lineWidth: 1,
-        lineStyle: 2,
-        title: `Entry ${isBuy ? "BUY" : "SELL"} (${t.profit >= 0 ? "+" : ""}$${t.profit.toFixed(2)})`,
+        lineWidth: 2,
+        lineStyle: 0,
+        axisLabelVisible: true,
+        title: `Entry ${isBuy ? "BUY" : "SELL"} (${Number(t.profit || 0) >= 0 ? "+" : ""}$${Number(t.profit || 0).toFixed(2)})`,
       }));
     }
     const barT = snapEpochToChartBar(chartBars, Number(t.purchase_time || 0));
@@ -1314,6 +1315,18 @@ function renderState(state) {
   document.querySelectorAll(".mode-btn").forEach(b => {
     b.classList.toggle("active", b.dataset.mode === state.execution_mode);
   });
+
+  // Show 1-tap Reset Kill-Switch banner ONLY when max drawdown kill-switch is actually tripped
+  const ksBanner = document.getElementById("killSwitchBanner");
+  const ksDesc = document.getElementById("killSwitchBannerDesc");
+  const ksTripped = Boolean(state.live_risk && state.live_risk.max_dd_killed);
+  if (ksBanner) {
+    ksBanner.style.display = ksTripped ? "flex" : "none";
+    if (ksTripped && ksDesc) {
+      const ddVal = Number((state.live_risk && state.live_risk.drawdown_pct) || 0).toFixed(1);
+      ksDesc.textContent = `Maximum drawdown limit was reached (-${ddVal}%) and new trades were automatically paused to protect your remaining balance. Review your history, then tap below to recalibrate your peak balance and resume.`;
+    }
+  }
 
   // Practice (Demo) vs Real Money account badge & single toggle button
   const tmBadge = document.getElementById("tradingModeBadge");
@@ -3274,6 +3287,32 @@ async function init() {
       }
     }
   };
+  const resetKsBtn = document.getElementById("btnResetKillSwitch");
+  if (resetKsBtn) {
+    resetKsBtn.addEventListener("click", async () => {
+      const fb = document.getElementById("killSwitchFeedback");
+      resetKsBtn.disabled = true;
+      resetKsBtn.textContent = "Resetting...";
+      try {
+        await api("/api/me/risk/reset-kill-switch", { method: "POST" });
+        if (fb) {
+          fb.className = "card-sub mt5-pos";
+          fb.textContent = "Kill-Switch reset! Peak balance recalibrated and trading resumed.";
+        }
+        renderState(await api("/api/state"));
+        await refreshAll();
+      } catch (err) {
+        if (fb) {
+          fb.className = "card-sub mt5-neg";
+          fb.textContent = "Could not reset Kill-Switch: " + extractApiError(err);
+        }
+      } finally {
+        resetKsBtn.disabled = false;
+        resetKsBtn.textContent = "Reset Kill-Switch & Resume Trading";
+      }
+    });
+  }
+
   const tmToggleBtnEl = document.getElementById("btnToggleTradingMode");
   if (tmToggleBtnEl) {
     tmToggleBtnEl.addEventListener("click", () => {

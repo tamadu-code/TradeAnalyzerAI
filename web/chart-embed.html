@@ -301,7 +301,11 @@
           const isBuy = t.contract_type === "MULTUP";
           if (t.entry_spot != null) {
             priceLines.push(candleSeries.createPriceLine({
-              price: Number(t.entry_spot), color: "#2979FF", lineWidth: 1, lineStyle: 2,
+              price: Number(t.entry_spot),
+              color: "#2979FF",
+              lineWidth: 2,
+              lineStyle: 0,
+              axisLabelVisible: true,
               title: `Entry ${isBuy ? "BUY" : "SELL"} (${Number(t.profit || 0) >= 0 ? "+" : ""}$${Number(t.profit || 0).toFixed(2)})`,
             }));
           }

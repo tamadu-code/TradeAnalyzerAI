@@ -4174,6 +4174,17 @@ def get_state(request: Request = None) -> dict[str, Any]:
             max_total_open_trades=active_user_shield["max_open_trades"],
         )
     )
+    # Check active user's guardian(s) for daily loss lock & kill-switch status
+    if is_owner:
+        active_gs = [g for g in (_LIVE_GUARDIANS.get("owner"), _LIVE_GUARDIANS.get("owner:real")) if g is not None]
+    else:
+        uid = str((user or {}).get("id", ""))
+        active_gs = [g for g in (_LIVE_GUARDIANS.get(f"friend:{uid}"), _LIVE_GUARDIANS.get(f"practice:{uid}")) if g is not None]
+    max_daily_loss = max((round(g.current_daily_loss_pct, 2) for g in active_gs), default=0.0)
+    max_dd = max((round(g.current_drawdown_pct, 2) for g in active_gs), default=0.0)
+    any_daily_locked = any(g.daily_locked for g in active_gs)
+    any_dd_killed = any(g.max_dd_killed for g in active_gs)
+
     return {
         "emergency_stop": STATE.emergency_stop,
         "execution_mode": STATE.execution_mode,
@@ -4183,10 +4194,10 @@ def get_state(request: Request = None) -> dict[str, Any]:
         "risk_config": scaled_risk,
         "risk_shield": active_user_shield,
         "live_risk": {
-            "daily_loss_pct": round(owner_g.current_daily_loss_pct, 2) if owner_g else 0.0,
-            "drawdown_pct": round(owner_g.current_drawdown_pct, 2) if owner_g else 0.0,
-            "daily_locked": owner_g.daily_locked if owner_g else False,
-            "max_dd_killed": owner_g.max_dd_killed if owner_g else False,
+            "daily_loss_pct": max_daily_loss,
+            "drawdown_pct": max_dd,
+            "daily_locked": any_daily_locked,
+            "max_dd_killed": any_dd_killed,
         },
         "pending_signal": STATE.pending_signal,
         "open_signup": AUTH_STORE.is_open_signup(),
@@ -4195,6 +4206,27 @@ def get_state(request: Request = None) -> dict[str, Any]:
         "members": AUTH_STORE.list_users(role="friend") if is_owner else [],
         "invite_codes": AUTH_STORE.list_invites(limit=20) if is_owner else [],
         "current_user": user,
+    }
+
+
+@app.post("/api/me/risk/reset-kill-switch")
+def reset_my_kill_switch(request: Request) -> dict[str, Any]:
+    """Reset a triggered Max Drawdown Kill-Switch so the signed-in user can resume trading."""
+    user = _require_user(request)
+    uid = str(user.get("id", ""))
+    cleared: list[str] = []
+    if user.get("role") == "owner":
+        for k in ("owner", "owner:real"):
+            if _LIVE_GUARDIANS.pop(k, None) is not None:
+                cleared.append(k)
+    else:
+        for k in (f"friend:{uid}", f"practice:{uid}"):
+            if _LIVE_GUARDIANS.pop(k, None) is not None:
+                cleared.append(k)
+    return {
+        "ok": True,
+        "cleared": cleared,
+        "message": "Kill-Switch reset. Peak balance recalibrated and trading resumed.",
     }
 
 
