@@ -91,6 +91,7 @@ data class OpenTrade(
     val momentumGuardR: Double = 1.5,
     val trailingFloorUsd: Double? = null,
     val trailingPeakUsd: Double? = null,
+    val purchaseTime: Long = 0L,
 )
 
 data class TradeDiagnosisFact(
@@ -116,6 +117,7 @@ data class ClosedTrade(
     val profit: Double,
     val sellTime: Long,
     val diagnosis: TradeDiagnosis? = null,
+    val purchaseTime: Long = 0L,
 )
 
 data class CandlePoint(
@@ -387,5 +389,36 @@ object PlainEnglish {
             momentumWatchUsd = actualUsd * watchR,
             highRiskWarning = warn,
         )
+    }
+
+    private val watTz: java.util.TimeZone = java.util.TimeZone.getTimeZone("Africa/Lagos")
+
+    fun formatWatDateTime(epochSec: Long): String {
+        if (epochSec <= 0L) return "—"
+        val fmt = java.text.SimpleDateFormat("MMM dd, HH:mm", java.util.Locale.US)
+        fmt.timeZone = watTz
+        return "${fmt.format(java.util.Date(epochSec * 1000L))} WAT"
+    }
+
+    fun formatWatTimeOnly(epochSec: Long): String {
+        if (epochSec <= 0L) return "—"
+        val fmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+        fmt.timeZone = watTz
+        return "${fmt.format(java.util.Date(epochSec * 1000L))} WAT"
+    }
+
+    fun formatDuration(startEpochSec: Long, endEpochSec: Long = System.currentTimeMillis() / 1000L): String {
+        if (startEpochSec <= 0L || endEpochSec < startEpochSec) return ""
+        val diff = (endEpochSec - startEpochSec).coerceAtLeast(0L)
+        if (diff < 60L) return "${diff}s"
+        val minsTotal = diff / 60L
+        val d = minsTotal / 1440L
+        val h = (minsTotal % 1440L) / 60L
+        val m = minsTotal % 60L
+        return when {
+            d > 0L -> if (m > 0L) "${d}d ${h}h ${m}m" else "${d}d ${h}h"
+            h > 0L -> "${h}h ${m}m"
+            else -> "${m}m"
+        }
     }
 }

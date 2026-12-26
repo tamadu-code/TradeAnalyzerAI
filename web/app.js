@@ -756,6 +756,22 @@ function updateTrendlineOverlays(force = false) {
   }
 }
 
+function snapEpochToChartBar(bars, targetEp) {
+  if (!bars || !bars.length || !targetEp) return null;
+  const firstT = Number(bars[0].time);
+  const lastT = Number(bars[bars.length - 1].time);
+  if (targetEp < firstT - 86400) return null;
+  if (targetEp <= firstT) return firstT;
+  if (targetEp >= lastT) return lastT;
+  let best = firstT;
+  for (let i = 0; i < bars.length; i++) {
+    const bt = Number(bars[i].time);
+    if (bt <= targetEp) best = bt;
+    else break;
+  }
+  return best;
+}
+
 function updateSignalPriceLines() {
   if (!candleSeries) return;
   priceLines.forEach(pl => candleSeries.removePriceLine(pl));
@@ -784,40 +800,77 @@ function updateSignalPriceLines() {
   }
 
   let hasTradeSlTp = false;
-  (latestOpenTrades || [])
-    .filter(t => t.symbol === currentSymbol)
-    .forEach(t => {
-      if (t.entry_spot != null) {
-        priceLines.push(candleSeries.createPriceLine({
-          price: t.entry_spot,
-          color: "#2979FF",
-          lineWidth: 1,
-          lineStyle: 2,
-          title: `Entry ${t.contract_type === "MULTUP" ? "BUY" : "SELL"} (${t.profit >= 0 ? "+" : ""}$${t.profit.toFixed(2)})`,
-        }));
-      }
-      if (t.trailing_active && t.trailing_stop_price != null) {
-        hasTradeSlTp = true;
-        const flUsd = Number(t.trailing_floor_usd || 0);
-        const lockedPos = flUsd > 0;
-        priceLines.push(candleSeries.createPriceLine({
-          price: Number(t.trailing_stop_price),
-          color: lockedPos ? "#10B981" : "#F59E0B",
-          lineWidth: 2,
-          lineStyle: 0,
-          title: lockedPos ? `SL Locked (+$${flUsd.toFixed(2)})` : "SL Break-Even ($0)",
-        }));
-      } else if (t.stop_loss_price != null) {
-        hasTradeSlTp = true;
-        priceLines.push(candleSeries.createPriceLine({ price: t.stop_loss_price, color: "#F23645", lineWidth: 2, lineStyle: 2, title: "SL" }));
-      }
-      if (t.take_profit_price != null) {
-        hasTradeSlTp = true;
-        priceLines.push(candleSeries.createPriceLine({ price: t.take_profit_price, color: "#26A69A", lineWidth: 2, lineStyle: 2, title: "TP" }));
-      }
-    });
+  const openOnSym = (latestOpenTrades || []).filter(t => t.symbol === currentSymbol);
+  const markers = [];
+  const dec = symbolDecimals(currentSymbol);
 
-  if (latestState && latestState.pending_signal && latestState.pending_signal.symbol === currentSymbol) {
+  openOnSym.forEach(t => {
+    const isBuy = t.contract_type === "MULTUP";
+    if (t.entry_spot != null) {
+      priceLines.push(candleSeries.createPriceLine({
+        price: t.entry_spot,
+        color: "#2979FF",
+        lineWidth: 1,
+        lineStyle: 2,
+        title: `Entry ${isBuy ? "BUY" : "SELL"} (${t.profit >= 0 ? "+" : ""}$${t.profit.toFixed(2)})`,
+      }));
+    }
+    const barT = snapEpochToChartBar(chartBars, Number(t.purchase_time || 0));
+    if (barT != null) {
+      markers.push({
+        time: barT,
+        position: isBuy ? "belowBar" : "aboveBar",
+        shape: isBuy ? "arrowUp" : "arrowDown",
+        color: isBuy ? "#26A69A" : "#F23645",
+        text: `${isBuy ? "BUY" : "SELL"}${t.entry_spot != null ? ` @ ${Number(t.entry_spot).toFixed(dec)}` : ""}`,
+      });
+    }
+    if (t.trailing_active && t.trailing_stop_price != null) {
+      hasTradeSlTp = true;
+      const flUsd = Number(t.trailing_floor_usd || 0);
+      const lockedPos = flUsd > 0;
+      priceLines.push(candleSeries.createPriceLine({
+        price: Number(t.trailing_stop_price),
+        color: lockedPos ? "#10B981" : "#F59E0B",
+        lineWidth: 2,
+        lineStyle: 0,
+        title: lockedPos ? `SL Locked (+$${flUsd.toFixed(2)})` : "SL Break-Even ($0)",
+      }));
+    } else if (t.stop_loss_price != null) {
+      hasTradeSlTp = true;
+      priceLines.push(candleSeries.createPriceLine({ price: t.stop_loss_price, color: "#F23645", lineWidth: 2, lineStyle: 2, title: "SL" }));
+    }
+    if (t.take_profit_price != null) {
+      hasTradeSlTp = true;
+      priceLines.push(candleSeries.createPriceLine({ price: t.take_profit_price, color: "#26A69A", lineWidth: 2, lineStyle: 2, title: "TP" }));
+    }
+  });
+
+  // Also mark recent closed trades on this symbol that fall within the visible chart window
+  (latestClosedTrades || []).slice(0, 15).forEach(ct => {
+    const sc = String(ct.shortcode || "").toUpperCase();
+    if (!sc.includes(`_${currentSymbol.toUpperCase()}_`)) return;
+    const isBuy = sc.startsWith("MULTUP");
+    const barT = snapEpochToChartBar(chartBars, Number(ct.purchase_time || 0));
+    if (barT != null && chartBars.length && barT >= Number(chartBars[0].time)) {
+      const pnl = Number(ct.profit || 0);
+      markers.push({
+        time: barT,
+        position: isBuy ? "belowBar" : "aboveBar",
+        shape: isBuy ? "arrowUp" : "arrowDown",
+        color: pnl >= 0 ? "#26A69A" : "#F23645",
+        text: `${isBuy ? "BUY" : "SELL"} (${pnl >= 0 ? "+" : "-"}$${Math.abs(pnl).toFixed(0)})`,
+      });
+    }
+  });
+
+  try {
+    markers.sort((a, b) => a.time - b.time);
+    candleSeries.setMarkers(markers);
+  } catch { /* ignore */ }
+
+  // Only draw pending signal lines when there is NO active open trade on this symbol (prevents duplicate Entry line!)
+  if (!openOnSym.length && latestState && latestState.pending_signal && latestState.pending_signal.symbol === currentSymbol) {
     const s = latestState.pending_signal;
     hasTradeSlTp = true;
     priceLines.push(
@@ -1421,12 +1474,39 @@ async function renderSelectedReport() {
     : `<tr><td colspan="8" class="muted center">No trades in this test run</td></tr>`;
 }
 
-function fmtEpochUtc(ep) {
+function fmtEpochWat(ep) {
   if (!ep) return "—";
-  return new Date(ep * 1000).toLocaleString("en-NG", {
+  return `${new Date(ep * 1000).toLocaleString("en-NG", {
     timeZone: "Africa/Lagos",
     month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
-  });
+  })} WAT`;
+}
+
+function fmtTimeOnlyWat(ep) {
+  if (!ep) return "—";
+  return `${new Date(ep * 1000).toLocaleTimeString("en-NG", {
+    timeZone: "Africa/Lagos",
+    hour: "2-digit", minute: "2-digit", hour12: false,
+  })} WAT`;
+}
+
+function fmtDuration(startEp, endEp) {
+  const s = Number(startEp || 0);
+  const e = Number(endEp || Math.floor(Date.now() / 1000));
+  if (!s || e < s) return "";
+  const diff = Math.max(0, Math.floor(e - s));
+  if (diff < 60) return `${diff}s`;
+  const minsTotal = Math.floor(diff / 60);
+  const d = Math.floor(minsTotal / 1440);
+  const h = Math.floor((minsTotal % 1440) / 60);
+  const m = minsTotal % 60;
+  if (d > 0) return `${d}d ${h}h${m > 0 ? ` ${m}m` : ""}`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+
+function fmtEpochUtc(ep) {
+  return fmtEpochWat(ep);
 }
 
 async function loadDerivTrades(forceRefresh = false) {
@@ -1499,6 +1579,9 @@ async function loadDerivTrades(forceRefresh = false) {
             ? `<div class="mt5-row-sub mono mt5-pos">Profit Locked: +$${Number(t.trailing_floor_usd).toFixed(2)} · Trailing Stop ON</div>`
             : `<div class="mt5-row-sub mono">Auto Profit-Protection Active</div>`;
         }
+        const openTimeStr = t.purchase_time
+          ? `<div class="mt5-row-sub mono">Opened ${fmtEpochWat(t.purchase_time)} · Running ${fmtDuration(t.purchase_time)}</div>`
+          : "";
         return `
           <div class="mt5-row" style="cursor:pointer;" title="Click to open ${friendlySymbol(t.symbol)} chart" onclick="openTradeChart('${t.symbol}')">
             <div class="mt5-row-left">
@@ -1508,6 +1591,7 @@ async function loadDerivTrades(forceRefresh = false) {
                 <span style="font-size:11px;color:var(--accent);font-weight:600;margin-left:4px;">Chart &rarr;</span>
               </div>
               <div class="mt5-row-sub mono">${entryStr} &rarr; ${curStr} &nbsp;·&nbsp; ${t.profit_percentage.toFixed(1)}%</div>
+              ${openTimeStr}
               ${trailLine}
             </div>
             <div class="mt5-row-right">
@@ -1542,6 +1626,10 @@ async function loadDerivTrades(forceRefresh = false) {
         const peBadge = diag.post_exit_badge
           ? ` · <span class="${diag.post_exit_verdict === "GOOD_SAVE" ? "mt5-pos" : (diag.post_exit_verdict === "CLOSED_TOO_EARLY" ? "mt5-neg" : "")}">${diag.post_exit_badge}</span>`
           : "";
+        const durTxt = (t.purchase_time && t.sell_time) ? fmtDuration(t.purchase_time, t.sell_time) : "";
+        const timeRangeLine = (t.purchase_time && t.sell_time)
+          ? `<div class="mt5-row-sub mono">Opened ${fmtEpochWat(t.purchase_time).replace(" WAT", "")} &rarr; Closed ${fmtTimeOnlyWat(t.sell_time)}${durTxt ? ` · Ran ${durTxt}` : ""}</div>`
+          : "";
         return `
           <div class="mt5-row clickable" onclick="window.openTradeDiagnosis('${cid}')">
             <div class="mt5-row-left">
@@ -1550,10 +1638,11 @@ async function loadDerivTrades(forceRefresh = false) {
                 <span class="mt5-row-dir ${p.dir}">${p.dirLabel} $${t.buy_price.toFixed(2)}</span>
               </div>
               <div class="mt5-row-sub mono">Return $${t.sell_price.toFixed(2)} · ${isWin ? "Profit Goal" : "Stop Protected"}${peBadge}</div>
+              ${timeRangeLine}
               <div class="diag-tap-hint">Tap for plain-English diagnosis &rsaquo;</div>
             </div>
             <div class="mt5-row-right">
-              <div class="mt5-row-time mono">${fmtEpochUtc(t.sell_time)}</div>
+              <div class="mt5-row-time mono">${durTxt ? `Ran ${durTxt}` : fmtEpochWat(t.sell_time)}</div>
               <div class="mt5-row-pnl mono ${isWin ? "mt5-pos" : "mt5-neg"}">${isWin ? "+" : "-"}$${Math.abs(t.profit).toFixed(2)}</div>
             </div>
           </div>`;

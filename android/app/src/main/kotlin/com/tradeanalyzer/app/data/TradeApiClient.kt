@@ -370,6 +370,7 @@ class TradeApiClient(
                     momentumGuardR = t.optDouble("momentum_guard_r", 1.5),
                     trailingFloorUsd = if (t.isNull("trailing_floor_usd")) null else t.optDouble("trailing_floor_usd"),
                     trailingPeakUsd = if (t.isNull("trailing_peak_usd")) null else t.optDouble("trailing_peak_usd"),
+                    purchaseTime = t.optLong("purchase_time", 0L),
                 )
             }
             val closed = (0 until cArr.length()).mapNotNull { i ->
@@ -382,6 +383,7 @@ class TradeApiClient(
                     profit = t.optDouble("profit"),
                     sellTime = t.optLong("sell_time"),
                     diagnosis = parseDiagnosis(t.optJSONObject("diagnosis")),
+                    purchaseTime = t.optLong("purchase_time", 0L),
                 )
             }
             open to closed

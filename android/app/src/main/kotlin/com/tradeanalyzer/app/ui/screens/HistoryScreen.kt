@@ -334,9 +334,21 @@ private fun Mt5ClosedDealRow(
     val pnlColor = if (isWin) c.mt5Blue else c.mt5Red
     val label = PlainEnglish.shortcodeLabel(deal.shortcode)
     val symPart = label.substringAfter("· ", label)
-    val timeStr = if (deal.sellTime > 0L) {
-        SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault()).format(Date(deal.sellTime * 1000L))
-    } else "—"
+    val durStr = if (deal.purchaseTime > 0L && deal.sellTime > 0L) {
+        PlainEnglish.formatDuration(deal.purchaseTime, deal.sellTime)
+    } else ""
+    val timeStr = if (durStr.isNotEmpty()) {
+        "Ran $durStr"
+    } else {
+        PlainEnglish.formatWatDateTime(deal.sellTime)
+    }
+    val openCloseRange = if (deal.purchaseTime > 0L && deal.sellTime > 0L) {
+        val openShort = PlainEnglish.formatWatDateTime(deal.purchaseTime).removeSuffix(" WAT")
+        val closeShort = PlainEnglish.formatWatTimeOnly(deal.sellTime)
+        "Opened $openShort → Closed $closeShort"
+    } else if (deal.sellTime > 0L) {
+        "Closed ${PlainEnglish.formatWatDateTime(deal.sellTime)}"
+    } else ""
 
     Row(
         modifier = Modifier
@@ -379,6 +391,15 @@ private fun Mt5ClosedDealRow(
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
             )
+            if (openCloseRange.isNotEmpty()) {
+                Text(
+                    text = openCloseRange,
+                    color = c.textMuted,
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                )
+            }
             Text(
                 text = "Tap for plain-English diagnosis ›",
                 color = c.mt5Blue,

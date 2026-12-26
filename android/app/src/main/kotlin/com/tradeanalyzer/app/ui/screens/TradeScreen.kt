@@ -746,6 +746,16 @@ private fun Mt5OpenPositionRow(
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
                 )
+                if (trade.purchaseTime > 0L) {
+                    val openedWat = PlainEnglish.formatWatDateTime(trade.purchaseTime)
+                    val runningDur = PlainEnglish.formatDuration(trade.purchaseTime)
+                    Text(
+                        text = "Opened $openedWat · Running $runningDur",
+                        color = c.textMuted,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
                 if (isOwner) {
                     if (trade.trailingActive && trade.trailingFloorUsd != null) {
                         val guardTag = if (trade.momentumGuardActive) " · Momentum Guard ON" else ""

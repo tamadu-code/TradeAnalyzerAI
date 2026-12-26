@@ -260,6 +260,22 @@
       if (prevRange) { try { chart.timeScale().setVisibleLogicalRange(prevRange); } catch {} }
     }
 
+    function snapToBar(targetEp) {
+      if (!bars || !bars.length || !targetEp) return null;
+      const firstT = Number(bars[0].time);
+      const lastT = Number(bars[bars.length - 1].time);
+      if (targetEp < firstT - 86400) return null;
+      if (targetEp <= firstT) return firstT;
+      if (targetEp >= lastT) return lastT;
+      let best = firstT;
+      for (let i = 0; i < bars.length; i++) {
+        const bt = Number(bars[i].time);
+        if (bt <= targetEp) best = bt;
+        else break;
+      }
+      return best;
+    }
+
     function redrawZones() {
       if (!candleSeries) return;
       priceLines.forEach(pl => { try { candleSeries.removePriceLine(pl); } catch {} });
@@ -274,15 +290,30 @@
         });
       }
 
-      // Always display live Open Trade Entry / SL / TP or Pending Signal or Projected SL / TP
+      // Always display live Open Trade Entry / SL / TP + exact Entry Arrow Marker on the candle!
       let hasTradeSlTp = false;
-      (latestOpenTrades || []).filter(t => t.symbol === curSym).forEach(t => {
+      const openOnSym = (latestOpenTrades || []).filter(t => t.symbol === curSym);
+      const markers = [];
+      const dec = decOf(curSym);
+
+      openOnSym.forEach(t => {
         try {
+          const isBuy = t.contract_type === "MULTUP";
           if (t.entry_spot != null) {
             priceLines.push(candleSeries.createPriceLine({
               price: Number(t.entry_spot), color: "#2979FF", lineWidth: 1, lineStyle: 2,
-              title: `Entry ${t.contract_type === "MULTUP" ? "BUY" : "SELL"} (${Number(t.profit || 0) >= 0 ? "+" : ""}$${Number(t.profit || 0).toFixed(2)})`,
+              title: `Entry ${isBuy ? "BUY" : "SELL"} (${Number(t.profit || 0) >= 0 ? "+" : ""}$${Number(t.profit || 0).toFixed(2)})`,
             }));
+          }
+          const barT = snapToBar(Number(t.purchase_time || 0));
+          if (barT != null) {
+            markers.push({
+              time: barT,
+              position: isBuy ? "belowBar" : "aboveBar",
+              shape: isBuy ? "arrowUp" : "arrowDown",
+              color: isBuy ? "#26A69A" : "#F23645",
+              text: `${isBuy ? "BUY" : "SELL"}${t.entry_spot != null ? ` @ ${Number(t.entry_spot).toFixed(dec)}` : ""}`,
+            });
           }
           if (t.trailing_active && t.trailing_stop_price != null) {
             hasTradeSlTp = true;
@@ -306,7 +337,13 @@
         } catch {}
       });
 
-      if (latestPendingSignal && latestPendingSignal.symbol === curSym) {
+      try {
+        markers.sort((a, b) => a.time - b.time);
+        candleSeries.setMarkers(markers);
+      } catch {}
+
+      // Only draw pending signal preview when there is NO open trade on this symbol (prevents duplicate Entry line)
+      if (!openOnSym.length && latestPendingSignal && latestPendingSignal.symbol === curSym) {
         const s = latestPendingSignal;
         hasTradeSlTp = true;
         try {
