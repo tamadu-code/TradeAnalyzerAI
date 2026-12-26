@@ -49,12 +49,18 @@ function updateOwnerViewButtons() {
   if (bar) bar.style.display = isOwner ? "flex" : "none";
   if (!isOwner) return;
   const eff = ownerViewMode || ((latestState && latestState.trading_account_mode) || "demo");
-  document.querySelectorAll("[data-owner-view]").forEach(btn => {
-    const active = btn.dataset.ownerView === eff;
-    btn.style.background = active ? "var(--accent)" : "";
-    btn.style.color = active ? "#fff" : "";
-    btn.style.borderColor = active ? "var(--accent)" : "";
-  });
+  const isRealView = eff === "real";
+  const dot = document.getElementById("ownerViewDot");
+  const lbl = document.getElementById("ownerViewActiveText");
+  const sub = document.getElementById("ownerViewSubText");
+  const btn = document.getElementById("btnToggleOwnerView");
+  if (dot) dot.className = `active-acc-dot ${isRealView ? "real" : "demo"}`;
+  if (lbl) lbl.textContent = isRealView ? "Viewing: Real Money Account" : "Viewing: Demo Lab Account";
+  if (sub) sub.textContent = isRealView ? "Live account · A-List winners (55%+ WR)" : "Practice account · All 18 markets";
+  if (btn) {
+    btn.textContent = isRealView ? "Switch View to Demo Lab \u21C4" : "Switch View to Real Money \u21C4";
+    btn.className = `pill active-acc-toggle${isRealView ? "" : " danger"}`;
+  }
 }
 
 const QUOTES_CATALOG = [
@@ -1300,18 +1306,33 @@ function renderState(state) {
     b.classList.toggle("active", b.dataset.mode === state.execution_mode);
   });
 
-  // Practice (Demo) vs Real Money account badge
+  // Practice (Demo) vs Real Money account badge & single toggle button
   const tmBadge = document.getElementById("tradingModeBadge");
   const tmDesc = document.getElementById("tradingModeDesc");
+  const tmBox = document.getElementById("tradingModeStatusBox");
+  const tmDot = document.getElementById("tradingModeDot");
+  const tmHead = document.getElementById("tradingModeHeadline");
+  const tmToggleBtn = document.getElementById("btnToggleTradingMode");
   const isRealTrading = state.trading_account_mode === "real";
+  if (tmBox) tmBox.className = `trading-mode-status-box ${isRealTrading ? "real" : "demo"}`;
+  if (tmDot) tmDot.className = `active-acc-dot ${isRealTrading ? "real" : "demo"}`;
+  if (tmHead) tmHead.textContent = isRealTrading ? "Active Account: Real Money (LIVE)" : "Active Account: Practice (Demo)";
   if (tmBadge) {
-    tmBadge.textContent = isRealTrading ? "REAL MONEY LIVE" : "PRACTICE DEMO";
-    tmBadge.className = `badge ${isRealTrading ? "short" : "long"}`;
+    tmBadge.textContent = isRealTrading ? "REAL LIVE" : "DEMO ACTIVE";
+    tmBadge.className = `badge ${isRealTrading ? "long" : "cyan"}`;
   }
   if (tmDesc) {
     tmDesc.textContent = isRealTrading
-      ? `LIVE REAL MONEY ACTIVE (${state.owner_risk_pct || 1}% risk/trade · Automatic TP1 Profit-Lock ON).`
-      : `Currently trading safely on your Deriv Practice (Demo) account (${state.owner_risk_pct || 1}% risk/trade · Automatic TP1 Profit-Lock ON).`;
+      ? `Real Money auto-trading is ACTIVE (${state.owner_risk_pct || 1}% risk/trade · A-List 55%+ winners · Automatic Profit-Lock ON). Demo Lab also runs in the background.`
+      : `Your bot is trading safely on Practice (Demo) (${state.owner_risk_pct || 1}% risk/trade · Automatic Profit-Lock ON). Real Money auto-trading is OFF.`;
+  }
+  if (tmToggleBtn) {
+    tmToggleBtn.textContent = isRealTrading ? "Switch Back to Practice (Demo)" : "Switch to Real Money \u2192";
+    tmToggleBtn.className = isRealTrading ? "btn-primary sm" : "pill danger";
+    tmToggleBtn.style.width = "100%";
+    tmToggleBtn.style.padding = "10px 14px";
+    tmToggleBtn.style.fontWeight = "700";
+    tmToggleBtn.style.fontSize = "13px";
   }
 
   const s = state.pending_signal;
@@ -3193,8 +3214,13 @@ async function init() {
       }
     }
   };
-  document.getElementById("btnModeDemo").addEventListener("click", () => switchTradingAccount("demo"));
-  document.getElementById("btnModeReal").addEventListener("click", () => switchTradingAccount("real"));
+  const tmToggleBtnEl = document.getElementById("btnToggleTradingMode");
+  if (tmToggleBtnEl) {
+    tmToggleBtnEl.addEventListener("click", () => {
+      const currentlyReal = Boolean(latestState && latestState.trading_account_mode === "real");
+      switchTradingAccount(currentlyReal ? "demo" : "real");
+    });
+  }
 
   const markWebIndCustom = () => {
     webIndManualOverride = true;
@@ -3345,16 +3371,18 @@ async function init() {
   }
   connectLiveQuotes();
 
-  // Wire Owner independent per-device Demo/Real view buttons (INSTANT cached swap + background sync!)
-  document.querySelectorAll("[data-owner-view]").forEach(btn => {
-    btn.addEventListener("click", async () => {
-      ownerViewMode = btn.dataset.ownerView;
+  // Wire Owner independent per-device Demo/Real single toggle button (INSTANT cached swap!)
+  const ownerToggleBtn = document.getElementById("btnToggleOwnerView");
+  if (ownerToggleBtn) {
+    ownerToggleBtn.addEventListener("click", async () => {
+      const eff = ownerViewMode || ((latestState && latestState.trading_account_mode) || "demo");
+      ownerViewMode = eff === "real" ? "demo" : "real";
       try { localStorage.setItem("tta_owner_view_mode", ownerViewMode); } catch (_) {}
       updateOwnerViewButtons();
       // Pass force=false so server returns warm in-memory Demo/Real cache in <50ms!
       await Promise.all([refreshAccountHeaderFn(false), loadDerivTrades(false)]);
     });
-  });
+  }
   const syncFilterButtons = () => {
     document.querySelectorAll("[data-hrange]").forEach(b => {
       const act = !histDateVal && !histMonthVal && b.dataset.hrange === histRangeFilter;

@@ -1694,3 +1694,65 @@ body.chart-mode .content {
     padding-bottom: env(safe-area-inset-bottom);
   }
 }
+
+/* Single-Toggle Active Account Indicator (Trade Tab & Account & Shield) */
+.active-acc-bar {
+  display: flex;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.active-acc-info {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.active-acc-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.active-acc-dot.demo {
+  background: var(--mt5-blue);
+  box-shadow: 0 0 0 3px rgba(41, 121, 255, 0.2);
+}
+.active-acc-dot.real {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.25);
+}
+.active-acc-label {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text);
+  line-height: 1.2;
+}
+.active-acc-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.active-acc-toggle {
+  font-weight: 700;
+  font-size: 12px;
+  padding: 6px 12px;
+  white-space: nowrap;
+}
+.trading-mode-status-box {
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.trading-mode-status-box.real {
+  border-color: rgba(16, 185, 129, 0.4);
+  background: rgba(16, 185, 129, 0.07);
+}
+.trading-mode-status-box.demo {
+  border-color: rgba(41, 121, 255, 0.28);
+  background: rgba(41, 121, 255, 0.05);
+}
