@@ -23,17 +23,21 @@ class CryptoBox:
     """Fernet AES + HMAC encryption for stored broker tokens & password hashing."""
 
     def __init__(self, encryption_key: str | None = None, session_secret: str | None = None) -> None:
+        is_prod = bool(os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("RAILWAY_PROJECT_ID"))
         raw_key = encryption_key or os.environ.get("ENCRYPTION_KEY", "")
         if not raw_key:
+            if is_prod:
+                raise RuntimeError("ENCRYPTION_KEY must be set in production.")
             # Deterministic dev fallback derived from local machine path if unset in tests
             seed = hashlib.sha256(b"tradeanalyzer-local-dev-key").digest()
             raw_key = base64.urlsafe_b64encode(seed).decode("ascii")
         self._fernet = Fernet(raw_key.encode("ascii"))
-        self._session_secret = (
-            session_secret
-            or os.environ.get("SESSION_SECRET", "")
-            or "tradeanalyzer-dev-session-secret-change-in-prod"
-        ).encode("utf-8")
+        raw_secret = session_secret or os.environ.get("SESSION_SECRET", "")
+        if not raw_secret:
+            if is_prod:
+                raise RuntimeError("SESSION_SECRET must be set in production.")
+            raw_secret = "tradeanalyzer-dev-session-secret-change-in-prod"
+        self._session_secret = raw_secret.encode("utf-8")
 
     def encrypt(self, plaintext: str | None) -> str | None:
         if not plaintext:

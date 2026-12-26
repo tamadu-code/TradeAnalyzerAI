@@ -1,3 +1,12 @@
+function escapeHtml(val) {
+  return String(val == null ? "" : val)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 let allReports = [];
 let currentSymbol = "R_10";
 let currentTf = "M15";
@@ -1409,13 +1418,16 @@ function renderState(state) {
   document.getElementById("inviteCodesList").innerHTML = state.invite_codes.length
     ? state.invite_codes
         .map(c => {
+          const safeCode = escapeHtml(c.code);
+          const safeUsedBy = escapeHtml(c.used_by || "Friend");
+          const safeCreated = escapeHtml(c.created_utc || "");
           const link = `${location.origin}/?invite=${encodeURIComponent(c.code)}`;
           return `<div class="invite-row mono">
             <div>
-              <strong>${c.code}</strong>
-              <span class="badge ${c.used ? "short" : "long"}" style="margin-left:6px;">${c.used ? `USED (${c.used_by || "Friend"})` : "READY"}</span>
+              <strong>${safeCode}</strong>
+              <span class="badge ${c.used ? "short" : "long"}" style="margin-left:6px;">${c.used ? `USED (${safeUsedBy})` : "READY"}</span>
             </div>
-            ${c.used ? `<span class="muted">${c.created_utc}</span>` : `<button type="button" class="pill" onclick="copyInviteLink('${link}', this)">Copy Link</button>`}
+            ${c.used ? `<span class="muted">${safeCreated}</span>` : `<button type="button" class="pill" onclick="copyInviteLink('${escapeHtml(link)}', this)">Copy Link</button>`}
           </div>`;
         })
         .join("")
@@ -1457,17 +1469,21 @@ function renderState(state) {
     ? state.members
         .map(m => {
           const isPro = Boolean(m.is_pro);
-          const planLbl = m.pro_label || (isPro ? "Pro" : "Free");
+          const planLbl = escapeHtml(m.pro_label || (isPro ? "Pro" : "Free"));
+          const safeName = escapeHtml(m.name || "Member");
+          const safeAcc = escapeHtml(m.deriv_account_id || m.email || "");
+          const safeMode = escapeHtml((m.account_mode || "demo").toUpperCase());
+          const safeId = escapeHtml(m.id || "");
           return `<div class="member-row">
           <div>
-            <strong>${m.name}</strong> <span class="badge ${isPro ? "long" : "status"}" style="margin-left:4px;">${planLbl}</span>
-            <div class="muted mono" style="font-size:11.5px;">${m.deriv_account_id || m.email} · ${(m.account_mode || "demo").toUpperCase()} · $${Number(m.deriv_balance || 0).toFixed(2)}</div>
+            <strong>${safeName}</strong> <span class="badge ${isPro ? "long" : "status"}" style="margin-left:4px;">${planLbl}</span>
+            <div class="muted mono" style="font-size:11.5px;">${safeAcc} · ${safeMode} · $${Number(m.deriv_balance || 0).toFixed(2)}</div>
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
-            <button type="button" class="pill" onclick="setMemberPlan('${m.id}','free',null)" style="${!isPro ? "opacity:0.55;" : ""}">Free</button>
-            <button type="button" class="pill" onclick="setMemberPlan('${m.id}','pro',30)">+30d Pro</button>
-            <button type="button" class="pill" onclick="setMemberPlan('${m.id}','pro',null)">Lifetime</button>
-            <button type="button" class="pill" onclick="toggleMember('${m.id}')">${m.active ? "Pause" : "Resume"}</button>
+            <button type="button" class="pill" onclick="setMemberPlan('${safeId}','free',null)" style="${!isPro ? "opacity:0.55;" : ""}">Free</button>
+            <button type="button" class="pill" onclick="setMemberPlan('${safeId}','pro',30)">+30d Pro</button>
+            <button type="button" class="pill" onclick="setMemberPlan('${safeId}','pro',null)">Lifetime</button>
+            <button type="button" class="pill" onclick="toggleMember('${safeId}')">${m.active ? "Pause" : "Resume"}</button>
           </div>
         </div>`;
         })
@@ -1707,7 +1723,7 @@ async function loadDerivTrades(forceRefresh = false) {
 
     renderClosedHistoryList();
   } catch (e) {
-    document.getElementById("openTradesList").innerHTML = `<div class="mt5-empty-row">Unable to load trades: ${e.message}</div>`;
+    document.getElementById("openTradesList").innerHTML = `<div class="mt5-empty-row">Unable to load trades: ${escapeHtml(e.message)}</div>`;
   }
 }
 
@@ -2027,7 +2043,7 @@ async function loadLearningReport() {
           </div>`).join("")
       : `<div class="mt5-empty-row">No autonomous adjustments logged yet.</div>`;
   } catch (e) {
-    document.getElementById("workingList").innerHTML = `<div class="mt5-empty-row">Error loading report: ${e.message}</div>`;
+    document.getElementById("workingList").innerHTML = `<div class="mt5-empty-row">Error loading report: ${escapeHtml(e.message)}</div>`;
   }
 }
 

@@ -2228,10 +2228,15 @@ async def lifespan(_app: FastAPI):
         await REAL_EXECUTOR.close()
 
 
+_IS_PROD_ENV = bool(os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("RAILWAY_PROJECT_ID"))
+
 app = FastAPI(
     title="TradeAnalyzerAI — L.S.F. Command Center API",
     version="0.3.0",
     lifespan=lifespan,
+    docs_url=None if _IS_PROD_ENV else "/docs",
+    redoc_url=None if _IS_PROD_ENV else "/redoc",
+    openapi_url=None if _IS_PROD_ENV else "/openapi.json",
 )
 
 def _build_allowed_cors_origins() -> list[str]:
@@ -2267,6 +2272,18 @@ async def _security_headers_middleware(request: Request, call_next):
     resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    resp.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com data:; "
+        "img-src 'self' data: https:; "
+        "connect-src 'self' wss: https:; "
+        "frame-ancestors 'self'; "
+        "base-uri 'self'; "
+        "object-src 'none'",
+    )
     proto = request.headers.get("x-forwarded-proto", request.url.scheme)
     if proto == "https":
         resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
@@ -2345,12 +2362,12 @@ class _RuntimeState:
         self.invite_codes = []
 
     def save_vault(self) -> None:
+        # Legacy JSON vault never persists plaintext member_secrets (encrypted SQLite AuthStore is authoritative).
         VAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
         VAULT_PATH.write_text(
             json.dumps(
                 {
                     "members": self.members,
-                    "member_secrets": self.member_secrets,
                     "invite_codes": self.invite_codes,
                 },
                 indent=2,
@@ -5107,9 +5124,40 @@ GRANULARITY_MAP: dict[str, int] = {
 }
 
 
+_WS_IP_COUNTS: dict[str, int] = {}
+_WS_MAX_PER_IP = 15
+
+
+def _ws_client_ip(ws: WebSocket) -> str:
+    xff = ws.headers.get("x-forwarded-for", "")
+    if xff:
+        return xff.split(",")[0].strip()
+    return (ws.client.host if ws.client else "unknown") or "unknown"
+
+
+def _ws_acquire_ip(ip: str) -> bool:
+    cur = _WS_IP_COUNTS.get(ip, 0)
+    if cur >= _WS_MAX_PER_IP:
+        return False
+    _WS_IP_COUNTS[ip] = cur + 1
+    return True
+
+
+def _ws_release_ip(ip: str) -> None:
+    cur = _WS_IP_COUNTS.get(ip, 0)
+    if cur <= 1:
+        _WS_IP_COUNTS.pop(ip, None)
+    else:
+        _WS_IP_COUNTS[ip] = cur - 1
+
+
 @app.websocket("/ws/quotes")
 async def live_quotes_stream(websocket: WebSocket) -> None:
     """Push 1-second live Bid/Ask prices for all active markets directly from DerivStreamHub RAM."""
+    ip = _ws_client_ip(websocket)
+    if not _ws_acquire_ip(ip):
+        await websocket.close(code=1008, reason="Too many concurrent connections")
+        return
     await websocket.accept()
     last_sent: dict[str, float] = {}
     try:
@@ -5129,6 +5177,8 @@ async def live_quotes_stream(websocket: WebSocket) -> None:
         return
     except Exception:
         return
+    finally:
+        _ws_release_ip(ip)
 
 
 @app.websocket("/ws/live/{symbol}")
@@ -5139,6 +5189,10 @@ async def live_candle_stream(websocket: WebSocket, symbol: str, timeframe: str =
     `DerivStreamHub` (zero extra Deriv WebSockets -> zero HTTP 429s, instant load!).
     Falls back to a direct Deriv WS only for M1 or unlisted symbols.
     """
+    ip = _ws_client_ip(websocket)
+    if not _ws_acquire_ip(ip):
+        await websocket.close(code=1008, reason="Too many concurrent connections")
+        return
     await websocket.accept()
     tf_up = timeframe.upper()
 
@@ -5185,6 +5239,7 @@ async def live_candle_stream(websocket: WebSocket, symbol: str, timeframe: str =
                 pass
         finally:
             STREAM_HUB.unsubscribe_chart(symbol, entry)
+            _ws_release_ip(ip)
         return
 
     granularity = GRANULARITY_MAP.get(tf_up, 300)
@@ -5280,6 +5335,8 @@ async def live_candle_stream(websocket: WebSocket, symbol: str, timeframe: str =
             await websocket.send_json({"type": "error", "message": str(exc)})
         except Exception:
             pass
+    finally:
+        _ws_release_ip(ip)
 
 
 if WEB_DIR.exists():
