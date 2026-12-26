@@ -1,8 +1,11 @@
 package com.tradeanalyzer.app
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -50,6 +53,8 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -120,11 +126,62 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
     val state by vm.ui.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     var currentTab by rememberSaveable { mutableStateOf(Mt5Tab.QUOTES) }
+    val tabHistory = remember { mutableStateListOf<Mt5Tab>() }
     var showSafetyScreen by rememberSaveable { mutableStateOf(false) }
+    var lastBackPressMs by remember { mutableLongStateOf(0L) }
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+
+    fun navigateToTab(target: Mt5Tab) {
+        showSafetyScreen = false
+        if (target != currentTab) {
+            if (tabHistory.lastOrNull() != currentTab) {
+                tabHistory.add(currentTab)
+                if (tabHistory.size > 15) tabHistory.removeAt(0)
+            }
+            currentTab = target
+        }
+    }
+
+    // Native Android Back Button:
+    // 1. Close drawer if open
+    // 2. Return from sub-screens with back navigation (e.g. Manage Accounts & Safety)
+    // 3. Step back through previous tabs
+    // 4. On root screen, require double-press within 2 seconds to exit the app
+    BackHandler(enabled = true) {
+        if (state.authenticated) {
+            when {
+                drawerState.isOpen -> scope.launch { drawerState.close() }
+                showSafetyScreen -> showSafetyScreen = false
+                tabHistory.isNotEmpty() -> {
+                    currentTab = tabHistory.removeAt(tabHistory.lastIndex)
+                }
+                currentTab != Mt5Tab.QUOTES -> {
+                    currentTab = Mt5Tab.QUOTES
+                }
+                else -> {
+                    val now = System.currentTimeMillis()
+                    if (now - lastBackPressMs <= 2000L) {
+                        (context as? Activity)?.finish()
+                    } else {
+                        lastBackPressMs = now
+                        Toast.makeText(context, "Press back again to exit", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        } else {
+            val now = System.currentTimeMillis()
+            if (now - lastBackPressMs <= 2000L) {
+                (context as? Activity)?.finish()
+            } else {
+                lastBackPressMs = now
+                Toast.makeText(context, "Press back again to exit", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     LaunchedEffect(state.bannerMessage) {
         val msg = state.bannerMessage
@@ -241,8 +298,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                     label = tab.label,
                                     selected = selected,
                                     onClick = {
-                                        showSafetyScreen = false
-                                        currentTab = tab
+                                        navigateToTab(tab)
                                         scope.launch { drawerState.close() }
                                     },
                                 )
@@ -308,7 +364,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                         val selected = currentTab == tab
                                         NavigationBarItem(
                                             selected = selected,
-                                            onClick = { currentTab = tab },
+                                            onClick = { navigateToTab(tab) },
                                             icon = {
                                                 Icon(
                                                     imageVector = tab.icon,
@@ -406,7 +462,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                         onRefresh = { vm.refreshDashboard(forceRefresh = true) },
                                         onSelectSymbolForChart = { sym ->
                                             vm.selectSymbol(sym)
-                                            currentTab = Mt5Tab.CHART
+                                            navigateToTab(Mt5Tab.CHART)
                                         },
                                     )
                                     Mt5Tab.CHART -> ChartScreen(
@@ -415,7 +471,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                         onSelectSymbol = vm::selectSymbol,
                                         onSelectTimeframe = vm::selectTimeframe,
                                         onRefresh = { vm.refreshDashboard(forceRefresh = true) },
-                                        onOpenTradeTab = { currentTab = Mt5Tab.TRADE },
+                                        onOpenTradeTab = { navigateToTab(Mt5Tab.TRADE) },
                                     )
                                     Mt5Tab.TRADE -> TradeScreen(
                                         state = state,
@@ -429,7 +485,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                         onResetPracticeWallet = vm::resetPracticeWallet,
                                         onOpenChart = { sym ->
                                             vm.selectSymbol(sym)
-                                            currentTab = Mt5Tab.CHART
+                                            navigateToTab(Mt5Tab.CHART)
                                         },
                                     )
                                     Mt5Tab.HISTORY -> HistoryScreen(

@@ -31,7 +31,7 @@ let showMacd = false;
 let webIndManualOverride = false;
 let lastWebAutoStratKey = "";
 let currentUser = null;
-let currentThemePref = localStorage.getItem("tta_theme") || "auto";
+let currentThemePref = "auto";
 
 const QUOTES_CATALOG = [
   { symbol: "R_10", code: "Vol 10", desc: "Volatility 10 Index", spread: 0.15, dec: 3 },
@@ -89,8 +89,7 @@ function friendlySymbol(sym) {
   return FRIENDLY_SYMBOLS[sym] || sym;
 }
 
-function resolveEffectiveTheme(pref = currentThemePref) {
-  if (pref === "light" || pref === "dark") return pref;
+function resolveEffectiveTheme() {
   return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
@@ -120,16 +119,13 @@ function applyChartTheme() {
   }
 }
 
-function applyTheme(pref) {
-  currentThemePref = pref || "auto";
-  localStorage.setItem("tta_theme", currentThemePref);
-  const eff = resolveEffectiveTheme(currentThemePref);
+function applyTheme() {
+  currentThemePref = "auto";
+  try { localStorage.removeItem("tta_theme"); } catch (_) {}
+  const eff = resolveEffectiveTheme();
   document.documentElement.setAttribute("data-theme", eff);
   const meta = document.getElementById("metaThemeColor");
   if (meta) meta.setAttribute("content", eff === "light" ? "#FFFFFF" : "#131722");
-  document.querySelectorAll("[data-theme-switcher] .theme-btn").forEach(btn => {
-    btn.classList.toggle("active", btn.dataset.themeVal === currentThemePref);
-  });
   applyChartTheme();
 }
 
@@ -2432,14 +2428,11 @@ async function init() {
     }
   });
 
-  // Theme switcher
-  applyTheme(currentThemePref);
-  document.querySelectorAll("[data-theme-switcher] .theme-btn").forEach(btn => {
-    btn.addEventListener("click", () => applyTheme(btn.dataset.themeVal));
-  });
+  // Theme always follows device Light/Dark settings automatically (matches Android APK)
+  applyTheme();
   if (window.matchMedia) {
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-      if (currentThemePref === "auto") applyTheme("auto");
+      applyTheme();
     });
   }
 

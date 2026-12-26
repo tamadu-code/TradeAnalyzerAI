@@ -16,17 +16,16 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <script>
     (function(){
-      var pref = localStorage.getItem("tta_theme") || "auto";
-      var dark = pref === "dark" || (pref === "auto" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
       document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
     })();
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261226a" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261226b" />
   <script src="/static/vendor/lightweight-charts.js"></script>
-  <script src="/static/indicators.js?v=20261226a"></script>
+  <script src="/static/indicators.js?v=20261226b"></script>
 </head>
 <body>
   <!-- Auth & 1-Click Friend Onboarding Overlay -->
@@ -37,13 +36,8 @@
           <div class="brand-mark"><img src="/static/favicon.svg" alt="TradeAnalyzerAI" /></div>
           <div>
             <div class="drawer-user-name">TradeAnalyzerAI</div>
-            <div class="drawer-account-sub">Autonomous Trading Terminal · MT5 Style</div>
+            <div class="drawer-account-sub">Autonomous Trading Terminal · Tamoruk Technologies Ltd</div>
           </div>
-        </div>
-        <div class="theme-switch" data-theme-switcher style="width:auto;">
-          <button type="button" class="theme-btn" data-theme-val="auto">Auto</button>
-          <button type="button" class="theme-btn" data-theme-val="light">Light</button>
-          <button type="button" class="theme-btn" data-theme-val="dark">Dark</button>
         </div>
       </div>
 
@@ -188,11 +182,6 @@
         <div class="ws-pill" id="wsStatusPill">
           <span class="dot"></span>
           <span>Deriv Feed · Ready</span>
-        </div>
-        <div class="theme-switch" data-theme-switcher title="Choose App Theme">
-          <button type="button" class="theme-btn" data-theme-val="auto">Auto</button>
-          <button type="button" class="theme-btn" data-theme-val="light">Light</button>
-          <button type="button" class="theme-btn" data-theme-val="dark">Dark</button>
         </div>
         <button type="button" class="btn-logout" id="logoutBtn" style="display:none;">Sign Out</button>
       </div>
@@ -938,18 +927,6 @@
               </div>
             </div>
 
-            <div id="ownerThemeSection">
-              <div class="mt5-section-bar"><span>Appearance / Theme</span></div>
-              <div style="padding:12px 16px;border-bottom:1px solid var(--border);">
-                <div class="card-sub" style="margin-bottom:8px;">Switch between Auto (device theme), Light, or Dark mode.</div>
-                <div class="theme-switcher" data-theme-switcher style="max-width:280px;">
-                  <button type="button" class="theme-btn" data-theme-val="auto">Auto</button>
-                  <button type="button" class="theme-btn" data-theme-val="light">Light</button>
-                  <button type="button" class="theme-btn" data-theme-val="dark">Dark</button>
-                </div>
-              </div>
-            </div>
-
             <div style="padding:14px 16px;">
               <button type="button" class="pill danger" id="safetyLogoutBtn" style="width:100%;padding:10px;">Sign Out</button>
             </div>
@@ -997,6 +974,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261226a"></script>
+  <script src="/static/app.js?v=20261226b"></script>
 </body>
 </html>
