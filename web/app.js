@@ -2234,8 +2234,8 @@ async function init() {
   }
 
   const refreshAll = () => Promise.all([refreshAccountHeaderFn(true), loadDerivTrades(true)]);
-  document.getElementById("refreshTradesBtn").addEventListener("click", refreshAll);
-  document.getElementById("topRefreshBtn").addEventListener("click", refreshAll);
+  document.getElementById("refreshTradesBtn")?.addEventListener("click", refreshAll);
+  document.getElementById("topRefreshBtn")?.addEventListener("click", refreshAll);
 
   document.getElementById("closeAllTradesBtn").addEventListener("click", async e => {
     const btn = e.currentTarget;
