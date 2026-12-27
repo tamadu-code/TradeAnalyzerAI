@@ -1373,15 +1373,29 @@ function renderState(state) {
       : "Auto-Trade ON: the bot enters verified setups automatically with Stop Loss, Take Profit & Profit-Lock.";
   }
 
-  // Show 1-tap Reset Kill-Switch banner ONLY when max drawdown kill-switch is actually tripped
+  // Show 1-tap Unlock Daily Cap / Reset Kill-Switch banner whenever EITHER safety lock is tripped
   const ksBanner = document.getElementById("killSwitchBanner");
+  const ksTitle = document.getElementById("killSwitchBannerTitle");
   const ksDesc = document.getElementById("killSwitchBannerDesc");
+  const ksBtn = document.getElementById("btnResetKillSwitch");
   const ksTripped = Boolean(state.live_risk && state.live_risk.max_dd_killed);
+  const dailyTripped = Boolean(state.live_risk && state.live_risk.daily_locked);
   if (ksBanner) {
-    ksBanner.style.display = ksTripped ? "flex" : "none";
-    if (ksTripped && ksDesc) {
-      const ddVal = Number((state.live_risk && state.live_risk.drawdown_pct) || 0).toFixed(1);
-      ksDesc.textContent = `Maximum drawdown limit was reached (-${ddVal}%) and new trades were automatically paused to protect your remaining balance. Review your history, then tap below to recalibrate your peak balance and resume.`;
+    ksBanner.style.display = (ksTripped || dailyTripped) ? "flex" : "none";
+    if (ksTripped) {
+      if (ksTitle) ksTitle.innerHTML = "&#128680; Account Kill-Switch Triggered";
+      if (ksDesc) {
+        const ddVal = Number((state.live_risk && state.live_risk.drawdown_pct) || 0).toFixed(1);
+        ksDesc.textContent = `Maximum drawdown limit was reached (-${ddVal}%) and new trades were automatically paused to protect your remaining balance. Tap below to recalibrate and resume.`;
+      }
+      if (ksBtn) ksBtn.textContent = "Reset Kill-Switch & Resume Trading";
+    } else if (dailyTripped) {
+      if (ksTitle) ksTitle.innerHTML = "&#128737; Daily Loss Cap Triggered";
+      if (ksDesc) {
+        const dlVal = Number((state.live_risk && state.live_risk.daily_loss_pct) || 0).toFixed(1);
+        ksDesc.textContent = `Today's daily loss cap (-${dlVal}%) paused new trades until 1:00 AM WAT. Tap below if you want to unlock today's Daily Cap and resume immediately.`;
+      }
+      if (ksBtn) ksBtn.textContent = "Unlock Daily Cap & Resume Trading";
     }
   }
 
@@ -3355,29 +3369,42 @@ async function init() {
     });
   }
 
+  const doResetRiskLocks = async (btnEl, fbEl, defaultLbl) => {
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = "Unlocking...";
+    }
+    try {
+      await api("/api/me/risk/reset-kill-switch", { method: "POST" });
+      if (fbEl) {
+        fbEl.className = "card-sub mt5-pos";
+        fbEl.textContent = "Daily Cap & Kill-Switch unlocked! Trading resumed cleanly.";
+      }
+      renderState(await api("/api/state"));
+      await refreshAll();
+    } catch (err) {
+      if (fbEl) {
+        fbEl.className = "card-sub mt5-neg";
+        fbEl.textContent = "Could not unlock safety shield: " + extractApiError(err);
+      }
+    } finally {
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = defaultLbl;
+      }
+    }
+  };
+
   const resetKsBtn = document.getElementById("btnResetKillSwitch");
   if (resetKsBtn) {
-    resetKsBtn.addEventListener("click", async () => {
-      const fb = document.getElementById("killSwitchFeedback");
-      resetKsBtn.disabled = true;
-      resetKsBtn.textContent = "Resetting...";
-      try {
-        await api("/api/me/risk/reset-kill-switch", { method: "POST" });
-        if (fb) {
-          fb.className = "card-sub mt5-pos";
-          fb.textContent = "Kill-Switch reset! Peak balance recalibrated and trading resumed.";
-        }
-        renderState(await api("/api/state"));
-        await refreshAll();
-      } catch (err) {
-        if (fb) {
-          fb.className = "card-sub mt5-neg";
-          fb.textContent = "Could not reset Kill-Switch: " + extractApiError(err);
-        }
-      } finally {
-        resetKsBtn.disabled = false;
-        resetKsBtn.textContent = "Reset Kill-Switch & Resume Trading";
-      }
+    resetKsBtn.addEventListener("click", () => {
+      doResetRiskLocks(resetKsBtn, document.getElementById("killSwitchFeedback"), "Unlock Daily Cap / Reset Kill-Switch");
+    });
+  }
+  const permUnlockBtn = document.getElementById("btnUnlockShieldPerm");
+  if (permUnlockBtn) {
+    permUnlockBtn.addEventListener("click", () => {
+      doResetRiskLocks(permUnlockBtn, document.getElementById("permUnlockFeedback"), "Unlock Daily Cap / Reset Kill-Switch");
     });
   }
 

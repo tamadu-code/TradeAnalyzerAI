@@ -748,7 +748,7 @@
           <div class="sub-pane active" id="spane-risk">
             <div id="killSwitchBanner" style="display:none;margin:12px 14px 4px;padding:14px 16px;border-radius:10px;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.45);flex-direction:column;gap:8px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                <strong style="font-size:13.5px;color:#ef4444;">&#128680; Account Kill-Switch Triggered</strong>
+                <strong id="killSwitchBannerTitle" style="font-size:13.5px;color:#ef4444;">&#128680; Account Kill-Switch Triggered</strong>
                 <span class="badge short">TRADING PAUSED</span>
               </div>
               <div class="card-sub" id="killSwitchBannerDesc" style="margin-top:0;color:var(--text);">Your maximum drawdown limit was reached and new trades were automatically paused to protect your remaining balance.</div>
@@ -854,7 +854,9 @@
             <div class="mt5-section-bar">
               <span>Emergency Control</span>
             </div>
-            <div style="padding:12px 16px;border-bottom:1px solid var(--border);">
+            <div style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+              <button type="button" class="pill" id="btnUnlockShieldPerm" style="width:100%;padding:10px 14px;font-weight:700;font-size:12.5px;">Unlock Daily Cap / Reset Kill-Switch</button>
+              <div id="permUnlockFeedback" class="card-sub" style="margin-top:0;"></div>
               <button class="kill-btn full" id="killSwitchBtn2">EMERGENCY STOP ALL TRADING</button>
             </div>
           </div>
@@ -1143,6 +1145,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261227e"></script>
+  <script src="/static/app.js?v=20261227f"></script>
 </body>
 </html>
