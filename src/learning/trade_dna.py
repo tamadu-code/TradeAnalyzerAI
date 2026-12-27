@@ -583,24 +583,57 @@ class TradeDNARecorder:
         return resolved_events
 
     def compute_post_exit_summary(self) -> dict[str, Any]:
-        """Summarize how early Trailing Stop / Momentum Guard exits performed after closing."""
+        """Summarize how early Trailing Stop / Momentum Guard exits performed after closing (global + per market)."""
         watching = 0
         good_saves = 0
         closed_too_early = 0
         stalled = 0
+        per_sym: dict[str, dict[str, int]] = {}
         for rec in self.records.values():
             pe = rec.get("post_exit")
             if not isinstance(pe, dict):
                 continue
+            sym = str(rec.get("symbol") or "").strip()
+            s_row = per_sym.setdefault(sym, {"watching": 0, "good_saves": 0, "closed_too_early": 0, "stalled": 0}) if sym else None
             v = str(pe.get("verdict") or "WATCHING").upper()
             if v == "GOOD_SAVE":
                 good_saves += 1
+                if s_row is not None:
+                    s_row["good_saves"] += 1
             elif v == "CLOSED_TOO_EARLY":
                 closed_too_early += 1
+                if s_row is not None:
+                    s_row["closed_too_early"] += 1
             elif v == "STALLED_IN_RANGE":
                 stalled += 1
+                if s_row is not None:
+                    s_row["stalled"] += 1
             else:
                 watching += 1
+                if s_row is not None:
+                    s_row["watching"] += 1
+
+        by_symbol: dict[str, dict[str, Any]] = {}
+        for sym, row in per_sym.items():
+            gs = row["good_saves"]
+            ce = row["closed_too_early"]
+            st = row["stalled"]
+            res = gs + ce + st
+            sug: str | None = None
+            reason = ""
+            if res >= 3:
+                if ce >= max(3, int(gs * 1.5)):
+                    sug = "patient"
+                    reason = f"{ce} Closed Too Early vs {gs} Good Saves — Patient mode gives winners more room."
+                elif gs >= max(3, int(ce * 2.0)):
+                    sug = "strict"
+                    reason = f"{gs} Good Saves vs {ce} Closed Too Early — Strict mode locks choppy spikes faster."
+            by_symbol[sym] = {
+                **row,
+                "resolved": res,
+                "suggested_style": sug,
+                "reason": reason,
+            }
 
         resolved = good_saves + closed_too_early + stalled
         if resolved < 3:
@@ -608,7 +641,7 @@ class TradeDNARecorder:
         elif closed_too_early >= max(3, int(good_saves * 1.5)):
             rec_txt = (
                 f"{closed_too_early} early exits later hit full TP vs {good_saves} saves — "
-                "consider widening Break-Even slightly so more winners reach full target."
+                "consider switching Protection Style to Patient so more winners reach full target."
             )
         else:
             rec_txt = (
@@ -621,6 +654,7 @@ class TradeDNARecorder:
             "closed_too_early": closed_too_early,
             "stalled": stalled,
             "recommendation": rec_txt,
+            "by_symbol": by_symbol,
         }
 
     def compute_dna_tweaks(self, min_trades_per_symbol: int = 8) -> dict[str, Any]:

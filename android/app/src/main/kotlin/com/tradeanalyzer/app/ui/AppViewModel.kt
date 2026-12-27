@@ -70,6 +70,7 @@ data class AppUiState(
 
     val members: List<UserProfile> = emptyList(),
     val invites: List<InviteItem> = emptyList(),
+    val protectionStyle: ProtectionStyleConfig = ProtectionStyleConfig(),
     val ownerViewMode: String = "",
     val bannerMessage: String? = null,
 )
@@ -747,6 +748,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             val isOwnerUser = _ui.value.user?.isOwner == true
             if (isOwnerUser) {
+                runCatching { api.getProtectionStyle() }.onSuccess { ps ->
+                    _ui.update { it.copy(protectionStyle = ps) }
+                }
                 runCatching { api.getBotJournal(sym) }.onSuccess { logs ->
                     if (logs.isNotEmpty() || forceRefresh) {
                         _ui.update { it.copy(journal = logs) }
@@ -794,6 +798,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 _ui.update { it.copy(bannerMessage = "Could not update pause state: ${e.message}") }
+            }
+        }
+    }
+
+    fun setProtectionStyle(defaultStyle: String? = null, overrides: Map<String, String>? = null) {
+        viewModelScope.launch {
+            try {
+                api.setProtectionStyle(defaultStyle = defaultStyle, overrides = overrides)
+                val updated = api.getProtectionStyle()
+                val msg = when {
+                    defaultStyle != null -> "Protection Style saved: ${defaultStyle.uppercase()}"
+                    overrides != null && overrides.size == 1 -> {
+                        val (k, v) = overrides.entries.first()
+                        "${PlainEnglish.marketName(k)} set to ${if (v == "default") "Default" else v.uppercase()}"
+                    }
+                    else -> "Protection Style updated."
+                }
+                _ui.update { it.copy(protectionStyle = updated, bannerMessage = msg) }
+            } catch (e: Exception) {
+                _ui.update { it.copy(bannerMessage = e.message ?: "Could not save Protection Style") }
             }
         }
     }

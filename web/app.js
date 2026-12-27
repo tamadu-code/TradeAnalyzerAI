@@ -2853,6 +2853,9 @@ async function init() {
     if (mySettingsForm) {
       mySettingsForm.style.display = hasPro ? "" : "none";
     }
+    if (typeof window._loadProtectionStyle === "function") {
+      window._loadProtectionStyle();
+    }
     const mySettingsFb = document.getElementById("mySettingsFeedback");
     if (mySettingsFb && !hasPro) {
       mySettingsFb.textContent = "Free Practice accounts use safe Balanced defaults (0.5% risk · 1:2 target). Upgrade to Pro to customize risk & profit goals.";
@@ -3360,6 +3363,99 @@ async function init() {
       }
     });
   }
+
+  // Owner-only Protection Style (Strict / Balanced / Patient + Per-Market Overrides)
+  async function loadProtectionStyle() {
+    const card = document.getElementById("ownerProtectionStyleCard");
+    if (!card) return;
+    if (!currentUser || currentUser.role !== "owner") {
+      card.style.display = "none";
+      return;
+    }
+    try {
+      const data = await api("/api/owner/protection-style");
+      card.style.display = "";
+      const defStyle = String(data.default || "balanced").toLowerCase();
+      const badge = document.getElementById("protStyleBadge");
+      if (badge) badge.textContent = defStyle.toUpperCase();
+      document.querySelectorAll("#protStyleBtnGroup [data-pstyle]").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.pstyle === defStyle);
+      });
+      const ovs = data.overrides || {};
+      const ovCount = Object.keys(ovs).length;
+      const countEl = document.getElementById("protOverrideCount");
+      if (countEl) countEl.textContent = `(${ovCount} custom)`;
+      const listEl = document.getElementById("protOverridesList");
+      if (listEl) {
+        const mkts = Array.isArray(data.markets) ? data.markets : [];
+        listEl.innerHTML = mkts.map(m => {
+          const curVal = m.override || "default";
+          const sugHtml = m.suggested_style
+            ? `<div style="font-size:11px;color:#10b981;margin-top:2px;">Suggested: <b>${escapeHtml(m.suggested_style.toUpperCase())}</b> — ${escapeHtml(m.suggestion_reason)}</div>`
+            : "";
+          return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);">
+            <div style="min-width:0;flex:1;">
+              <div style="font-size:12.5px;font-weight:700;">${escapeHtml(m.name)}</div>
+              ${sugHtml}
+            </div>
+            <select data-prot-sym="${escapeHtml(m.symbol)}" style="width:128px;font-size:12px;padding:5px 8px;border-radius:6px;background:var(--bg);color:var(--text);border:1px solid var(--border);">
+              <option value="default"${curVal === "default" ? " selected" : ""}>Default (${defStyle})</option>
+              <option value="strict"${curVal === "strict" ? " selected" : ""}>Strict</option>
+              <option value="balanced"${curVal === "balanced" ? " selected" : ""}>Balanced</option>
+              <option value="patient"${curVal === "patient" ? " selected" : ""}>Patient</option>
+            </select>
+          </div>`;
+        }).join("");
+        listEl.querySelectorAll("select[data-prot-sym]").forEach(sel => {
+          sel.addEventListener("change", async () => {
+            const sym = sel.dataset.protSym;
+            const val = sel.value;
+            const fb = document.getElementById("protStyleFeedback");
+            try {
+              await api("/api/owner/protection-style", {
+                method: "POST",
+                body: JSON.stringify({ overrides: { [sym]: val } }),
+              });
+              if (fb) {
+                fb.className = "card-sub mt5-pos";
+                fb.textContent = `${friendlySymbol(sym)} set to ${val === "default" ? "Default" : val.toUpperCase()}.`;
+              }
+              loadProtectionStyle();
+            } catch (err) {
+              if (fb) {
+                fb.className = "card-sub mt5-neg";
+                fb.textContent = "Save failed: " + extractApiError(err);
+              }
+            }
+          });
+        });
+      }
+    } catch { /* ignore if non-owner */ }
+  }
+
+  document.querySelectorAll("#protStyleBtnGroup [data-pstyle]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const style = btn.dataset.pstyle;
+      const fb = document.getElementById("protStyleFeedback");
+      try {
+        await api("/api/owner/protection-style", {
+          method: "POST",
+          body: JSON.stringify({ default: style }),
+        });
+        if (fb) {
+          fb.className = "card-sub mt5-pos";
+          fb.textContent = `Default Protection Style saved: ${style.toUpperCase()}.`;
+        }
+        loadProtectionStyle();
+      } catch (err) {
+        if (fb) {
+          fb.className = "card-sub mt5-neg";
+          fb.textContent = "Could not save Protection Style: " + extractApiError(err);
+        }
+      }
+    });
+  });
+  window._loadProtectionStyle = loadProtectionStyle;
 
   const tmToggleBtnEl = document.getElementById("btnToggleTradingMode");
   if (tmToggleBtnEl) {

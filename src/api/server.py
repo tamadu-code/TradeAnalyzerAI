@@ -1696,43 +1696,109 @@ async def _periodic_autonomous_learning() -> None:
             await asyncio.sleep(300)
 
 
-def compute_adaptive_be_arm_r(target_rr: float = 2.0, balance: float = 1000.0) -> float:
-    """Adaptive Break-Even arming threshold (in R) scaled to Profit Goal & Account Size."""
+VALID_PROTECTION_STYLES = ("strict", "balanced", "patient")
+_PROTECTION_STYLE_CACHE: dict[str, Any] = {"loaded": False, "default": "balanced", "overrides": {}}
+
+
+def _get_protection_style_config(force_reload: bool = False) -> dict[str, Any]:
+    """Return persisted Protection Style config: {'default': 'balanced', 'overrides': {'R_50': 'patient', ...}}."""
+    if not _PROTECTION_STYLE_CACHE["loaded"] or force_reload:
+        default_style = "balanced"
+        overrides: dict[str, str] = {}
+        try:
+            raw = AUTH_STORE.get_setting("protection_style_config", "")
+            if raw:
+                parsed = json.loads(raw)
+                d = str(parsed.get("default") or "balanced").strip().lower()
+                if d in VALID_PROTECTION_STYLES:
+                    default_style = d
+                raw_ov = parsed.get("overrides") or {}
+                if isinstance(raw_ov, dict):
+                    for sym_k, st_v in raw_ov.items():
+                        sv = str(st_v or "").strip().lower()
+                        if sv in VALID_PROTECTION_STYLES and str(sym_k).strip():
+                            overrides[str(sym_k).strip()] = sv
+        except Exception as exc:
+            logger.debug("Protection style config load fallback to balanced: %s", exc)
+        _PROTECTION_STYLE_CACHE["default"] = default_style
+        _PROTECTION_STYLE_CACHE["overrides"] = overrides
+        _PROTECTION_STYLE_CACHE["loaded"] = True
+    return {
+        "default": str(_PROTECTION_STYLE_CACHE["default"]),
+        "overrides": dict(_PROTECTION_STYLE_CACHE["overrides"]),
+    }
+
+
+def _save_protection_style_config(default_style: str, overrides: dict[str, str]) -> dict[str, Any]:
+    d = str(default_style or "balanced").strip().lower()
+    if d not in VALID_PROTECTION_STYLES:
+        d = "balanced"
+    clean_ov: dict[str, str] = {}
+    for sym_k, st_v in (overrides or {}).items():
+        sv = str(st_v or "").strip().lower()
+        if sv in VALID_PROTECTION_STYLES and str(sym_k).strip():
+            clean_ov[str(sym_k).strip()] = sv
+    payload = {"default": d, "overrides": clean_ov}
+    AUTH_STORE.set_setting("protection_style_config", json.dumps(payload))
+    _PROTECTION_STYLE_CACHE["default"] = d
+    _PROTECTION_STYLE_CACHE["overrides"] = dict(clean_ov)
+    _PROTECTION_STYLE_CACHE["loaded"] = True
+    return payload
+
+
+def _protection_style_for_symbol(symbol: str | None = None) -> str:
+    cfg = _get_protection_style_config()
+    if symbol:
+        ov = cfg["overrides"].get(str(symbol).strip())
+        if ov in VALID_PROTECTION_STYLES:
+            return ov
+    return cfg["default"]
+
+
+def compute_adaptive_be_arm_r(target_rr: float = 2.0, balance: float = 1000.0, style: str = "balanced") -> float:
+    """Adaptive Break-Even arming threshold (in R) scaled to Profit Goal, Account Size & Protection Style."""
     rr = max(1.5, min(4.0, float(target_rr or 2.0)))
     is_small = 0.0 < float(balance or 0.0) < 100.0
+    st = str(style or "balanced").strip().lower()
     if rr <= 1.60:
-        return 0.70 if is_small else 0.85
-    if rr <= 2.10:
-        return 0.95 if is_small else 1.15
-    return 1.15 if is_small else 1.40
+        base = 0.70 if is_small else 0.85
+    elif rr <= 2.10:
+        base = 0.95 if is_small else 1.15
+    else:
+        base = 1.15 if is_small else 1.40
+    if st == "strict":
+        return round(max(0.50, base - (0.20 if is_small else 0.30)), 2)
+    if st == "patient":
+        return round(min(rr - 0.25, base + (0.20 if is_small else 0.25)), 2)
+    return base
 
 
 def compute_trailing_floor_r(
     peak_r: float,
     target_rr: float = 2.0,
     balance: float = 1000.0,
+    style: str = "balanced",
 ) -> float | None:
-    """Adaptive Break-Even+ & Trailing Stop scaled to Profit Goal & Account Size.
-
-    Small accounts (< $100) lock Break-Even earlier (+0.70R on 1:1.5, +0.95R on 1:2.0)
-    so winners never reverse into -10% account losses; larger accounts get fuller breathing room.
-    """
+    """Adaptive Break-Even+ & Trailing Stop scaled to Profit Goal, Account Size & Protection Style."""
     rr = max(1.5, min(4.0, float(target_rr or 2.0)))
     is_small = 0.0 < float(balance or 0.0) < 100.0
-    arm_r = compute_adaptive_be_arm_r(rr, balance)
+    st = str(style or "balanced").strip().lower()
+    arm_r = compute_adaptive_be_arm_r(rr, balance, style=st)
     if peak_r < arm_r:
         return None
+    gap_adj = -0.10 if st == "strict" else (0.15 if st == "patient" else 0.0)
+    step_adj = -0.15 if st == "strict" else (0.20 if st == "patient" else 0.0)
     if rr <= 1.60:
-        return 0.10 if peak_r < 1.25 else round(max(0.45, peak_r - 0.35), 2)
+        return 0.10 if peak_r < (1.25 + step_adj) else round(max(0.40, peak_r - (0.35 + gap_adj)), 2)
     if rr <= 2.10:
         lock_base = 0.15 if is_small else 0.20
-        step_r = 1.55 if is_small else 1.65
+        step_r = (1.55 if is_small else 1.65) + step_adj
         if peak_r < step_r:
             return lock_base
-        return round(max(0.80, peak_r - 0.45), 2)
-    if peak_r < 2.00:
+        return round(max(0.75, peak_r - (0.45 + gap_adj)), 2)
+    if peak_r < (2.00 + step_adj):
         return 0.25 if is_small else 0.30
-    return round(max(1.25, peak_r - 0.50), 2)
+    return round(max(1.15, peak_r - (0.50 + gap_adj)), 2)
 
 
 def should_close_failing_momentum(
@@ -1741,18 +1807,20 @@ def should_close_failing_momentum(
     direction: str,
     ind_summary: dict[str, Any] | None,
     target_rr: float = 2.0,
+    style: str = "balanced",
 ) -> tuple[bool, str | None]:
-    """Detect dying momentum late in a winning trade without clipping healthy 1:2 runners early.
-
-    Automatically scales to 70% of the user's chosen Risk-to-Reward target (minimum +1.05R):
-    - On 1:1.5 -> watches once peak >= +1.05R (closes while profit >= +0.50R)
-    - On 1:2.0 -> watches once peak >= +1.40R (closes while profit >= +0.85R)
-    - On 1:3.0 -> watches once peak >= +2.10R (closes while profit >= +1.55R)
-    Requires clear live indicator reversal (4+/5 flipped, SuperTrend + 3/5 flipped, or -0.35R fade with 2+ opposed).
-    """
+    """Detect dying momentum late in a winning trade, respecting Protection Style (Strict/Balanced/Patient)."""
     rr = round(max(1.5, min(4.0, float(target_rr or 2.0))), 2)
-    watch_r = round(max(1.05, rr * 0.70), 2)
-    min_lock_r = round(max(0.50, watch_r - 0.55), 2)
+    st = str(style or "balanced").strip().lower()
+    if st == "strict":
+        watch_r = round(max(0.90, rr * 0.58), 2)
+        min_lock_r = round(max(0.35, watch_r - 0.50), 2)
+    elif st == "patient":
+        watch_r = round(max(1.25, rr * 0.80), 2)
+        min_lock_r = round(max(0.65, watch_r - 0.55), 2)
+    else:
+        watch_r = round(max(1.05, rr * 0.70), 2)
+        min_lock_r = round(max(0.50, watch_r - 0.55), 2)
     if peak_r < watch_r or cur_r < min_lock_r:
         return (False, None)
     if not ind_summary:
@@ -1769,6 +1837,19 @@ def should_close_failing_momentum(
     oppose = int(ind_summary.get("bear_votes", 0) or 0) if dir_u == "LONG" else int(ind_summary.get("bull_votes", 0) or 0)
     st_dir = str(ind_summary.get("supertrend", "")).upper()
     st_opposed = (dir_u == "LONG" and st_dir == "DOWN") or (dir_u == "SHORT" and st_dir == "UP")
+
+    if st == "patient":
+        if oppose >= 4 and st_opposed:
+            return (True, f"Patient Guard: extreme reversal ({oppose}/{total} + SuperTrend flipped against {dir_u})")
+        if cur_r <= (peak_r - 0.45) and oppose >= 3:
+            return (True, f"Patient Guard: profit faded from +{peak_r:.2f}R to +{cur_r:.2f}R ({oppose}/{total} opposed)")
+        return (False, None)
+    if st == "strict":
+        if oppose >= 3:
+            return (True, f"Strict Guard: momentum shifted ({oppose}/{total} live indicators flipped against {dir_u})")
+        if cur_r <= (peak_r - 0.25) and oppose >= 2:
+            return (True, f"Strict Guard: profit faded from +{peak_r:.2f}R to +{cur_r:.2f}R ({oppose}/{total} opposed)")
+        return (False, None)
 
     if oppose >= 4:
         return (True, f"Momentum collapsed ({oppose}/{total} live indicators flipped against {dir_u})")
@@ -1852,12 +1933,14 @@ def _enrich_open_trades_with_trailing(
         cur_r = profit / stake
         peak_r = _effective_peak_r(int(cid), cur_r, stake) if cid is not None else max(0.0, cur_r)
         pos_rr = _position_target_rr(item, eff_default_rr)
-        arm_r = compute_adaptive_be_arm_r(pos_rr, balance)
-        floor_r = compute_trailing_floor_r(peak_r, target_rr=pos_rr, balance=balance)
+        sym_style = _protection_style_for_symbol(str(item.get("symbol") or ""))
+        arm_r = compute_adaptive_be_arm_r(pos_rr, balance, style=sym_style)
+        floor_r = compute_trailing_floor_r(peak_r, target_rr=pos_rr, balance=balance, style=sym_style)
         watch_r = round(max(1.05, pos_rr * 0.70), 2)
         floor_usd = round(floor_r * stake, 2) if floor_r is not None else None
         item["trailing_active"] = floor_r is not None
         item["trailing_arm_r"] = arm_r
+        item["protection_style"] = sym_style
         item["momentum_guard_r"] = watch_r
         item["momentum_guard_active"] = peak_r >= watch_r
         item["trailing_peak_usd"] = round(peak_r * stake, 2)
@@ -1869,37 +1952,39 @@ def _enrich_open_trades_with_trailing(
 
 
 def evaluate_time_decay_harvest(
-    age_sec: float, cur_r: float, peak_r: float, balance: float = 1000.0
+    age_sec: float, cur_r: float, peak_r: float, balance: float = 1000.0, style: str = "balanced"
 ) -> tuple[bool, float | None, str]:
-    """Adaptive Time-Decay Profit Harvester (scales automatically by Account Size).
+    """Adaptive Time-Decay Profit Harvester (scales by Account Size & Protection Style).
 
-    Small accounts (< $100, e.g. $10-$50):
-    - 6h+ open & green (+0.10R+): close & bank stale winner.
-    - 4h+ open & solid profit (+0.25R+): close & bank profit.
-    - 2.5h+ open & peaked +0.40R+: lock +0.15R profit floor.
-
-    Standard/large accounts ($100+):
-    - 8h+ open & green (+0.10R+): close & bank stale winner.
-    - 6h+ open & solid profit (+0.35R+): close & bank profit.
-    - 4h+ open & peaked +0.50R+: lock +0.25R profit floor.
+    Balanced (default):
+    - Small (<$100): 6h+ @ +0.10R close, 4h+ @ +0.25R close, 2.5h+ peak +0.40R -> +0.15R floor.
+    - Standard ($100+): 8h+ @ +0.10R close, 6h+ @ +0.35R close, 4h+ peak +0.50R -> +0.25R floor.
+    Strict: ~25-33% sooner (4h/6h). Patient: ~50% longer breathing room (8h/12h).
     """
     if age_sec <= 0:
         return False, None, ""
     is_small = 0.0 < float(balance or 0.0) < 100.0
+    st = str(style or "balanced").strip().lower()
     if is_small:
-        if age_sec >= 6 * 3600 and cur_r >= 0.10:
-            return True, None, f"Open {age_sec / 3600:.1f}h (small-acct) · banked stale winner (+{cur_r:.2f}R)"
-        if age_sec >= 4 * 3600 and cur_r >= 0.25:
-            return True, None, f"Open {age_sec / 3600:.1f}h (small-acct) · banked profit (+{cur_r:.2f}R)"
-        if age_sec >= 2.5 * 3600 and peak_r >= 0.40:
-            return False, 0.15, f"Open {age_sec / 3600:.1f}h (small-acct) · locked +0.15R profit floor"
+        h_stale = 4.0 if st == "strict" else (8.0 if st == "patient" else 6.0)
+        h_solid = 3.0 if st == "strict" else (6.0 if st == "patient" else 4.0)
+        h_floor = 2.0 if st == "strict" else (4.0 if st == "patient" else 2.5)
+        if age_sec >= h_stale * 3600 and cur_r >= 0.10:
+            return True, None, f"Open {age_sec / 3600:.1f}h ({st}, small-acct) · banked stale winner (+{cur_r:.2f}R)"
+        if age_sec >= h_solid * 3600 and cur_r >= 0.25:
+            return True, None, f"Open {age_sec / 3600:.1f}h ({st}, small-acct) · banked profit (+{cur_r:.2f}R)"
+        if age_sec >= h_floor * 3600 and peak_r >= 0.40:
+            return False, 0.15, f"Open {age_sec / 3600:.1f}h ({st}, small-acct) · locked +0.15R profit floor"
         return False, None, ""
-    if age_sec >= 8 * 3600 and cur_r >= 0.10:
-        return True, None, f"Open {age_sec / 3600:.1f}h · banked stale winner (+{cur_r:.2f}R)"
-    if age_sec >= 6 * 3600 and cur_r >= 0.35:
-        return True, None, f"Open {age_sec / 3600:.1f}h · banked multi-hour profit (+{cur_r:.2f}R)"
-    if age_sec >= 4 * 3600 and peak_r >= 0.50:
-        return False, 0.25, f"Open {age_sec / 3600:.1f}h · locked +0.25R profit floor"
+    h_stale = 6.0 if st == "strict" else (12.0 if st == "patient" else 8.0)
+    h_solid = 4.0 if st == "strict" else (9.0 if st == "patient" else 6.0)
+    h_floor = 3.0 if st == "strict" else (6.0 if st == "patient" else 4.0)
+    if age_sec >= h_stale * 3600 and cur_r >= 0.10:
+        return True, None, f"Open {age_sec / 3600:.1f}h ({st}) · banked stale winner (+{cur_r:.2f}R)"
+    if age_sec >= h_solid * 3600 and cur_r >= 0.35:
+        return True, None, f"Open {age_sec / 3600:.1f}h ({st}) · banked multi-hour profit (+{cur_r:.2f}R)"
+    if age_sec >= h_floor * 3600 and peak_r >= 0.50:
+        return False, 0.25, f"Open {age_sec / 3600:.1f}h ({st}) · locked +0.25R profit floor"
     return False, None, ""
 
 
@@ -1946,16 +2031,21 @@ async def _evaluate_and_protect_open_trades(
         purchase_ep = int(tr.get("purchase_time") or 0)
         age_sec = max(0.0, time.time() - purchase_ep) if purchase_ep > 0 else 0.0
         pos_rr = _position_target_rr(tr, default_rr)
-        time_close, time_floor_r, time_reason = evaluate_time_decay_harvest(age_sec, cur_r, peak_r, balance=balance)
+        sym_style = _protection_style_for_symbol(sym)
+        time_close, time_floor_r, time_reason = evaluate_time_decay_harvest(
+            age_sec, cur_r, peak_r, balance=balance, style=sym_style
+        )
 
-        floor_r = compute_trailing_floor_r(peak_r, target_rr=pos_rr, balance=balance)
+        floor_r = compute_trailing_floor_r(peak_r, target_rr=pos_rr, balance=balance, style=sym_style)
         if time_floor_r is not None:
             floor_r = max(floor_r, time_floor_r) if floor_r is not None else time_floor_r
         if track_dna:
             LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=(floor_r is not None))
 
         ind_summary = sc.get_indicator_summary() if sc is not None else None
-        mom_close, mom_reason = should_close_failing_momentum(cur_r, peak_r, direction, ind_summary, target_rr=pos_rr)
+        mom_close, mom_reason = should_close_failing_momentum(
+            cur_r, peak_r, direction, ind_summary, target_rr=pos_rr, style=sym_style
+        )
 
         if time_close and tr.get("is_valid_to_sell", True):
             try:
@@ -4407,6 +4497,69 @@ def reset_my_kill_switch(request: Request) -> dict[str, Any]:
         "cleared": cleared,
         "message": "Kill-Switch reset. Peak balance recalibrated and trading resumed.",
     }
+
+
+class ProtectionStyleRequest(BaseModel):
+    default: str | None = Field(default=None, description="strict | balanced | patient")
+    overrides: dict[str, str] | None = Field(default=None, description="Map of symbol -> strict|balanced|patient|default")
+
+
+@app.get("/api/owner/protection-style")
+def get_owner_protection_style(request: Request) -> dict[str, Any]:
+    """Return Owner's global Protection Style, per-market overrides, and Trade DNA per-market suggestions."""
+    _require_owner(request)
+    cfg = _get_protection_style_config()
+    post_exit = LEARNER.dna_recorder.compute_post_exit_summary()
+    by_sym = post_exit.get("by_symbol") or {}
+    markets = []
+    for sym in LIVE_SYMBOL_PROFILES.keys():
+        pe = by_sym.get(sym) or {}
+        markets.append(
+            {
+                "symbol": sym,
+                "name": friendly_symbol(sym),
+                "effective_style": _protection_style_for_symbol(sym),
+                "override": cfg["overrides"].get(sym),
+                "good_saves": int(pe.get("good_saves", 0) or 0),
+                "closed_too_early": int(pe.get("closed_too_early", 0) or 0),
+                "suggested_style": pe.get("suggested_style"),
+                "suggestion_reason": str(pe.get("reason") or ""),
+            }
+        )
+    return {
+        "default": cfg["default"],
+        "overrides": cfg["overrides"],
+        "markets": markets,
+        "global_recommendation": post_exit.get("recommendation", ""),
+    }
+
+
+@app.post("/api/owner/protection-style")
+def set_owner_protection_style(req: ProtectionStyleRequest, request: Request) -> dict[str, Any]:
+    """Persist Owner's global Protection Style (strict/balanced/patient) and per-market overrides."""
+    _require_owner(request)
+    cur = _get_protection_style_config()
+    new_default = cur["default"]
+    if req.default is not None:
+        d = str(req.default).strip().lower()
+        if d not in VALID_PROTECTION_STYLES:
+            raise HTTPException(status_code=400, detail="Protection style must be strict, balanced, or patient.")
+        new_default = d
+    new_overrides = dict(cur["overrides"])
+    if req.overrides is not None:
+        for sym_k, st_v in req.overrides.items():
+            sym_clean = str(sym_k).strip()
+            sv = str(st_v or "").strip().lower()
+            if not sym_clean:
+                continue
+            if sv in ("", "default", "auto", "none"):
+                new_overrides.pop(sym_clean, None)
+            elif sv in VALID_PROTECTION_STYLES:
+                new_overrides[sym_clean] = sv
+            else:
+                raise HTTPException(status_code=400, detail=f"Invalid style '{st_v}' for {sym_clean}.")
+    saved = _save_protection_style_config(new_default, new_overrides)
+    return {"ok": True, **saved}
 
 
 @app.post("/api/trading/account-mode")

@@ -457,3 +457,21 @@ object PlainEnglish {
         }
     }
 }
+
+data class ProtectionStyleMarket(
+    val symbol: String,
+    val name: String,
+    val effectiveStyle: String = "balanced",
+    val overrideStyle: String? = null,
+    val goodSaves: Int = 0,
+    val closedTooEarly: Int = 0,
+    val suggestedStyle: String? = null,
+    val suggestionReason: String = "",
+)
+
+data class ProtectionStyleConfig(
+    val defaultStyle: String = "balanced",
+    val overrides: Map<String, String> = emptyMap(),
+    val markets: List<ProtectionStyleMarket> = emptyList(),
+    val globalRecommendation: String = "",
+)

@@ -72,6 +72,7 @@ fun SafetyScreen(
     state: AppUiState,
     onSetTheme: (ThemeMode) -> Unit,
     onSaveSettings: (riskPct: Double, riskMode: String, riskUsd: Double, targetRr: Double, telegramChatId: String) -> Unit,
+    onSetProtectionStyle: (defaultStyle: String?, overrides: Map<String, String>?) -> Unit = { _, _ -> },
     onSwitchTradingAccountMode: (mode: String, confirmReal: Boolean) -> Unit,
     onSetRegistrationMode: (openSignup: Boolean, derivSignupUrl: String?) -> Unit = { _, _ -> },
     onSetMemberPlan: (memberId: String, plan: String, days: Int?) -> Unit = { _, _, _ -> },
@@ -108,6 +109,7 @@ fun SafetyScreen(
     var telegramId by remember(user?.telegramChatId) { mutableStateOf(user?.telegramChatId ?: "") }
     var brokerMode by remember(user?.accountMode) { mutableStateOf(if (user?.accountMode == "real") "real" else "demo") }
     var showDerivRelink by remember { mutableStateOf(false) }
+    var showProtOverrides by remember { mutableStateOf(false) }
     var showManualToken by remember { mutableStateOf(false) }
     var showManualTgId by remember { mutableStateOf(false) }
     var showConfirmRealDialog by remember { mutableStateOf(false) }
@@ -613,6 +615,179 @@ fun SafetyScreen(
                             }
                         }
                         HorizontalDivider(color = c.border, thickness = 1.dp)
+                    }
+
+                    // Owner-only Profit Protection Style (Strict / Balanced / Patient + Per-Market Overrides)
+                    if (isOwner) {
+                        item {
+                            val ps = state.protectionStyle
+                            val defStyle = ps.defaultStyle.lowercase()
+                            Mt5SectionBar(
+                                title = "Profit Protection Style",
+                                trailing = { Mt5TagPill(text = defStyle.uppercase(), color = c.mt5Blue) },
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = "Controls how fast Break-Even, Trailing Stop, Momentum Guard, and Time Harvester lock profits. Default is Balanced.",
+                                    color = c.textMuted,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    listOf(
+                                        Triple("strict", "Strict", "Lock Fast"),
+                                        Triple("balanced", "Balanced", "Default"),
+                                        Triple("patient", "Patient", "Let Run"),
+                                    ).forEach { (key, title, sub) ->
+                                        val sel = defStyle == key
+                                        Surface(
+                                            color = if (sel) c.mt5Blue else c.surface,
+                                            shape = RoundedCornerShape(6.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .border(
+                                                    1.dp,
+                                                    if (sel) c.mt5Blue else c.border,
+                                                    RoundedCornerShape(6.dp),
+                                                )
+                                                .clickable { onSetProtectionStyle(key, null) },
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                                            ) {
+                                                Text(
+                                                    text = title,
+                                                    color = if (sel) Color.White else c.textPrimary,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                                Text(
+                                                    text = sub,
+                                                    color = if (sel) Color.White.copy(alpha = 0.85f) else c.textMuted,
+                                                    fontSize = 10.5.sp,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Expandable Per-Instrument Overrides
+                                Surface(
+                                    color = c.surface,
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, c.border, RoundedCornerShape(6.dp))
+                                        .clickable { showProtOverrides = !showProtOverrides },
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "Per-Instrument Overrides (${ps.overrides.size} custom)",
+                                            color = c.textPrimary,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = if (showProtOverrides) "Hide" else "Customize",
+                                            color = c.mt5Blue,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+
+                                if (showProtOverrides) {
+                                    val mkts = ps.markets.ifEmpty {
+                                        PlainEnglish.MARKETS.map { (sym, _) ->
+                                            com.tradeanalyzer.app.data.ProtectionStyleMarket(
+                                                symbol = sym,
+                                                name = PlainEnglish.marketName(sym),
+                                                effectiveStyle = defStyle,
+                                                overrideStyle = ps.overrides[sym],
+                                            )
+                                        }
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        mkts.forEach { m ->
+                                            val curSel = m.overrideStyle?.lowercase() ?: "default"
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(c.surface, RoundedCornerShape(6.dp))
+                                                    .border(1.dp, c.border, RoundedCornerShape(6.dp))
+                                                    .padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = m.name,
+                                                    color = c.textPrimary,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                                if (!m.suggestedStyle.isNullOrBlank()) {
+                                                    Text(
+                                                        text = "DNA Suggested: ${m.suggestedStyle.uppercase()} — ${m.suggestionReason}",
+                                                        color = c.mt5Green,
+                                                        fontSize = 11.sp,
+                                                    )
+                                                }
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                ) {
+                                                    listOf(
+                                                        "default" to "Auto",
+                                                        "strict" to "Strict",
+                                                        "balanced" to "Bal.",
+                                                        "patient" to "Patient",
+                                                    ).forEach { (opt, lbl) ->
+                                                        val active = curSel == opt
+                                                        Surface(
+                                                            color = if (active) c.mt5Blue else c.bg,
+                                                            shape = RoundedCornerShape(4.dp),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .border(
+                                                                    1.dp,
+                                                                    if (active) c.mt5Blue else c.border,
+                                                                    RoundedCornerShape(4.dp),
+                                                                )
+                                                                .clickable {
+                                                                    onSetProtectionStyle(null, mapOf(m.symbol to opt))
+                                                                },
+                                                        ) {
+                                                            Text(
+                                                                text = lbl,
+                                                                color = if (active) Color.White else c.textPrimary,
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider(color = c.border, thickness = 1.dp)
+                        }
                     }
 
                     // Emergency Control

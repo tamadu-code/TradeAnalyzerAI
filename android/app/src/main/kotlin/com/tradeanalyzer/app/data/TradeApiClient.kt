@@ -548,6 +548,59 @@ class TradeApiClient(
         j.optString("status", action)
     }
 
+    suspend fun getProtectionStyle(): ProtectionStyleConfig = withContext(Dispatchers.IO) {
+        val j = getJson("/api/owner/protection-style")
+        val def = j.optString("default", "balanced").lowercase()
+        val ovObj = j.optJSONObject("overrides")
+        val ovMap = mutableMapOf<String, String>()
+        if (ovObj != null) {
+            val keys = ovObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = ovObj.optString(k, "").lowercase()
+                if (v.isNotBlank()) ovMap[k] = v
+            }
+        }
+        val mArr = j.optJSONArray("markets")
+        val mkts = if (mArr != null) {
+            (0 until mArr.length()).mapNotNull { i ->
+                val o = mArr.optJSONObject(i) ?: return@mapNotNull null
+                ProtectionStyleMarket(
+                    symbol = o.optString("symbol"),
+                    name = o.optString("name"),
+                    effectiveStyle = o.optString("effective_style", def).lowercase(),
+                    overrideStyle = if (o.isNull("override")) null else o.optString("override").ifBlank { null },
+                    goodSaves = o.optInt("good_saves", 0),
+                    closedTooEarly = o.optInt("closed_too_early", 0),
+                    suggestedStyle = if (o.isNull("suggested_style")) null else o.optString("suggested_style").ifBlank { null },
+                    suggestionReason = o.optString("suggestion_reason", ""),
+                )
+            }
+        } else {
+            emptyList()
+        }
+        ProtectionStyleConfig(
+            defaultStyle = def,
+            overrides = ovMap,
+            markets = mkts,
+            globalRecommendation = j.optString("global_recommendation", ""),
+        )
+    }
+
+    suspend fun setProtectionStyle(
+        defaultStyle: String? = null,
+        overrides: Map<String, String>? = null,
+    ): Unit = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+        if (defaultStyle != null) body.put("default", defaultStyle)
+        if (overrides != null) {
+            val ov = JSONObject()
+            overrides.forEach { (k, v) -> ov.put(k, v) }
+            body.put("overrides", ov)
+        }
+        postJson("/api/owner/protection-style", body)
+    }
+
     suspend fun connectMyBroker(pat: String, appId: String, mode: String): UserProfile = withContext(Dispatchers.IO) {
         val j = postJson(
             "/api/me/broker",

@@ -858,6 +858,27 @@
               <div id="mySettingsFeedback" class="card-sub"></div>
             </div>
 
+            <!-- Owner-only Profit Protection Style (Strict / Balanced / Patient + Per-Market Overrides) -->
+            <div id="ownerProtectionStyleCard" style="display:none;border-bottom:1px solid var(--border);">
+              <div class="mt5-section-bar">
+                <span>Profit Protection Style</span>
+                <span class="badge cyan" id="protStyleBadge">BALANCED</span>
+              </div>
+              <div style="padding:12px 16px;display:flex;flex-direction:column;gap:10px;">
+                <div class="card-sub" style="margin-top:0;">Controls how fast Break-Even, Trailing Stop, Momentum Guard, and Time Harvester lock profits. Default is <b>Balanced</b>.</div>
+                <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;" id="protStyleBtnGroup">
+                  <button type="button" class="pill" data-pstyle="strict" style="padding:9px 6px;font-weight:700;">Strict<br><span style="font-size:10px;font-weight:500;opacity:0.8;">Lock Fast</span></button>
+                  <button type="button" class="pill active" data-pstyle="balanced" style="padding:9px 6px;font-weight:700;">Balanced<br><span style="font-size:10px;font-weight:500;opacity:0.8;">Default</span></button>
+                  <button type="button" class="pill" data-pstyle="patient" style="padding:9px 6px;font-weight:700;">Patient<br><span style="font-size:10px;font-weight:500;opacity:0.8;">Let Run</span></button>
+                </div>
+                <div id="protStyleFeedback" class="card-sub" style="margin-top:0;"></div>
+                <details id="protOverridesDetails" style="background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:8px 10px;">
+                  <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--text);">Per-Instrument Overrides &amp; DNA Suggestions <span id="protOverrideCount" class="muted" style="font-weight:500;">(0 custom)</span></summary>
+                  <div id="protOverridesList" style="margin-top:10px;display:flex;flex-direction:column;gap:8px;"></div>
+                </details>
+              </div>
+            </div>
+
             <div class="mt5-section-bar">
               <span>Emergency Control</span>
             </div>
@@ -1150,6 +1171,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261226u"></script>
+  <script src="/static/app.js?v=20261227a"></script>
 </body>
 </html>

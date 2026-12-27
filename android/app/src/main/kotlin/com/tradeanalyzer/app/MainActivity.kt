@@ -439,6 +439,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                     state = state,
                                     onSetTheme = vm::setThemeMode,
                                     onSaveSettings = vm::saveMySettings,
+                                    onSetProtectionStyle = vm::setProtectionStyle,
                                     onSwitchTradingAccountMode = vm::switchTradingAccountMode,
                                     onSetRegistrationMode = vm::setRegistrationMode,
                                     onSetMemberPlan = vm::setMemberPlan,
