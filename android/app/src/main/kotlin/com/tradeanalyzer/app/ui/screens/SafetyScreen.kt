@@ -83,6 +83,7 @@ fun SafetyScreen(
     onSendTelegramTest: () -> Unit = {},
     onDisconnectTelegram: () -> Unit = {},
     onTogglePauseOrStop: () -> Unit = {},
+    onResetRiskLocks: () -> Unit = {},
     onConnectBroker: (pat: String, appId: String, mode: String) -> Unit,
     onGenerateInvite: ((String) -> Unit) -> Unit,
     onToggleMember: (String) -> Unit,
@@ -798,7 +799,25 @@ fun SafetyScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            Surface(
+                                color = c.surface,
+                                shape = RoundedCornerShape(5.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, c.mt5Blue.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
+                                    .clickable { onResetRiskLocks() },
+                            ) {
+                                Text(
+                                    text = "Unlock Daily Cap / Reset Kill-Switch",
+                                    color = c.mt5Blue,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                )
+                            }
                             Button(
                                 onClick = onTogglePauseOrStop,
                                 colors = ButtonDefaults.buttonColors(

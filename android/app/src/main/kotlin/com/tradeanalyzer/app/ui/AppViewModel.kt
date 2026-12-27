@@ -823,6 +823,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun resetRiskLocks() {
+        viewModelScope.launch {
+            try {
+                val msg = api.resetRiskLocks()
+                _ui.update { it.copy(bannerMessage = msg) }
+                refreshDashboard(forceRefresh = true)
+            } catch (e: Exception) {
+                _ui.update { it.copy(bannerMessage = e.message ?: "Could not unlock Daily Cap / Kill-Switch") }
+            }
+        }
+    }
+
     fun switchTradingAccountMode(mode: String, confirmReal: Boolean) {
         viewModelScope.launch {
             try {

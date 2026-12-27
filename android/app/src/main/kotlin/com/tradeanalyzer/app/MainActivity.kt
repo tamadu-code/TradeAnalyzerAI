@@ -449,6 +449,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                     onSendTelegramTest = vm::sendTelegramTest,
                                     onDisconnectTelegram = vm::disconnectTelegram,
                                     onTogglePauseOrStop = vm::togglePauseOrStop,
+                                    onResetRiskLocks = vm::resetRiskLocks,
                                     onConnectBroker = vm::connectBroker,
                                     onGenerateInvite = vm::generateInvite,
                                     onToggleMember = vm::toggleMember,

@@ -602,6 +602,11 @@ class TradeApiClient(
         postJson("/api/owner/protection-style", body)
     }
 
+    suspend fun resetRiskLocks(): String = withContext(Dispatchers.IO) {
+        val j = postJson("/api/me/risk/reset-kill-switch", JSONObject())
+        j.optString("message", "Daily Cap & Kill-Switch unlocked! Trading resumed.")
+    }
+
     suspend fun connectMyBroker(pat: String, appId: String, mode: String): UserProfile = withContext(Dispatchers.IO) {
         val j = postJson(
             "/api/me/broker",
