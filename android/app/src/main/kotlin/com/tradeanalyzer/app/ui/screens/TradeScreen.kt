@@ -111,16 +111,6 @@ fun TradeScreen(
                     fontFamily = FontFamily.Monospace,
                 )
             },
-            actions = {
-                IconButton(onClick = onRefresh) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh Trade",
-                        tint = c.textPrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            },
         )
 
         LazyColumn(modifier = Modifier.fillMaxSize()) {

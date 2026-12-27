@@ -69,14 +69,6 @@ fun QuotesScreen(
                     text = if (isPaused) "PAUSED" else "LIVE",
                     color = if (isPaused) c.mt5Red else c.mt5Green,
                 )
-                IconButton(onClick = onRefresh) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh Quotes",
-                        tint = c.textPrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
             },
         )
 

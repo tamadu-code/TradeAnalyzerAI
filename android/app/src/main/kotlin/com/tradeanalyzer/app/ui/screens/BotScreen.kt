@@ -69,20 +69,6 @@ fun BotScreen(
             },
             onOpenDrawer = onOpenDrawer,
             actions = {
-                if (subTab == BotSubTab.LEARNING || subTab == BotSubTab.JOURNAL) {
-                    IconButton(
-                        onClick = {
-                            if (subTab == BotSubTab.LEARNING) onLoadLearning() else onLoadJournal()
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh",
-                            tint = c.textPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
             },
         )
 

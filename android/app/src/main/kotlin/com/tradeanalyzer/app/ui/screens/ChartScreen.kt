@@ -118,19 +118,6 @@ fun ChartScreen(
                 Mt5TagPill(text = "BOT $botTfLabel", color = c.mt5Blue)
                 Spacer(Modifier.width(4.dp))
                 Mt5TagPill(text = "LIVE WS", color = c.mt5Green)
-                IconButton(
-                    onClick = {
-                        reloadNonce += 1
-                        onRefresh()
-                    },
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh Chart",
-                        tint = c.textPrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
             },
         )
 

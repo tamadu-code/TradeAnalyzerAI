@@ -125,16 +125,7 @@ fun HistoryScreen(
         Mt5TopBar(
             title = "History",
             onOpenDrawer = onOpenDrawer,
-            actions = {
-                IconButton(onClick = onRefresh) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh History",
-                        tint = c.textPrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            },
+            actions = {},
         )
 
         LazyColumn(modifier = Modifier.fillMaxSize()) {
