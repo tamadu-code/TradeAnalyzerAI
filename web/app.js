@@ -1128,7 +1128,13 @@ function updateLiveEquityReadout() {
   const eqEl = document.getElementById("kpiLiveEquity");
   const floating = (latestOpenTrades || []).reduce((acc, t) => acc + Number(t.profit || 0), 0);
   if (latestAccount && latestAccount.connected) {
-    const liveEq = Number(latestAccount.balance) + floating;
+    // Deriv Multiplier accounts deduct each open trade's stake (`buy_price`) from cash Balance upfront,
+    // so true total account Equity = Cash Balance + Locked Open Stakes + Floating P/L.
+    const isPractice = Boolean(latestAccount.is_practice_wallet || latestAccount.account_id === "PRACTICE-10K");
+    const lockedStake = isPractice
+      ? 0
+      : (latestOpenTrades || []).reduce((acc, t) => acc + Number(t.buy_price || 0), 0);
+    const liveEq = Number(latestAccount.balance) + lockedStake + floating;
     if (eqEl) {
       eqEl.textContent = `$${liveEq.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
       eqEl.className = `mt5-kv-val ${floating >= 0 ? "mt5-pos" : "mt5-neg"}`;

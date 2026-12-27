@@ -86,7 +86,11 @@ fun TradeScreen(
         targetRr = user?.targetRr ?: 2.0,
     )
     val openPnl = state.openTrades.sumOf { it.profit }
-    val liveEquity = acc.balance + openPnl
+    // Deriv Multiplier accounts deduct open stakes (`buyPrice`) from cash Balance upfront,
+    // so true total account Equity = Cash Balance + Locked Open Stakes + Floating P/L.
+    val isPracticeWallet = acc.accountId == "PRACTICE-10K"
+    val lockedStake = if (isPracticeWallet) 0.0 else state.openTrades.sumOf { it.buyPrice }
+    val liveEquity = acc.balance + lockedStake + openPnl
     val pnlColor = if (openPnl >= 0) c.mt5Blue else c.mt5Red
 
     Column(
