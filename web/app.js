@@ -1139,6 +1139,16 @@ function updateLiveEquityReadout() {
       eqEl.textContent = `$${liveEq.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
       eqEl.className = `mt5-kv-val ${floating >= 0 ? "mt5-pos" : "mt5-neg"}`;
     }
+    const lockedRow = document.getElementById("kpiLockedStakeRow");
+    const lockedVal = document.getElementById("kpiLockedStake");
+    if (lockedRow && lockedVal) {
+      if (lockedStake > 0) {
+        lockedRow.style.display = "";
+        lockedVal.textContent = `$${lockedStake.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (max risk)`;
+      } else {
+        lockedRow.style.display = "none";
+      }
+    }
   }
   updateTopbarContext();
 }

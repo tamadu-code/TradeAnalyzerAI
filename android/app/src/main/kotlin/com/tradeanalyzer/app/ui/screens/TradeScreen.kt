@@ -374,14 +374,21 @@ fun TradeScreen(
                         .padding(vertical = 8.dp),
                 ) {
                     Mt5KvRow(
-                        label = "Balance",
-                        value = if (acc.connected) "$${"%,.2f".format(acc.balance)}" else "Not Connected",
-                    )
-                    Mt5KvRow(
-                        label = "Equity",
+                        label = "Total Equity",
                         value = if (acc.connected) "$${"%,.2f".format(liveEquity)}" else "—",
                         valueColor = if (acc.connected) pnlColor else c.textMuted,
                     )
+                    Mt5KvRow(
+                        label = "Available Cash",
+                        value = if (acc.connected) "$${"%,.2f".format(acc.balance)}" else "Not Connected",
+                    )
+                    if (acc.connected && lockedStake > 0.0) {
+                        Mt5KvRow(
+                            label = "In Open Trades",
+                            value = "$${"%,.2f".format(lockedStake)} (max risk)",
+                            valueColor = c.textMuted,
+                        )
+                    }
                     Mt5KvRow(
                         label = "Account",
                         value = if (acc.connected) {

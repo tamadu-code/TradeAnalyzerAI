@@ -365,14 +365,19 @@
           </div>
           <div class="mt5-summary-list mono">
             <div class="mt5-kv-row">
-              <span class="mt5-kv-label">Balance:</span>
+              <span class="mt5-kv-label">Total Equity:</span>
+              <span class="mt5-kv-dots"></span>
+              <span class="mt5-kv-val" id="kpiLiveEquity">—</span>
+            </div>
+            <div class="mt5-kv-row">
+              <span class="mt5-kv-label">Available Cash:</span>
               <span class="mt5-kv-dots"></span>
               <span class="mt5-kv-val" id="kpiEquity">—</span>
             </div>
-            <div class="mt5-kv-row">
-              <span class="mt5-kv-label">Equity:</span>
+            <div class="mt5-kv-row" id="kpiLockedStakeRow" style="display:none;">
+              <span class="mt5-kv-label">In Open Trades:</span>
               <span class="mt5-kv-dots"></span>
-              <span class="mt5-kv-val" id="kpiLiveEquity">—</span>
+              <span class="mt5-kv-val muted" id="kpiLockedStake">$0.00</span>
             </div>
             <div class="mt5-kv-row">
               <span class="mt5-kv-label">Account:</span>
@@ -1171,6 +1176,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261227b"></script>
+  <script src="/static/app.js?v=20261227c"></script>
 </body>
 </html>
