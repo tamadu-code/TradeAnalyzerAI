@@ -343,25 +343,13 @@
               <button type="button" class="pill" id="proCopyEmailBtn">Copy My Account Email</button>
             </div>
           </div>
-          <div id="ownerViewSwitchBar" class="active-acc-bar" style="display:none;">
-            <div class="active-acc-info">
-              <span class="active-acc-dot demo" id="ownerViewDot"></span>
-              <div>
-                <div class="active-acc-label" id="ownerViewActiveText">Viewing: Demo Lab</div>
-                <div class="active-acc-sub" id="ownerViewSubText">Practice account · All 18 markets</div>
-              </div>
+          <div id="ownerViewSwitchBar" style="display:none;padding:6px 14px;border-bottom:1px solid var(--border);background:var(--surface);align-items:center;justify-content:space-between;gap:8px;font-size:12px;">
+            <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+              <span class="active-acc-dot demo" id="ownerViewDot" style="width:7px;height:7px;"></span>
+              <span id="ownerViewActiveText" style="font-weight:600;color:var(--text);">Viewing: Demo Lab</span>
+              <span id="ownerViewSubText" class="muted" style="font-size:11px;display:none;"></span>
             </div>
-            <button type="button" class="pill active-acc-toggle" id="btnToggleOwnerView">View Real Money &#8644;</button>
-          </div>
-          <div id="tradeExecModeBar" class="active-acc-bar" style="cursor:pointer;" title="Tap to change Auto-Trade / Ask Me First in Account &amp; Shield">
-            <div class="active-acc-info">
-              <span class="active-acc-dot real" id="tradeExecDot"></span>
-              <div>
-                <div class="active-acc-label" id="tradeExecLabel">Auto-Trade: ON</div>
-                <div class="active-acc-sub" id="tradeExecSub">Bot enters qualifying setups automatically · Tap to change</div>
-              </div>
-            </div>
-            <span class="badge long" id="tradeExecBadge">AUTO</span>
+            <button type="button" id="btnToggleOwnerView" style="background:none;border:none;color:var(--blue);font-size:11.5px;font-weight:700;cursor:pointer;padding:2px 4px;">View Real Money &#8644;</button>
           </div>
           <div class="mt5-summary-list mono">
             <div class="mt5-kv-row">
@@ -391,23 +379,6 @@
             </div>
           </div>
 
-          <div class="mt5-shield-strip">
-            <div class="shield-item">
-              <div class="shield-head">
-                <span class="muted">Daily Shield</span>
-                <strong class="mono" id="kpiDailyRisk">0.0% / 3%</strong>
-              </div>
-              <div class="bar"><div class="bar-fill cyan" id="kpiDailyBar" style="width: 3%"></div></div>
-            </div>
-            <div class="shield-item">
-              <div class="shield-head">
-                <span class="muted">Total Loss Shield</span>
-                <strong class="mono" id="kpiDD">0.0% / 10%</strong>
-              </div>
-              <div class="bar"><div class="bar-fill emerald" id="kpiDDBar" style="width: 5%"></div></div>
-            </div>
-          </div>
-
           <div id="pendingApprovalsWrap" style="display:none;">
             <div class="mt5-section-bar">
               <span>Pending Trade Approvals (<span id="pendingApprovalsCount">0</span>)</span>
@@ -427,7 +398,7 @@
             <div class="mt5-empty-row">Loading your live positions...</div>
           </div>
 
-          <div id="signalCard">
+          <div id="signalCard" style="display:none;">
           <div class="mt5-section-bar">
             <span>Auto-Trading Assistant</span>
             <span class="score-pill mono" id="sigScore">—</span>
@@ -1176,6 +1147,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261227c"></script>
+  <script src="/static/app.js?v=20261227d"></script>
 </body>
 </html>

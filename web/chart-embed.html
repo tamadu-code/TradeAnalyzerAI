@@ -83,6 +83,7 @@
     let curSym = qp.get("symbol") || "R_10";
     let curTf = qp.get("tf") || "M5";
     let curTheme = qp.get("theme") || "dark";
+    let curViewMode = (qp.get("view_mode") || "").toLowerCase();
     const indState = { tl: true, ema: true, bb: false, st: false, rsi: false, macd: false, zones: false };
     let indManualOverride = false;
     let lastAutoStratKey = "";
@@ -280,7 +281,14 @@
       if (!candleSeries) return;
       priceLines.forEach(pl => { try { candleSeries.removePriceLine(pl); } catch {} });
       priceLines = [];
-      if (indState.zones && latestAnalysis && latestAnalysis.symbol === curSym) {
+
+      // Always display live Open Trade Entry / SL / TP + exact Entry Arrow Marker on the candle!
+      const openOnSym = (latestOpenTrades || []).filter(t => t.symbol === curSym);
+      let hasTradeSlTp = openOnSym.length > 0;
+
+      // Auto-Clean Mode: hide orange major zone clutter automatically while a trade is open (unless user manually toggled Zones ON)
+      const showZonesNow = indState.zones && (!hasTradeSlTp || indManualOverride);
+      if (showZonesNow && latestAnalysis && latestAnalysis.symbol === curSym) {
         (latestAnalysis.liquidity_pools || []).forEach(p => {
           try {
             priceLines.push(candleSeries.createPriceLine({
@@ -290,9 +298,6 @@
         });
       }
 
-      // Always display live Open Trade Entry / SL / TP + exact Entry Arrow Marker on the candle!
-      const openOnSym = (latestOpenTrades || []).filter(t => t.symbol === curSym);
-      let hasTradeSlTp = openOnSym.length > 0;
       const markers = [];
       const dec = decOf(curSym);
 
@@ -565,24 +570,27 @@
 
     async function pollAnalysis() {
       try {
-        const [resp, trRealResp, trDemoResp, stResp] = await Promise.all([
+        const tradeFetches = (curViewMode === "real" || curViewMode === "demo")
+          ? [fetch(`/api/me/deriv/trades?view_mode=${curViewMode}&limit=25`, { credentials: "same-origin" }).catch(() => null)]
+          : [
+              fetch(`/api/me/deriv/trades?view_mode=real&limit=25`, { credentials: "same-origin" }).catch(() => null),
+              fetch(`/api/me/deriv/trades?view_mode=demo&limit=25`, { credentials: "same-origin" }).catch(() => null),
+            ];
+        const [resp, stResp, ...trResps] = await Promise.all([
           fetch(`/api/live/analysis?symbol=${encodeURIComponent(curSym)}`),
-          fetch(`/api/me/deriv/trades?view_mode=real&limit=25`, { credentials: "same-origin" }).catch(() => null),
-          fetch(`/api/me/deriv/trades?view_mode=demo&limit=25`, { credentials: "same-origin" }).catch(() => null),
           fetch(`/api/state`, { credentials: "same-origin" }).catch(() => null),
+          ...tradeFetches,
         ]);
         const mergedOpen = [];
         const seenSyms = new Set();
-        for (const r of [trRealResp, trDemoResp]) {
+        for (const r of trResps) {
           if (r && r.ok) {
             try {
               const td = await r.json();
               for (const t of (td.open_trades || [])) {
-                const key = String(t.contract_id || t.symbol || "");
+                // Strictly 1 clean set of Entry/SL/TP lines per symbol (never double-draw Demo + Real on top of each other)
                 if (t.symbol && !seenSyms.has(t.symbol)) {
                   seenSyms.add(t.symbol);
-                  mergedOpen.push(t);
-                } else if (key && !mergedOpen.some(x => String(x.contract_id || "") === key)) {
                   mergedOpen.push(t);
                 }
               }

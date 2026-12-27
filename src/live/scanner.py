@@ -388,28 +388,82 @@ class LiveLSFScanner:
                 "details": ind["signals"],
             }
 
-        # 1. Extreme RSI exhaustion guard (never chase stretched blow-off tops/bottoms)
+        # 1. Overextension Guard (never chase stretched tops/bottoms — prevents bottom-wick SELLs & top-wick BUYs)
         if rsi is not None:
-            if dir_u == "LONG" and float(rsi) >= 76.0:
+            if dir_u == "LONG" and float(rsi) >= 70.0:
                 return {
                     "allow_trade": False,
                     "score_pct": score_pct,
                     "agree_count": agree,
                     "total_checks": total,
                     "verdict": ind["verdict"],
-                    "block_reason": f"INDICATOR_RSI_OVERBOUGHT (RSI {float(rsi):.1f} >= 76)",
+                    "block_reason": f"OVEREXTENSION_RSI_OVERBOUGHT (RSI {float(rsi):.1f} >= 70)",
                     "details": ind["signals"],
                 }
-            if dir_u == "SHORT" and float(rsi) <= 24.0:
+            if dir_u == "SHORT" and float(rsi) <= 30.0:
                 return {
                     "allow_trade": False,
                     "score_pct": score_pct,
                     "agree_count": agree,
                     "total_checks": total,
                     "verdict": ind["verdict"],
-                    "block_reason": f"INDICATOR_RSI_OVERSOLD (RSI {float(rsi):.1f} <= 24)",
+                    "block_reason": f"OVEREXTENSION_RSI_OVERSOLD (RSI {float(rsi):.1f} <= 30)",
                     "details": ind["signals"],
                 }
+
+        ema20_val = self._ctx_m15_ema20.value
+        atr15_val = self._ctx_m15_atr.value
+        px_val = self._ctx_m15_close if self._ctx_m15_close is not None else self.status.last_price
+        if ema20_val is not None and atr15_val is not None and atr15_val > 0.0 and px_val is not None:
+            stretch_atr = (float(px_val) - float(ema20_val)) / float(atr15_val)
+            if dir_u == "LONG" and stretch_atr >= 2.0:
+                return {
+                    "allow_trade": False,
+                    "score_pct": score_pct,
+                    "agree_count": agree,
+                    "total_checks": total,
+                    "verdict": ind["verdict"],
+                    "block_reason": f"OVEREXTENSION_EMA20_HIGH (+{stretch_atr:.2f} ATR above EMA20)",
+                    "details": ind["signals"],
+                }
+            if dir_u == "SHORT" and stretch_atr <= -2.0:
+                return {
+                    "allow_trade": False,
+                    "score_pct": score_pct,
+                    "agree_count": agree,
+                    "total_checks": total,
+                    "verdict": ind["verdict"],
+                    "block_reason": f"OVEREXTENSION_EMA20_LOW ({stretch_atr:.2f} ATR below EMA20)",
+                    "details": ind["signals"],
+                }
+
+        # 1b. Exhaustion Wick Check on most recent closed candle (skip shooting-star BUYs / hammer SELLs)
+        if self._recent_m5:
+            last_c = self._recent_m5[-1]
+            c_rng = float(last_c.high) - float(last_c.low)
+            if c_rng > 0.0:
+                upper_wick_pct = (float(last_c.high) - max(float(last_c.open), float(last_c.close))) / c_rng
+                lower_wick_pct = (min(float(last_c.open), float(last_c.close)) - float(last_c.low)) / c_rng
+                if dir_u == "LONG" and upper_wick_pct >= 0.65:
+                    return {
+                        "allow_trade": False,
+                        "score_pct": score_pct,
+                        "agree_count": agree,
+                        "total_checks": total,
+                        "verdict": ind["verdict"],
+                        "block_reason": f"EXHAUSTION_UPPER_WICK ({upper_wick_pct * 100:.0f}% rejection wick)",
+                        "details": ind["signals"],
+                    }
+                if dir_u == "SHORT" and lower_wick_pct >= 0.65:
+                    return {
+                        "allow_trade": False,
+                        "score_pct": score_pct,
+                        "agree_count": agree,
+                        "total_checks": total,
+                        "verdict": ind["verdict"],
+                        "block_reason": f"EXHAUSTION_LOWER_WICK ({lower_wick_pct * 100:.0f}% rejection wick)",
+                        "details": ind["signals"],
+                    }
 
         # 2. Hard counter-indicator filter: block when 4+ out of 5 chart indicators oppose the trade
         if total >= 4 and oppose >= 4 and agree <= 1:

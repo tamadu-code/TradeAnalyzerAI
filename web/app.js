@@ -843,7 +843,10 @@ function updateSignalPriceLines() {
   priceLines = [];
   updateTrendlineOverlays();
 
-  if (showAnalysisLevels && latestAnalysis && latestAnalysis.symbol === currentSymbol) {
+  const openOnSym = (latestOpenTrades || []).filter(t => t.symbol === currentSymbol);
+  let hasTradeSlTp = openOnSym.length > 0;
+  // Auto-Clean Mode: hide orange major zone lines while a trade is open on this symbol so Entry/SL/TP stay crystal clear
+  if (!hasTradeSlTp && showAnalysisLevels && latestAnalysis && latestAnalysis.symbol === currentSymbol) {
     (latestAnalysis.liquidity_pools || []).forEach(p => {
       priceLines.push(
         candleSeries.createPriceLine({
@@ -864,8 +867,6 @@ function updateSignalPriceLines() {
     }
   }
 
-  const openOnSym = (latestOpenTrades || []).filter(t => t.symbol === currentSymbol);
-  let hasTradeSlTp = openOnSym.length > 0;
   const markers = [];
   const dec = symbolDecimals(currentSymbol);
 

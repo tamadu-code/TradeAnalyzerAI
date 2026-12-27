@@ -408,6 +408,7 @@ class TradeApiClient(
                     profit = t.optDouble("profit"),
                     profitPct = t.optDouble("profit_percentage"),
                     trailingActive = t.optBoolean("trailing_active", false),
+                    trailingArmR = t.optDouble("trailing_arm_r", 1.15),
                     momentumGuardActive = t.optBoolean("momentum_guard_active", false),
                     momentumGuardR = t.optDouble("momentum_guard_r", 1.5),
                     trailingFloorUsd = if (t.isNull("trailing_floor_usd")) null else t.optDouble("trailing_floor_usd"),

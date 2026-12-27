@@ -87,6 +87,7 @@ data class OpenTrade(
     val profit: Double,
     val profitPct: Double,
     val trailingActive: Boolean = false,
+    val trailingArmR: Double = 1.15,
     val momentumGuardActive: Boolean = false,
     val momentumGuardR: Double = 1.5,
     val trailingFloorUsd: Double? = null,

@@ -328,7 +328,13 @@ fun ChartScreen(
                 val bgArgb = c.bg.toArgb()
                 val sym = state.selectedSymbol
                 val tf = state.selectedTimeframe
-                val paramKey = "$sym|$tf|$themeStr"
+                val viewModeParam = if (state.user?.isOwner == true) {
+                    (state.ownerViewMode.ifBlank { state.tradingAccountMode }).lowercase()
+                } else {
+                    ""
+                }
+                val viewModeQs = if (viewModeParam == "real" || viewModeParam == "demo") "&view_mode=$viewModeParam" else ""
+                val paramKey = "$sym|$tf|$themeStr|$viewModeParam"
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
@@ -357,7 +363,7 @@ fun ChartScreen(
                                     super.onReceivedError(view, request, error)
                                     if (request?.isForMainFrame == true) {
                                         view?.postDelayed({
-                                            view.loadUrl("$CHART_EMBED_BASE?symbol=$sym&tf=$tf&theme=$themeStr")
+                                            view.loadUrl("$CHART_EMBED_BASE?symbol=$sym&tf=$tf&theme=$themeStr$viewModeQs")
                                         }, 2500)
                                     }
                                 }
@@ -373,7 +379,7 @@ fun ChartScreen(
                                 loadWithOverviewMode = true
                             }
                             tag = Pair(0, paramKey)
-                            loadUrl("$CHART_EMBED_BASE?symbol=$sym&tf=$tf&theme=$themeStr")
+                            loadUrl("$CHART_EMBED_BASE?symbol=$sym&tf=$tf&theme=$themeStr$viewModeQs")
                         }
                     },
                     update = { wv ->
@@ -383,7 +389,7 @@ fun ChartScreen(
                         val lastKey = (prev?.second as? String) ?: ""
                         if (lastNonce != reloadNonce && reloadNonce > 0) {
                             wv.tag = Pair(reloadNonce, paramKey)
-                            wv.loadUrl("$CHART_EMBED_BASE?symbol=$sym&tf=$tf&theme=$themeStr")
+                            wv.loadUrl("$CHART_EMBED_BASE?symbol=$sym&tf=$tf&theme=$themeStr$viewModeQs")
                             return@AndroidView
                         }
                         if (lastKey != paramKey) {

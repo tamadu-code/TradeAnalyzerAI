@@ -132,48 +132,36 @@ fun TradeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(c.surface)
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.weight(1f),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(9.dp)
+                                    .size(7.dp)
                                     .background(if (isRealView) c.mt5Green else c.mt5Blue, CircleShape),
                             )
-                            Column {
-                                Text(
-                                    text = if (isRealView) "Viewing: Real Money" else "Viewing: Demo Lab",
-                                    color = c.textPrimary,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = if (isRealView) "Live · A-List winners (55%+ WR)" else "Practice · All 18 markets",
-                                    color = c.textMuted,
-                                    fontSize = 10.5.sp,
-                                )
-                            }
-                        }
-                        Surface(
-                            color = if (isRealView) c.bg else c.mt5Red.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, if (isRealView) c.border else c.mt5Red.copy(alpha = 0.55f)),
-                            modifier = Modifier.clickable { onSelectOwnerViewMode(if (isRealView) "demo" else "real") },
-                        ) {
                             Text(
-                                text = if (isRealView) "View Demo Lab ⇄" else "View Real Money ⇄",
-                                color = if (isRealView) c.textPrimary else c.mt5Red,
+                                text = if (isRealView) "Real Money" else "Demo Lab",
+                                color = c.textMuted,
                                 fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
+                        Text(
+                            text = if (isRealView) "Switch to Demo ⇄" else "Switch to Real ⇄",
+                            color = c.mt5Blue,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clickable { onSelectOwnerViewMode(if (isRealView) "demo" else "real") }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
                     }
                     HorizontalDivider(color = c.border, thickness = 1.dp)
                 }
@@ -406,102 +394,6 @@ fun TradeScreen(
                 HorizontalDivider(color = c.border, thickness = 1.dp)
             }
 
-            // 3. Flat Safety Shield Progress Strip
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(c.surface)
-                        .clickable { onOpenSafety() }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Mt5ShieldBar(
-                        label = "Daily Cap",
-                        value = "$${"%.2f".format(shield.dailyLossLockUsd)} (${"%.0f".format(shield.dailyLossLockPct)}%)",
-                        progress = 0.04f,
-                        color = c.mt5Blue,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Mt5ShieldBar(
-                        label = "Kill-Switch",
-                        value = "$${"%.2f".format(shield.maxDrawdownKillUsd)} (${"%.0f".format(shield.maxDrawdownKillPct)}%)",
-                        progress = 0.10f,
-                        color = c.mt5Green,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                HorizontalDivider(color = c.border, thickness = 1.dp)
-            }
-
-            // 4. Flat 2-Button MT5 Bot Control Bar
-            item {
-                val myExecMode = if (isOwner) state.executionMode else (user?.executionMode ?: "Demo Autonomous")
-                val autoOn = myExecMode == "Demo Autonomous"
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(c.bg)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Button(
-                        onClick = onToggleOwnerMode,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (autoOn) c.mt5Blue else c.amber,
-                            contentColor = Color.White,
-                        ),
-                        shape = RoundedCornerShape(5.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 11.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(Color.White),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (autoOn) "Auto-Trade: ON" else "Ask Me First",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.5.sp,
-                            maxLines = 1,
-                        )
-                    }
-
-                    Button(
-                        onClick = onTogglePauseOrStop,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isPaused) c.mt5Green else c.mt5Red,
-                            contentColor = Color.White,
-                        ),
-                        shape = RoundedCornerShape(5.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 11.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.PauseCircle,
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp),
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = when {
-                                isOwner && isPaused -> "RESUME ALL"
-                                isOwner -> "STOP ALL"
-                                isPaused -> "RESUME BOT"
-                                else -> "PAUSE BOT"
-                            },
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.5.sp,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                HorizontalDivider(color = c.border, thickness = 1.dp)
-            }
-
             // 4b. Pending 'Ask Me First' Trade Approvals (with countdown + live price-drift guard)
             if (state.pendingSignals.isNotEmpty()) {
                 item {
@@ -576,32 +468,6 @@ fun TradeScreen(
                         onClose = { onCloseTrade(trade.contractId) },
                     )
                     HorizontalDivider(color = c.border, thickness = 0.8.dp)
-                }
-            }
-
-            // 7. Live Scanner Telemetry Section
-            item {
-                val scanner = state.scanners[state.selectedSymbol]
-                Mt5SectionBar(title = "Bot Status · ${mt5SymbolSpec(state.selectedSymbol).code}")
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "H1 Trend: ${PlainEnglish.trendLabel(scanner?.bias ?: "NEUTRAL")} · ${scanner?.activeZones ?: 0} price zones",
-                        color = c.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    val rrTxt = "1:${"%.2f".format(shield.targetRr).trimEnd('0').trimEnd('.')}"
-                    Text(
-                        text = "Auto-Shield: Risk $${"%.2f".format(shield.riskPerTradeUsd)} -> Target +$${"%.2f".format(shield.defaultTargetUsd)} ($rrTxt) · Momentum Guard arms at +$${"%.2f".format(shield.momentumWatchUsd)} · Max ${shield.maxOpenTrades} open · Daily Cap -$${"%.2f".format(shield.dailyLossLockUsd)}.",
-                        color = c.textMuted,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                    )
                 }
             }
         }
@@ -835,7 +701,7 @@ private fun Mt5OpenPositionRow(
                         )
                     } else {
                         Text(
-                            text = "Break-Even locks +$${"%.2f".format(trade.buyPrice * 1.40)} · Momentum Guard +$${"%.2f".format(trade.buyPrice * trade.momentumGuardR)}",
+                            text = "Break-Even locks +$${"%.2f".format(trade.buyPrice * trade.trailingArmR)} · Momentum Guard +$${"%.2f".format(trade.buyPrice * trade.momentumGuardR)}",
                             color = c.textMuted,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
