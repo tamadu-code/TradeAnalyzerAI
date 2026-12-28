@@ -656,6 +656,13 @@ private fun Mt5OpenPositionRow(
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
                     )
+                    if (isOwner) {
+                        val isScalp = trade.tradeMode.equals("scalp", ignoreCase = true)
+                        Mt5TagPill(
+                            text = if (isScalp) "SCALP" else "DAY",
+                            color = if (isScalp) c.mt5Blue else c.textMuted,
+                        )
+                    }
                     Text(
                         text = "Chart →",
                         color = c.mt5Blue,

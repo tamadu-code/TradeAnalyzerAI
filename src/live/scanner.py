@@ -42,6 +42,7 @@ from src.engine.mt5_strategies import (
 )
 from src.engine.forex_strategies import H4CandleAggregator, IncrementalADX
 from src.engine.indicators import IncrementalATR, IncrementalEMA
+from src.engine.scalping import ScalpConfig, ScalpSignalEngine
 from src.models import Candle, Direction, TradeSignal
 
 logger = logging.getLogger(__name__)
@@ -89,6 +90,8 @@ class LiveLSFScanner:
         h4_breakout_retest_config: MT5H4BreakoutRetestConfig | None = None,
         secondary_strategy: str | None = None,
         secondary_engine: Any = None,
+        on_scalp_signal: Callable[[TradeSignal], Any] | None = None,
+        scalp_config: ScalpConfig | None = None,
     ) -> None:
         self.config = config
         self.symbol = symbol
@@ -96,6 +99,12 @@ class LiveLSFScanner:
         self.secondary_strategy = secondary_strategy if secondary_engine is not None else None
         self.symbol_cfg = config.get_symbol(symbol)
         self.on_signal = on_signal
+        self.on_scalp_signal = on_scalp_signal
+        self._scalp_engine = ScalpSignalEngine(
+            symbol=symbol,
+            spread=self.symbol_cfg.spread,
+            config=scalp_config,
+        )
 
         if strategy == "forex_asian_breakout":
             self.engine: Any = ForexAsianBreakoutEngine(
@@ -276,6 +285,10 @@ class LiveLSFScanner:
         if f < s and c < s:
             return "SHORT"
         return "NEUTRAL"
+
+    def get_strength_snapshot(self) -> dict[str, Any]:
+        """Return the latest deterministic Instrument Strength Engine snapshot for this symbol."""
+        return self._scalp_engine.last_strength.to_dict()
 
     def get_indicator_summary(self) -> dict[str, Any]:
         """Compute live FreeChart multi-indicator readings (EMA 20/50/200, SuperTrend, BB, RSI, MACD)."""
@@ -855,6 +868,7 @@ class LiveLSFScanner:
                 self._ctx_h1_fast.update(h1_c.close)
                 self._ctx_h1_slow.update(h1_c.close)
                 self._ctx_h1_close = h1_c.close
+                self._scalp_engine.on_h1_candle(h1_c)
                 for h4_c in self._ctx_h4_agg.update(h1_c):
                     self._ctx_h4_fast.update(h4_c.close)
                     self._ctx_h4_slow.update(h4_c.close)
@@ -874,6 +888,7 @@ class LiveLSFScanner:
                 self._ctx_h1_fast.update(h1_c.close)
                 self._ctx_h1_slow.update(h1_c.close)
                 self._ctx_h1_close = h1_c.close
+                self._scalp_engine.on_h1_candle(h1_c)
                 for h4_c in self._ctx_h4_agg.update(h1_c):
                     self._ctx_h4_fast.update(h4_c.close)
                     self._ctx_h4_slow.update(h4_c.close)
@@ -894,9 +909,11 @@ class LiveLSFScanner:
                 self._ctx_m15_bb.update(m15_c.close)
                 self._ctx_m15_macd.update(m15_c.close)
                 self._ctx_m15_close = m15_c.close
+                self._scalp_engine.on_m15_candle(m15_c)
                 m15_i += 1
             # Warm up indicators/swings without firing historical trades
             self.engine.on_m5_close(bar)
+            self._scalp_engine.on_m5_candle(bar)
 
         last = raw_candles[-1]
         self._current_forming = Candle(
@@ -1031,6 +1048,7 @@ class LiveLSFScanner:
             self._ctx_m15_bb.update(m15_bar.close)
             self._ctx_m15_macd.update(m15_bar.close)
             self._ctx_m15_close = m15_bar.close
+            self._scalp_engine.on_m15_candle(m15_bar)
             for sw in sweeps:
                 move_txt = "dipped below a key floor and bounced back" if sw.direction.value == "LONG" else "spiked above a key ceiling and dropped back"
                 watch_txt = "BUY (Up)" if sw.direction.value == "LONG" else "SELL (Down)"
@@ -1049,6 +1067,7 @@ class LiveLSFScanner:
             self._ctx_h1_fast.update(h1_bar.close)
             self._ctx_h1_slow.update(h1_bar.close)
             self._ctx_h1_close = h1_bar.close
+            self._scalp_engine.on_h1_candle(h1_bar)
             for h4_c in self._ctx_h4_agg.update(h1_bar):
                 self._ctx_h4_fast.update(h4_c.close)
                 self._ctx_h4_slow.update(h4_c.close)
@@ -1085,6 +1104,13 @@ class LiveLSFScanner:
                 )
 
         sig = self.engine.on_m5_close(closed_m5)
+        # Isolated Scalping evaluation (never alters Day-Trading engine or signal flow)
+        try:
+            scalp_sig = self._scalp_engine.on_m5_candle(closed_m5)
+            if scalp_sig is not None and self.on_scalp_signal is not None:
+                self.on_scalp_signal(scalp_sig)
+        except Exception as scalp_exc:
+            logger.debug("Scalp evaluation error on %s: %s", self.symbol, scalp_exc)
         self._sync_telemetry()
         bias_txt = "Going Up" if self.status.h1_bias == "LONG" else ("Going Down" if self.status.h1_bias == "SHORT" else "Sideways")
         has_pending = (

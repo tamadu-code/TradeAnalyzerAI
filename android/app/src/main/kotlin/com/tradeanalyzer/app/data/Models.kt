@@ -93,6 +93,7 @@ data class OpenTrade(
     val trailingFloorUsd: Double? = null,
     val trailingPeakUsd: Double? = null,
     val purchaseTime: Long = 0L,
+    val tradeMode: String = "day",
 )
 
 data class TradeDiagnosisFact(
@@ -119,6 +120,7 @@ data class ClosedTrade(
     val sellTime: Long,
     val diagnosis: TradeDiagnosis? = null,
     val purchaseTime: Long = 0L,
+    val tradeMode: String = "day",
 )
 
 data class CandlePoint(
@@ -476,4 +478,44 @@ data class ProtectionStyleConfig(
     val overrides: Map<String, String> = emptyMap(),
     val markets: List<ProtectionStyleMarket> = emptyList(),
     val globalRecommendation: String = "",
+)
+
+data class ScalpStrengthRow(
+    val symbol: String,
+    val name: String,
+    val score: Int,
+    val regime: String,
+    val direction: String,
+    val m15Adx: Double?,
+    val scalpReady: Boolean,
+    val reason: String,
+)
+
+data class ScalpModeScorecard(
+    val totalTrades: Int = 0,
+    val wins: Int = 0,
+    val losses: Int = 0,
+    val winRatePct: Double = 0.0,
+    val profitFactor: Double = 0.0,
+    val netPnlUsd: Double = 0.0,
+    val avgR: Double = 0.0,
+    val avgHoldMin: Double = 0.0,
+    val maxDrawdownUsd: Double = 0.0,
+)
+
+data class ScalpLabStatus(
+    val enabled: Boolean = false,
+    val enableInvalidationCut: Boolean = false,
+    val riskPerTradePct: Double = 0.5,
+    val tpR: Double = 2.0,
+    val openScalpCount: Int = 0,
+    val maxTotalOpen: Int = 2,
+    val maxOpenPerSymbol: Int = 1,
+    val dailyRealizedPnlUsd: Double = 0.0,
+    val dailyLocked: Boolean = false,
+    val globalLossStreak: Int = 0,
+    val globalPauseRemainingSec: Int = 0,
+    val scalpScorecard: ScalpModeScorecard = ScalpModeScorecard(),
+    val dayScorecard: ScalpModeScorecard = ScalpModeScorecard(),
+    val strengthBoard: List<ScalpStrengthRow> = emptyList(),
 )

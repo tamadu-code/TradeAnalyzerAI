@@ -497,6 +497,11 @@ private fun Mt5ClosedDealRow(
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
                 )
+                val isScalpDeal = deal.tradeMode.equals("scalp", ignoreCase = true)
+                Mt5TagPill(
+                    text = if (isScalpDeal) "SCALP" else "DAY",
+                    color = if (isScalpDeal) c.mt5Blue else c.textMuted,
+                )
             }
             Text(
                 text = "Return $${"%.2f".format(deal.sellPrice)} · ${if (isWin) "Profit Goal" else "Stop Protected"}",

@@ -42,6 +42,9 @@ let lastWebAutoStratKey = "";
 let currentUser = null;
 let currentThemePref = "auto";
 let ownerViewMode = ""; // Defaults to the account set in Accounts & Safety; toggled in Trades per session
+let openModeFilter = "all"; // "all" | "day" | "scalp"
+let histModeFilter = "all"; // "all" | "day" | "scalp"
+let latestScalpStatus = null;
 let histRangeFilter = "recent20";
 let histOutcomeFilter = "all";
 let histMonthVal = "";
@@ -1848,8 +1851,14 @@ async function loadDerivTrades(forceRefresh = false) {
     const openList = document.getElementById("openTradesList");
     const isOwnerUser = !currentUser || currentUser.role === "owner";
     const isProUser = isOwnerUser || Boolean(currentUser && currentUser.is_pro);
-    openList.innerHTML = open.length
-      ? open.map(t => {
+    const filteredOpen = open.filter(t => {
+      const m = String(t.trade_mode || "day").toLowerCase();
+      if (openModeFilter === "day" && m === "scalp") return false;
+      if (openModeFilter === "scalp" && m !== "scalp") return false;
+      return true;
+    });
+    openList.innerHTML = filteredOpen.length
+      ? filteredOpen.map(t => {
         const pnlCls = t.profit >= 0 ? "mt5-pos" : "mt5-neg";
         if (t.contract_type === "MASKED" || t.symbol === "PRO_SIGNAL") {
           const minsLeft = Math.max(1, Math.ceil(Number(t.masked_seconds_left || 60) / 60));
@@ -1869,6 +1878,10 @@ async function loadDerivTrades(forceRefresh = false) {
             </div>`;
         }
         const isBuy = t.contract_type === "MULTUP";
+        const isScalp = String(t.trade_mode || "day").toLowerCase() === "scalp";
+        const modeBadge = isOwnerUser
+          ? `<span class="badge ${isScalp ? "cyan" : "status"}" style="font-size:10px;padding:1px 5px;margin-left:4px;">${isScalp ? "⚡ SCALP" : "DAY"}</span>`
+          : "";
         const dec = symbolDecimals(t.symbol);
         const entryStr = t.entry_spot != null ? Number(t.entry_spot).toFixed(dec) : "—";
         const curStr = t.current_spot != null ? Number(t.current_spot).toFixed(dec) : "—";
@@ -1893,6 +1906,7 @@ async function loadDerivTrades(forceRefresh = false) {
               <div class="mt5-row-top">
                 <span class="mt5-row-sym">${friendlySymbol(t.symbol)},</span>
                 <span class="mt5-row-dir ${isBuy ? "buy" : "sell"}">${isBuy ? "buy" : "sell"} $${t.buy_price.toFixed(2)}</span>
+                ${modeBadge}
                 <span style="font-size:11px;color:var(--accent);font-weight:600;margin-left:4px;">Chart &rarr;</span>
               </div>
               <div class="mt5-row-sub mono">${entryStr} &rarr; ${curStr} &nbsp;·&nbsp; ${t.profit_percentage.toFixed(1)}%</div>
@@ -1928,6 +1942,9 @@ function renderClosedHistoryList() {
   const curMonthWat = _watYmd(nowSec).slice(0, 7);
 
   let filtered = allClosed.filter(t => {
+    const tMode = String(t.trade_mode || "day").toLowerCase();
+    if (histModeFilter === "day" && tMode === "scalp") return false;
+    if (histModeFilter === "scalp" && tMode !== "scalp") return false;
     const pnl = Number(t.profit || 0);
     if (histOutcomeFilter === "win" && pnl < 0) return false;
     if (histOutcomeFilter === "loss" && pnl >= 0) return false;
@@ -1968,6 +1985,10 @@ function renderClosedHistoryList() {
     ? filtered.map(t => {
       const p = parseShortcodeParts(t.shortcode);
       const isWin = t.profit >= 0;
+      const isScalpDeal = String(t.trade_mode || "day").toLowerCase() === "scalp";
+      const dealModeBadge = (!currentUser || currentUser.role === "owner")
+        ? `<span class="badge ${isScalpDeal ? "cyan" : "status"}" style="font-size:10px;padding:1px 5px;margin-left:4px;">${isScalpDeal ? "⚡ SCALP" : "DAY"}</span>`
+        : "";
       const cid = String(t.contract_id || "");
       const diag = t.diagnosis || {};
       const peBadge = diag.post_exit_badge
@@ -1983,6 +2004,7 @@ function renderClosedHistoryList() {
             <div class="mt5-row-top">
               <span class="mt5-row-sym">${p.sym},</span>
               <span class="mt5-row-dir ${p.dir}">${p.dirLabel} $${t.buy_price.toFixed(2)}</span>
+              ${dealModeBadge}
             </div>
             <div class="mt5-row-sub mono">Return $${t.sell_price.toFixed(2)} · ${isWin ? "Profit Goal" : "Stop Protected"}${peBadge}</div>
             ${timeRangeLine}
@@ -2291,6 +2313,151 @@ async function init() {
     });
   });
 
+  // Open Positions mode filter (All | Day | Scalp)
+  document.querySelectorAll("#openModeFilterBar [data-omode]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      openModeFilter = btn.dataset.omode || "all";
+      document.querySelectorAll("#openModeFilterBar [data-omode]").forEach(b => {
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.style.fontWeight = active ? "700" : "";
+      });
+      refreshDerivTrades(false);
+    });
+  });
+
+  // Closed Deals mode filter (All | Day Trades | Scalp Lab)
+  document.querySelectorAll("#histModeFilterBar [data-hmode]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      histModeFilter = btn.dataset.hmode || "all";
+      document.querySelectorAll("#histModeFilterBar [data-hmode]").forEach(b => {
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.style.fontWeight = active ? "700" : "";
+      });
+      renderClosedHistoryList();
+    });
+  });
+
+  async function refreshScalpLab() {
+    if (currentUser && currentUser.role !== "owner") return;
+    try {
+      const data = await api("/api/scalp/status");
+      latestScalpStatus = data;
+      const on = Boolean(data.enabled);
+      const badge = document.getElementById("scalpModeBadge");
+      const btn = document.getElementById("btnToggleScalpMode");
+      const invBtn = document.getElementById("btnToggleScalpInvCut");
+      if (badge) {
+        badge.textContent = on ? "ON (DEMO)" : "OFF";
+        badge.className = `badge ${on ? "long" : "status"}`;
+      }
+      if (btn) {
+        btn.textContent = on ? "Turn Scalping OFF" : "Turn Scalping ON";
+        btn.className = on ? "pill danger" : "btn-primary sm";
+      }
+      if (invBtn) {
+        invBtn.textContent = data.enable_invalidation_cut ? "M5 Cut: ON" : "M5 Cut: OFF (Hard SL)";
+      }
+
+      const scWrap = document.getElementById("scalpScorecardWrap");
+      if (scWrap) {
+        const s = data.scalp_scorecard || {};
+        const d = data.day_scorecard || {};
+        const fmtPnl = v => `${Number(v || 0) >= 0 ? "+" : "-"}$${Math.abs(Number(v || 0)).toFixed(2)}`;
+        scWrap.innerHTML = `
+          <div class="risk-row">
+            <span>⚡ Scalp Lab (Demo)</span>
+            <strong class="${Number(s.net_pnl_usd || 0) >= 0 ? "mt5-pos" : "mt5-neg"}">${fmtPnl(s.net_pnl_usd)} · ${s.total_trades || 0}T · ${Number(s.win_rate_pct || 0).toFixed(1)}% WR · PF ${Number(s.profit_factor || 0).toFixed(2)}</strong>
+          </div>
+          <div class="risk-row">
+            <span>Day Trading (Isolated)</span>
+            <strong class="${Number(d.net_pnl_usd || 0) >= 0 ? "mt5-pos" : "mt5-neg"}">${fmtPnl(d.net_pnl_usd)} · ${d.total_trades || 0}T · ${Number(d.win_rate_pct || 0).toFixed(1)}% WR · PF ${Number(d.profit_factor || 0).toFixed(2)}</strong>
+          </div>
+          <div class="risk-row">
+            <span>Scalp Avg R / Avg Hold / Max DD</span>
+            <strong>${Number(s.avg_r || 0) >= 0 ? "+" : ""}${Number(s.avg_r || 0).toFixed(2)}R · ${Number(s.avg_hold_min || 0).toFixed(1)}m · -$${Number(s.max_drawdown_usd || 0).toFixed(2)}</strong>
+          </div>`;
+      }
+
+      const sbWrap = document.getElementById("scalpStrengthBoard");
+      if (sbWrap) {
+        const board = data.strength_board || [];
+        sbWrap.innerHTML = board.length
+          ? board.map(row => {
+            const ready = Boolean(row.scalp_ready);
+            const dirTxt = row.direction === "LONG" ? "UP" : (row.direction === "SHORT" ? "DOWN" : "FLAT");
+            const adxTxt = row.m15_adx != null ? `ADX ${Number(row.m15_adx).toFixed(1)}` : "Warming";
+            return `
+              <div class="risk-row">
+                <div>
+                  <strong>${escapeHtml(row.name || row.symbol)}</strong>
+                  <span class="badge ${ready ? "long" : "status"}" style="font-size:10px;margin-left:6px;">${ready ? "SCALP READY" : escapeHtml(row.regime || "WAIT")}</span>
+                  <div class="muted" style="font-size:11px;margin-top:2px;">${escapeHtml(row.reason || "")}</div>
+                </div>
+                <strong class="${ready ? "mt5-pos" : ""}">${row.score || 0}/100 · ${dirTxt} · ${adxTxt}</strong>
+              </div>`;
+          }).join("")
+          : `<div class="mt5-empty-row">No scalp instruments configured</div>`;
+      }
+
+      const gWrap = document.getElementById("scalpGuardsList");
+      if (gWrap) {
+        const cb = data.circuit_breaker || {};
+        const dailyPnl = Number(cb.daily_realized_pnl_usd || 0);
+        const pauseMin = Math.ceil(Number(cb.global_pause_remaining_sec || 0) / 60);
+        gWrap.innerHTML = `
+          <div class="risk-row"><span>Open Scalps / Cap</span><strong>${data.open_scalp_count || 0} / ${data.max_total_open || 2} (Max ${data.max_open_per_symbol || 1}/symbol)</strong></div>
+          <div class="risk-row"><span>Risk Per Scalp / Broker TP</span><strong>${Number(data.risk_per_trade_pct || 0.5).toFixed(2)}% Demo · 1:${Number(data.tp_r || 2.0).toFixed(1)}R</strong></div>
+          <div class="risk-row"><span>Profit-Extraction Ratchet</span><strong>Locks +0.90R after +1.35R peak · Trails -0.25R after +1.65R</strong></div>
+          <div class="risk-row"><span>Scalp Daily P&amp;L / Lock</span><strong class="${dailyPnl >= 0 ? "mt5-pos" : "mt5-neg"}">${dailyPnl >= 0 ? "+" : "-"}$${Math.abs(dailyPnl).toFixed(2)} ${cb.daily_locked ? "(LOCKED TODAY)" : "(Active)"}</strong></div>
+          <div class="risk-row"><span>Losing-Streak Circuit Breaker</span><strong>${pauseMin > 0 ? `PAUSED (${pauseMin}m left)` : `Loss Streak: ${cb.global_loss_streak || 0} / 3`}</strong></div>`;
+      }
+    } catch (e) {
+      const sbWrap = document.getElementById("scalpStrengthBoard");
+      if (sbWrap) sbWrap.innerHTML = `<div class="mt5-empty-row">Scalp Lab status unavailable: ${escapeHtml(e.message)}</div>`;
+    }
+  }
+
+  const toggleScalpBtn = document.getElementById("btnToggleScalpMode");
+  if (toggleScalpBtn) {
+    toggleScalpBtn.addEventListener("click", async () => {
+      const next = !(latestScalpStatus && latestScalpStatus.enabled);
+      toggleScalpBtn.disabled = true;
+      try {
+        await api("/api/scalp/toggle", {
+          method: "POST",
+          body: JSON.stringify({ enabled: next }),
+        });
+        await refreshScalpLab();
+      } catch (e) {
+        alert(`Could not toggle Scalp Lab: ${e.message}`);
+      } finally {
+        toggleScalpBtn.disabled = false;
+      }
+    });
+  }
+
+  const toggleInvBtn = document.getElementById("btnToggleScalpInvCut");
+  if (toggleInvBtn) {
+    toggleInvBtn.addEventListener("click", async () => {
+      const curEn = Boolean(latestScalpStatus && latestScalpStatus.enabled);
+      const nextInv = !(latestScalpStatus && latestScalpStatus.enable_invalidation_cut);
+      toggleInvBtn.disabled = true;
+      try {
+        await api("/api/scalp/toggle", {
+          method: "POST",
+          body: JSON.stringify({ enabled: curEn, enable_invalidation_cut: nextInv }),
+        });
+        await refreshScalpLab();
+      } catch (e) {
+        alert(`Could not update M5 Invalidation Cut: ${e.message}`);
+      } finally {
+        toggleInvBtn.disabled = false;
+      }
+    });
+  }
+
   // Bot & Lab sub-tabs
   document.querySelectorAll("#botSubTabs .mt5-subtab").forEach(btn => {
     btn.addEventListener("click", () => {
@@ -2299,6 +2466,7 @@ async function init() {
       document.querySelectorAll("#view-bot .sub-pane").forEach(p => p.classList.remove("active"));
       document.getElementById(`bpane-${btn.dataset.btab}`).classList.add("active");
       if (btn.dataset.btab === "simulator" && allReports.length) renderSelectedReport();
+      if (btn.dataset.btab === "scalp") refreshScalpLab();
     });
   });
 

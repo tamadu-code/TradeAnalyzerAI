@@ -352,15 +352,18 @@ class TradeDNARecorder:
         tp_usd: float,
         ticket_role: str = "FULL",
         dna_context: dict[str, Any] | None = None,
+        trade_mode: str = "day",
     ) -> dict[str, Any]:
         cid = str(contract_id)
         ctx = dna_context or {}
         now_ep = int(time.time())
         utc_hr = datetime.fromtimestamp(now_ep, tz=timezone.utc).hour
+        mode_norm = "scalp" if str(trade_mode or "day").lower() == "scalp" else "day"
         rec: dict[str, Any] = {
             "contract_id": cid,
             "symbol": symbol,
             "direction": direction.upper(),
+            "trade_mode": mode_norm,
             "ticket_role": ticket_role,
             "strategy": str(ctx.get("strategy", "unknown")),
             "h4_bias": str(ctx.get("h4_bias", "NEUTRAL")),
@@ -666,6 +669,9 @@ class TradeDNARecorder:
         for rec in self.records.values():
             if not rec.get("closed"):
                 continue
+            # Strictly isolate Day-Trading self-learning from experimental Scalp Lab trades
+            if str(rec.get("trade_mode", "day")).lower() == "scalp":
+                continue
             closed_all.append(rec)
             by_sym[str(rec["symbol"])].append(rec)
             for tag in rec.get("diagnosis_tags", []):
@@ -755,17 +761,84 @@ class TradeDNARecorder:
         rec = self.records.get(cid)
         return build_plain_english_diagnosis(record=rec, closed_trade=closed_trade, symbol_tweaks=symbol_tweaks)
 
+    def compute_mode_scorecard(self, trade_mode: str = "scalp") -> dict[str, Any]:
+        """Compute independent performance metrics for 'scalp' or 'day' closed trades."""
+        want = "scalp" if str(trade_mode).lower() == "scalp" else "day"
+        rows = [
+            r
+            for r in self.records.values()
+            if r.get("closed") and str(r.get("trade_mode", "day")).lower() == want
+        ]
+        rows.sort(key=lambda r: int(r.get("closed_epoch") or r.get("entry_epoch") or 0))
+        total = len(rows)
+        wins = sum(1 for r in rows if bool(r.get("won")))
+        losses = total - wins
+        pnls = [float(r.get("pnl_usd") or 0.0) for r in rows]
+        gross_win = sum(p for p in pnls if p > 0.0)
+        gross_loss = sum(abs(p) for p in pnls if p < 0.0)
+        pf = (gross_win / gross_loss) if gross_loss > 0.0 else (9.99 if gross_win > 0.0 else 0.0)
+        net = round(sum(pnls), 2)
+        r_vals = [float(r.get("r_multiple") or 0.0) for r in rows]
+        avg_r = round(sum(r_vals) / total, 2) if total else 0.0
+        holds: list[float] = []
+        for r in rows:
+            e_ep = int(r.get("entry_epoch") or 0)
+            c_ep = int(r.get("closed_epoch") or 0)
+            if e_ep > 0 and c_ep >= e_ep:
+                holds.append((c_ep - e_ep) / 60.0)
+        avg_hold_min = round(sum(holds) / len(holds), 1) if holds else 0.0
+
+        # Peak-to-trough dollar drawdown on closed equity curve
+        cum = 0.0
+        peak = 0.0
+        max_dd = 0.0
+        for p in pnls:
+            cum += p
+            if cum > peak:
+                peak = cum
+            dd = peak - cum
+            if dd > max_dd:
+                max_dd = dd
+
+        by_sym: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            s = str(r.get("symbol") or "UNKNOWN")
+            bucket = by_sym.setdefault(s, {"trades": 0, "wins": 0, "losses": 0, "net_pnl_usd": 0.0})
+            bucket["trades"] += 1
+            if r.get("won"):
+                bucket["wins"] += 1
+            else:
+                bucket["losses"] += 1
+            bucket["net_pnl_usd"] = round(bucket["net_pnl_usd"] + float(r.get("pnl_usd") or 0.0), 2)
+        for s, b in by_sym.items():
+            b["win_rate_pct"] = round((b["wins"] / b["trades"]) * 100.0, 1) if b["trades"] else 0.0
+
+        return {
+            "trade_mode": want,
+            "total_trades": total,
+            "wins": wins,
+            "losses": losses,
+            "win_rate_pct": round((wins / total) * 100.0, 1) if total else 0.0,
+            "profit_factor": round(pf, 2),
+            "net_pnl_usd": net,
+            "avg_r": avg_r,
+            "avg_hold_min": avg_hold_min,
+            "max_drawdown_usd": round(max_dd, 2),
+            "by_symbol": by_sym,
+        }
+
     def enrich_closed_trades(
         self,
         closed_trades: list[dict[str, Any]],
         symbol_tweaks: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        """Return copies of closed Deriv trades with plain-English `diagnosis` attached to each deal."""
+        """Return copies of closed Deriv trades with plain-English `diagnosis` & `trade_mode` attached."""
         out: list[dict[str, Any]] = []
         for t in closed_trades:
             item = dict(t)
             cid = str(t.get("contract_id", ""))
             rec = self.records.get(cid) if cid else None
+            item["trade_mode"] = str(rec.get("trade_mode", "day")).lower() if rec else "day"
             item["diagnosis"] = build_plain_english_diagnosis(
                 record=rec, closed_trade=t, symbol_tweaks=symbol_tweaks
             )

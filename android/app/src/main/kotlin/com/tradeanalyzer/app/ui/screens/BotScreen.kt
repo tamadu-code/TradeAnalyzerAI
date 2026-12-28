@@ -15,9 +15,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,11 +38,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tradeanalyzer.app.data.JournalEntry
 import com.tradeanalyzer.app.data.PlainEnglish
+import com.tradeanalyzer.app.data.ScalpLabStatus
 import com.tradeanalyzer.app.ui.AppUiState
 import com.tradeanalyzer.app.ui.theme.LocalBrandColors
+import kotlin.math.abs
 
 private enum class BotSubTab(val label: String) {
     LEARNING("LEARNING"),
+    SCALP("SCALP"),
     SIMULATOR("SIMULATOR"),
     JOURNAL("JOURNAL"),
 }
@@ -49,6 +55,8 @@ fun BotScreen(
     state: AppUiState,
     onOpenDrawer: () -> Unit,
     onLoadLearning: () -> Unit,
+    onLoadScalp: () -> Unit,
+    onToggleScalp: (enabled: Boolean, enableInvalidationCut: Boolean?) -> Unit,
     onLoadJournal: () -> Unit,
     onRunCycle: () -> Unit,
     onRunSimulation: (symbol: String, strategy: String, entryMode: String, tp2R: Double, useTrend: Boolean) -> Unit,
@@ -64,6 +72,7 @@ fun BotScreen(
         Mt5TopBar(
             title = when (subTab) {
                 BotSubTab.LEARNING -> "Bot · Learning & DNA"
+                BotSubTab.SCALP -> "Bot · Scalp Lab (Demo)"
                 BotSubTab.SIMULATOR -> "Bot · Strategy Simulator"
                 BotSubTab.JOURNAL -> "Bot · Live Journal"
             },
@@ -113,6 +122,13 @@ fun BotScreen(
                     onLoadLearning = onLoadLearning,
                     onRunCycle = onRunCycle,
                 )
+                BotSubTab.SCALP -> ScalpLabScreen(
+                    status = state.scalpStatus,
+                    busy = state.scalpBusy,
+                    isOwner = state.user?.isOwner == true,
+                    onRefresh = onLoadScalp,
+                    onToggle = onToggleScalp,
+                )
                 BotSubTab.SIMULATOR -> SimulatorScreen(
                     state = state,
                     onRunSimulation = onRunSimulation,
@@ -123,6 +139,226 @@ fun BotScreen(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ScalpLabScreen(
+    status: ScalpLabStatus?,
+    busy: Boolean,
+    isOwner: Boolean,
+    onRefresh: () -> Unit,
+    onToggle: (enabled: Boolean, enableInvalidationCut: Boolean?) -> Unit,
+) {
+    val c = LocalBrandColors.current
+    LaunchedEffect(Unit) { onRefresh() }
+
+    if (!isOwner) {
+        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = "Scalp Lab (Demo-Only) is currently available to the bot owner while testing.",
+                color = c.textMuted,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+            )
+        }
+        return
+    }
+
+    val st = status ?: ScalpLabStatus()
+    val on = st.enabled
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.bg),
+    ) {
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.surface)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Scalp Lab (Demo-Only · 5 Synthetics)",
+                            color = c.textPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "M5 Pullback-Continuation · Day Trading stays 100% isolated & uninterrupted.",
+                            color = c.textMuted,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    Mt5TagPill(
+                        text = if (on) "ON (DEMO)" else "OFF",
+                        color = if (on) c.mt5Green else c.textMuted,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { onToggle(!on, null) },
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (on) c.mt5Red else c.mt5Blue,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = if (on) "Turn Scalping OFF" else "Turn Scalping ON",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { onToggle(on, !st.enableInvalidationCut) },
+                        enabled = !busy,
+                    ) {
+                        Text(
+                            text = if (st.enableInvalidationCut) "M5 Cut: ON" else "M5 Cut: OFF",
+                            fontSize = 11.5.sp,
+                            color = c.textPrimary,
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = c.border, thickness = 1.dp)
+        }
+
+        item {
+            Mt5SectionBar(
+                title = "Side-by-Side Demo Scorecards",
+                trailing = { Mt5TagPill(text = "ISOLATED", color = c.mt5Blue) },
+            )
+            val s = st.scalpScorecard
+            val d = st.dayScorecard
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val sSign = if (s.netPnlUsd >= 0.0) "+" else "-"
+                val dSign = if (d.netPnlUsd >= 0.0) "+" else "-"
+                Mt5KvLine(
+                    label = "Scalp Lab (Demo)",
+                    value = "$sSign$${"%.2f".format(abs(s.netPnlUsd))} · ${s.totalTrades}T · ${"%.1f".format(s.winRatePct)}% WR · PF ${"%.2f".format(s.profitFactor)}",
+                    valueColor = if (s.netPnlUsd >= 0.0) c.mt5Green else c.mt5Red,
+                )
+                Mt5KvLine(
+                    label = "Day Trading",
+                    value = "$dSign$${"%.2f".format(abs(d.netPnlUsd))} · ${d.totalTrades}T · ${"%.1f".format(d.winRatePct)}% WR · PF ${"%.2f".format(d.profitFactor)}",
+                    valueColor = if (d.netPnlUsd >= 0.0) c.mt5Green else c.mt5Red,
+                )
+                Mt5KvLine(
+                    label = "Open Scalps / Cap",
+                    value = "${st.openScalpCount} / ${st.maxTotalOpen} (Max ${st.maxOpenPerSymbol}/sym)",
+                )
+                val dailySign = if (st.dailyRealizedPnlUsd >= 0.0) "+" else "-"
+                Mt5KvLine(
+                    label = "Scalp Daily P&L",
+                    value = "$dailySign$${"%.2f".format(abs(st.dailyRealizedPnlUsd))} ${if (st.dailyLocked) "(LOCKED)" else "(Active)"}",
+                    valueColor = if (st.dailyRealizedPnlUsd >= 0.0) c.mt5Green else c.mt5Red,
+                )
+                Mt5KvLine(
+                    label = "Loss Streak Guard",
+                    value = if (st.globalPauseRemainingSec > 0) "PAUSED (${(st.globalPauseRemainingSec + 59) / 60}m left)" else "${st.globalLossStreak} / 3",
+                )
+            }
+            HorizontalDivider(color = c.border, thickness = 1.dp)
+        }
+
+        item {
+            Mt5SectionBar(
+                title = "Instrument Strength Board (5 Synthetics)",
+                trailing = { Mt5TagPill(text = "M15 ADX + H1", color = c.mt5Green) },
+            )
+        }
+
+        if (st.strengthBoard.isEmpty()) {
+            item {
+                Text(
+                    text = "Warming up instrument strength metrics...",
+                    color = c.textMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        } else {
+            items(st.strengthBoard, key = { it.symbol }) { row ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = row.name,
+                                color = c.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Mt5TagPill(
+                                text = if (row.scalpReady) "SCALP READY" else row.regime,
+                                color = if (row.scalpReady) c.mt5Green else c.textMuted,
+                            )
+                        }
+                        Text(
+                            text = "${row.score}/100 · ${row.direction}",
+                            color = if (row.scalpReady) c.mt5Green else c.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Text(
+                        text = row.reason,
+                        color = c.textMuted,
+                        fontSize = 11.5.sp,
+                    )
+                }
+                HorizontalDivider(color = c.border, thickness = 0.8.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Mt5KvLine(
+    label: String,
+    value: String,
+    valueColor: Color? = null,
+) {
+    val c = LocalBrandColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text = label, color = c.textMuted, fontSize = 12.sp)
+        Text(
+            text = value,
+            color = valueColor ?: c.textPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+        )
     }
 }
 

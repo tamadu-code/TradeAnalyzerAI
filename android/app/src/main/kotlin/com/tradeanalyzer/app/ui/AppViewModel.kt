@@ -18,6 +18,7 @@ import com.tradeanalyzer.app.data.PendingSignalItem
 import com.tradeanalyzer.app.data.PlainEnglish
 import com.tradeanalyzer.app.data.ProOffer
 import com.tradeanalyzer.app.data.ProtectionStyleConfig
+import com.tradeanalyzer.app.data.ScalpLabStatus
 import com.tradeanalyzer.app.data.ScannerInfo
 import com.tradeanalyzer.app.data.SimTradeEvent
 import com.tradeanalyzer.app.data.SimulationProgress
@@ -65,6 +66,8 @@ data class AppUiState(
 
     val learning: LearningReport? = null,
     val learningBusy: Boolean = false,
+    val scalpStatus: ScalpLabStatus? = null,
+    val scalpBusy: Boolean = false,
     val journal: List<JournalEntry> = emptyList(),
 
     val simulation: SimulationProgress = SimulationProgress(),
@@ -918,6 +921,40 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { api.getLearningReport() }.onSuccess { rep ->
                 _ui.update { it.copy(learning = rep, learningBusy = rep.running) }
                 if (rep.running) startLearningPolling()
+            }
+        }
+    }
+
+    fun loadScalpStatus() {
+        if (_ui.value.user?.isOwner != true) return
+        viewModelScope.launch {
+            runCatching { api.getScalpStatus() }.onSuccess { status ->
+                _ui.update { it.copy(scalpStatus = status) }
+            }
+        }
+    }
+
+    fun toggleScalpMode(enabled: Boolean, enableInvalidationCut: Boolean? = null) {
+        if (_ui.value.user?.isOwner != true) return
+        viewModelScope.launch {
+            _ui.update { it.copy(scalpBusy = true) }
+            runCatching {
+                api.toggleScalpMode(enabled, enableInvalidationCut)
+                api.getScalpStatus()
+            }.onSuccess { status ->
+                _ui.update {
+                    it.copy(
+                        scalpStatus = status,
+                        scalpBusy = false,
+                        bannerMessage = if (status.enabled) {
+                            "Scalp Lab (Demo-Only) ON — Day Trading stays unaffected"
+                        } else {
+                            "Scalp Lab OFF — Day Trading continues normally"
+                        },
+                    )
+                }
+            }.onFailure { err ->
+                _ui.update { it.copy(scalpBusy = false, bannerMessage = err.message ?: "Scalp toggle failed") }
             }
         }
     }

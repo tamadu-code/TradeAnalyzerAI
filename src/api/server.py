@@ -73,6 +73,13 @@ from src.live.executor import DerivDemoExecutor, select_multiplier_for_sl
 from src.live.news_shield import EconomicNewsShield
 from src.live.notifier import AlertNotifier, format_wat_timestamp, friendly_direction, friendly_symbol
 from src.live.scanner import LiveLSFScanner
+from src.engine.scalping import (
+    SCALP_DEFAULT_SYMBOLS,
+    ScalpCircuitBreaker,
+    ScalpConfig,
+    compute_scalp_trailing_floor_r,
+    evaluate_scalp_position_exit,
+)
 from src.models import TradeSignal
 from src.risk.guardian import RiskGuardian
 
@@ -102,6 +109,18 @@ _EXEC_SYMBOL_COOLDOWN_SEC: float = 300.0
 _LIVE_GUARDIANS: dict[str, RiskGuardian] = {}
 _LAST_ACCOUNT_BALANCES: dict[str, float] = {}
 _PROFIT_LOCK_PEAKS: dict[int, float] = {}
+SCALP_CONTRACT_IDS: set[int] = {
+    int(cid)
+    for cid, rec in LEARNER.dna_recorder.records.items()
+    if str(rec.get("trade_mode", "day")).lower() == "scalp" and str(cid).isdigit()
+}
+_SCALP_CLOSED_FEED_CIDS: set[int] = {
+    int(cid)
+    for cid, rec in LEARNER.dna_recorder.records.items()
+    if str(rec.get("trade_mode", "day")).lower() == "scalp" and rec.get("closed") and str(cid).isdigit()
+}
+_SCALP_EXEC_LOCKS: dict[str, asyncio.Lock] = {}
+SCALP_BREAKER = ScalpCircuitBreaker(cfg=ScalpConfig(enabled=False, symbols=SCALP_DEFAULT_SYMBOLS))
 REAL_MONEY_SEED_WINNERS: set[str] = {"R_50", "cryBTCUSD", "cryETHUSD"}
 
 
@@ -131,7 +150,9 @@ def is_real_money_approved(symbol: str, balance: float = 100.0) -> tuple[bool, s
         return (False, f"PAUSED ({pause_reason})")
     recs = [
         r for r in LEARNER.dna_recorder.records.values()
-        if r.get("closed") and str(r.get("symbol", "")) == symbol
+        if r.get("closed")
+        and str(r.get("symbol", "")) == symbol
+        and str(r.get("trade_mode", "day")).lower() != "scalp"
     ]
     recs.sort(key=lambda r: float(r.get("closed_at") or r.get("opened_at") or 0.0))
     recent = recs[-10:]
@@ -1139,7 +1160,16 @@ async def _auto_execute_demo_locked(
                     sync_closed_demo_trades(closed_list)
                     if LEARNER.dna_recorder.finalize_closed_trades(closed_list) > 0:
                         LEARNER.refresh_dna_tweaks()
-                leg_open = leg_book.get("open_trades", [])
+                leg_open_raw = leg_book.get("open_trades", [])
+                # 100% Isolation: Day Trading ignores open Scalp Lab contracts for symbol & total slot caps
+                leg_open = [
+                    t for t in leg_open_raw
+                    if not (
+                        not is_real_leg
+                        and t.get("contract_id") is not None
+                        and int(t["contract_id"]) in SCALP_CONTRACT_IDS
+                    )
+                ]
                 leg_acc = _get_owner_deriv_client().get_active_account(
                     account_mode=leg_mode, allow_real=is_real_leg
                 )
@@ -1390,6 +1420,115 @@ async def _auto_execute_demo_locked(
             STATE.pending_signal["status"] = f"EXEC_ERROR: {exc}"
 
 
+def _sync_scalp_breaker_from_state() -> None:
+    """Keep `SCALP_BREAKER.cfg` synchronized with persisted `_RuntimeState` scalp toggles."""
+    SCALP_BREAKER.cfg = ScalpConfig(
+        enabled=bool(STATE.scalping_enabled),
+        symbols=tuple(STATE.scalp_symbols),
+        enable_invalidation_cut=bool(STATE.scalp_invalidation_cut),
+    )
+
+
+def _on_scalp_signal(sig: TradeSignal) -> None:
+    """Isolated Scalp Lab signal callback (Demo-Only; never touches Day-Trading flow)."""
+    if STATE.emergency_stop or not STATE.scalping_enabled:
+        return
+    if sig.symbol not in STATE.scalp_symbols:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(_handle_scalp_signal_async(sig))
+    except RuntimeError:
+        pass
+
+
+async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
+    """Execute one isolated Owner Demo-Only Scalp trade when Strength Gate & Circuit Breaker pass."""
+    lock = _SCALP_EXEC_LOCKS.setdefault(sig.symbol, asyncio.Lock())
+    async with lock:
+        if STATE.emergency_stop or not STATE.scalping_enabled:
+            return
+        _sync_scalp_breaker_from_state()
+        try:
+            EXECUTOR.client = _get_owner_deriv_client()
+            EXECUTOR.set_account_mode("demo", allow_real=False)
+            book = await EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=120.0, profit_table_ttl=90.0)
+            open_scalps = [
+                t
+                for t in book.get("open_trades", [])
+                if t.get("contract_id") is not None and int(t["contract_id"]) in SCALP_CONTRACT_IDS
+            ]
+            demo_acc = _get_owner_deriv_client().get_active_account(account_mode="demo", allow_real=False)
+            demo_bal = float(demo_acc.get("balance", 0.0))
+            if demo_bal <= 0.0:
+                return
+            now_ts = time.time()
+            allowed, reject_reason = SCALP_BREAKER.can_open(sig.symbol, open_scalps, now_ts, demo_bal)
+            if not allowed:
+                logger.info("Scalp Lab skipped on %s: %s", sig.symbol, reject_reason)
+                return
+
+            stake_usd = round(max(1.0, demo_bal * (SCALP_BREAKER.cfg.risk_per_trade_pct / 100.0)), 2)
+            tp_r = float(SCALP_BREAKER.cfg.tp_r)
+            recs = await EXECUTOR.execute_split_trade(
+                symbol=sig.symbol,
+                direction=sig.direction.value,
+                total_risk_usd=stake_usd,
+                tp1_r=1.0,
+                tp2_r=tp_r,
+                entry_price=float(sig.entry_price),
+                stop_loss=float(sig.stop_loss),
+            )
+            SCALP_BREAKER.record_trade_opened(sig.symbol, now_ts)
+            dna_ctx = {
+                "strategy": "m5_strength_scalp",
+                "h4_bias": sig.metadata.get("h1_bias", "NEUTRAL"),
+                "h1_bias": sig.metadata.get("h1_bias", "NEUTRAL"),
+                "h4_h1_aligned": True,
+                "adx": sig.metadata.get("m15_adx"),
+                "rsi": sig.metadata.get("m5_rsi"),
+                "atr": sig.metadata.get("m5_atr"),
+                "indicator_verdict": f"STRENGTH_{sig.metadata.get('strength_score', 0)}",
+                "indicator_score_pct": sig.metadata.get("strength_score", 0),
+            }
+            for rec in recs:
+                cid = rec.get("contract_id")
+                if cid is not None:
+                    cid_int = int(cid)
+                    SCALP_CONTRACT_IDS.add(cid_int)
+                    LEARNER.dna_recorder.record_entry(
+                        contract_id=cid_int,
+                        symbol=sig.symbol,
+                        direction=sig.direction.value,
+                        stake_usd=float(rec.get("buy_price", stake_usd)),
+                        tp_usd=float(rec.get("take_profit_usd", stake_usd * tp_r)),
+                        ticket_role="SCALP_DEMO",
+                        dna_context=dna_ctx,
+                        trade_mode="scalp",
+                    )
+            if recs:
+                _DERIV_TRADES_CACHE["ts"] = 0.0
+                _DERIV_ACC_CACHE["ts"] = 0.0
+                sym_name = friendly_symbol(sig.symbol)
+                dir_txt = friendly_direction(sig.direction.value)
+                used_mult = recs[0].get("multiplier")
+                mult_tag = f" · {used_mult}x" if used_mult else ""
+                _notify_owner_with_chart_bg(
+                    f"⚡ <b>SCALP LAB (DEMO) Opened</b>\n"
+                    f"<b>{dir_txt}</b> · {sym_name}{mult_tag}\n"
+                    f"Strength: <b>{sig.metadata.get('strength_score', 0)}/100</b> (M15 ADX {sig.metadata.get('m15_adx', 0):.1f})\n"
+                    f"Risking: <b>${stake_usd:.2f}</b> · Target: <b>1:{tp_r:g} (+${stake_usd * tp_r:.2f})</b>\n"
+                    f"Ratchet locks +0.90R after +1.35R peak",
+                    symbol=sig.symbol,
+                    direction=sig.direction.value,
+                    entry=float(sig.entry_price),
+                    stop_loss=float(sig.stop_loss),
+                    target_rr=tp_r,
+                )
+        except Exception as exc:
+            logger.warning("Scalp Lab execution failed on %s: %s", sig.symbol, exc)
+
+
 def _build_scanner_for_symbol(
     sym: str,
     strategy: str,
@@ -1418,6 +1557,7 @@ def _build_scanner_for_symbol(
             config=sym_cfg,
             symbol=sym,
             on_signal=_on_live_signal,
+            on_scalp_signal=_on_scalp_signal,
             strategy="forex_asian_breakout",
             fx_breakout_config=fx_cfg,
             secondary_strategy=sec_name,
@@ -1430,6 +1570,7 @@ def _build_scanner_for_symbol(
             config=sym_cfg,
             symbol=sym,
             on_signal=_on_live_signal,
+            on_scalp_signal=_on_scalp_signal,
             strategy="forex_trend_pullback",
             fx_trend_config=tp_cfg,
             secondary_strategy=sec_name,
@@ -1442,6 +1583,7 @@ def _build_scanner_for_symbol(
             config=sym_cfg,
             symbol=sym,
             on_signal=_on_live_signal,
+            on_scalp_signal=_on_scalp_signal,
             strategy="mt5_trendline",
             mt5_trendline_config=tl_cfg,
             secondary_strategy=sec_name,
@@ -1454,6 +1596,7 @@ def _build_scanner_for_symbol(
             config=sym_cfg,
             symbol=sym,
             on_signal=_on_live_signal,
+            on_scalp_signal=_on_scalp_signal,
             strategy="mt5_mean_reversion",
             mt5_mean_rev_config=mr_cfg,
             secondary_strategy=sec_name,
@@ -1466,6 +1609,7 @@ def _build_scanner_for_symbol(
             config=sym_cfg,
             symbol=sym,
             on_signal=_on_live_signal,
+            on_scalp_signal=_on_scalp_signal,
             strategy="mt5_squeeze_macd",
             mt5_squeeze_config=sq_cfg,
             secondary_strategy=sec_name,
@@ -1478,6 +1622,7 @@ def _build_scanner_for_symbol(
             config=sym_cfg,
             symbol=sym,
             on_signal=_on_live_signal,
+            on_scalp_signal=_on_scalp_signal,
             strategy="mt5_supertrend",
             mt5_supertrend_config=st_cfg,
             secondary_strategy=sec_name,
@@ -1490,6 +1635,7 @@ def _build_scanner_for_symbol(
             config=sym_cfg,
             symbol=sym,
             on_signal=_on_live_signal,
+            on_scalp_signal=_on_scalp_signal,
             strategy="h4_breakout_retest",
             h4_breakout_retest_config=br_cfg,
             secondary_strategy=sec_name,
@@ -1512,6 +1658,7 @@ def _build_scanner_for_symbol(
         config=sym_cfg,
         symbol=sym,
         on_signal=_on_live_signal,
+        on_scalp_signal=_on_scalp_signal,
         strategy="lsf",
         secondary_strategy=sec_name,
         secondary_engine=sec_engine,
@@ -1987,10 +2134,27 @@ def _enrich_open_trades_with_trailing(
     for tr in open_trades:
         item = dict(tr)
         cid = item.get("contract_id")
+        cid_int = int(cid) if cid is not None else None
+        is_scalp = cid_int is not None and cid_int in SCALP_CONTRACT_IDS
+        item["trade_mode"] = "scalp" if is_scalp else "day"
         stake = max(0.01, float(item.get("buy_price", 1.0) or 1.0))
         profit = float(item.get("profit", 0.0) or 0.0)
         cur_r = profit / stake
-        peak_r = _effective_peak_r(int(cid), cur_r, stake) if cid is not None else max(0.0, cur_r)
+        peak_r = _effective_peak_r(cid_int, cur_r, stake) if cid_int is not None else max(0.0, cur_r)
+        if is_scalp:
+            floor_r = compute_scalp_trailing_floor_r(peak_r)
+            floor_usd = round(floor_r * stake, 2) if floor_r is not None else None
+            item["trailing_active"] = floor_r is not None
+            item["trailing_arm_r"] = 1.35
+            item["protection_style"] = "scalp_ratchet"
+            item["momentum_guard_r"] = 1.25
+            item["momentum_guard_active"] = peak_r >= 1.25
+            item["trailing_peak_usd"] = round(peak_r * stake, 2)
+            item["trailing_floor_r"] = floor_r
+            item["trailing_floor_usd"] = floor_usd
+            item["trailing_stop_price"] = _compute_trailing_stop_price(item, floor_usd)
+            out.append(item)
+            continue
         pos_rr = _position_target_rr(item, eff_default_rr)
         sym_style = _protection_style_for_symbol(str(item.get("symbol") or ""))
         arm_r = compute_adaptive_be_arm_r(pos_rr, balance, style=sym_style)
@@ -2131,6 +2295,46 @@ async def _evaluate_and_protect_open_trades(
 
         purchase_ep = int(tr.get("purchase_time") or 0)
         age_sec = max(0.0, time.time() - purchase_ep) if purchase_ep > 0 else 0.0
+
+        # 100% Isolated Scalp Lab Protection Path (never touches Day-Trading rules)
+        if cid_int in SCALP_CONTRACT_IDS:
+            _sync_scalp_breaker_from_state()
+            m5_rsi_val = sc._scalp_engine.strength.m5_rsi if sc is not None else None
+            m5_ema21_val = sc._scalp_engine.strength.m5_ema21 if sc is not None else None
+            m5_close_val = sc._recent_m5[-1].close if (sc is not None and sc._recent_m5) else None
+            scalp_dec = evaluate_scalp_position_exit(
+                direction=direction,
+                cur_r=cur_r,
+                peak_r=peak_r,
+                age_sec=age_sec,
+                m5_rsi=m5_rsi_val,
+                m5_close=m5_close_val,
+                m5_ema21=m5_ema21_val,
+                cfg=SCALP_BREAKER.cfg,
+            )
+            if track_dna:
+                LEARNER.dna_recorder.update_open_excursion(
+                    cid_int, profit, profit_locked=(scalp_dec.floor_r is not None)
+                )
+            if scalp_dec.should_close and tr.get("is_valid_to_sell", True):
+                try:
+                    await exec_inst.close_demo_contract(cid_int)
+                    if track_dna:
+                        LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=True)
+                        _mark_closed_contract_notified(cid_int, kind="scalp_exit")
+                        _DERIV_TRADES_CACHE["ts"] = 0.0
+                        _DERIV_ACC_CACHE["ts"] = 0.0
+                    active_cids.discard(cid_int)
+                    _PROFIT_LOCK_PEAKS.pop(cid_int, None)
+                    notify_fn(
+                        f"⚡ <b>SCALP LAB (DEMO) Exit</b>\n"
+                        f"{friendly_symbol(sym)} · Closed <b>${profit:+.2f}</b> ({cur_r:+.2f}R)\n"
+                        f"{scalp_dec.reason}"
+                    )
+                except Exception as close_exc:
+                    logger.warning("Scalp exit close failed for #%s: %s", cid_int, close_exc)
+            continue
+
         pos_rr = _position_target_rr(tr, default_rr)
         sym_style = _protection_style_for_symbol(sym)
         time_close, time_floor_r, time_reason = evaluate_time_decay_harvest(
@@ -2396,6 +2600,24 @@ async def _profit_lock_watcher() -> None:
             sync_closed_demo_trades(closed_trades)
             if LEARNER.dna_recorder.finalize_closed_trades(closed_trades) > 0:
                 LEARNER.refresh_dna_tweaks()
+            # Feed newly closed Scalp Lab trades into the isolated ScalpCircuitBreaker
+            owner_bal_now = float((_DERIV_ACC_CACHE.get("data") or {}).get("balance") or 1000.0)
+            for ct in closed_trades:
+                c_raw = ct.get("contract_id")
+                if c_raw is None:
+                    continue
+                c_i = int(c_raw)
+                if c_i in SCALP_CONTRACT_IDS and c_i not in _SCALP_CLOSED_FEED_CIDS:
+                    _SCALP_CLOSED_FEED_CIDS.add(c_i)
+                    dna_r = LEARNER.dna_recorder.records.get(str(c_i)) or {}
+                    s_sym = str(dna_r.get("symbol") or "")
+                    if s_sym:
+                        SCALP_BREAKER.record_trade_closed(
+                            s_sym,
+                            float(ct.get("profit", 0.0) or 0.0),
+                            float(ct.get("sell_time") or time.time()),
+                            balance=owner_bal_now,
+                        )
 
             _CLOSED_ALERT_SEEDED = _process_owner_closed_trade_alerts(
                 closed_trades, seeded=_CLOSED_ALERT_SEEDED, account_tag="DEMO LAB"
@@ -2759,6 +2981,9 @@ class _RuntimeState:
         self.emergency_stop: bool = False
         self.execution_mode: str = "Demo Autonomous"  # "Demo Autonomous" | "1-Tap Approval"
         self.trading_account_mode: str = "demo"       # "demo" (safe default) | "real" (explicitly gated)
+        self.scalping_enabled: bool = False           # Demo-only isolated Scalp Lab master switch
+        self.scalp_invalidation_cut: bool = False     # A/B-tested stop-gap toggle (False = Hard SL wins)
+        self.scalp_symbols: list[str] = list(SCALP_DEFAULT_SYMBOLS)
         self.pending_signal: dict[str, Any] | None = None
         self.members: list[dict[str, Any]] = []
         self.member_secrets: dict[str, dict[str, str]] = {}
@@ -2772,6 +2997,11 @@ class _RuntimeState:
                 self.members = list(raw.get("members", []))
                 self.member_secrets = dict(raw.get("member_secrets", {}))
                 self.invite_codes = list(raw.get("invite_codes", []))
+                self.scalping_enabled = bool(raw.get("scalping_enabled", False))
+                self.scalp_invalidation_cut = bool(raw.get("scalp_invalidation_cut", False))
+                saved_syms = raw.get("scalp_symbols")
+                if isinstance(saved_syms, list) and saved_syms:
+                    self.scalp_symbols = [str(s) for s in saved_syms]
                 return
             except Exception:
                 pass
@@ -2787,6 +3017,9 @@ class _RuntimeState:
                 {
                     "members": self.members,
                     "invite_codes": self.invite_codes,
+                    "scalping_enabled": self.scalping_enabled,
+                    "scalp_invalidation_cut": self.scalp_invalidation_cut,
+                    "scalp_symbols": self.scalp_symbols,
                 },
                 indent=2,
             ),
@@ -2795,6 +3028,7 @@ class _RuntimeState:
 
 
 STATE = _RuntimeState()
+_sync_scalp_breaker_from_state()
 
 
 class BacktestRunRequest(BaseModel):
@@ -4412,6 +4646,94 @@ def get_deriv_demo_account(refresh: bool = False, view_mode: str | None = None) 
 
 _DERIV_TRADES_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 _DERIV_REAL_TRADES_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+class ScalpToggleRequest(BaseModel):
+    enabled: bool
+    enable_invalidation_cut: bool | None = None
+
+
+@app.get("/api/scalp/status")
+def get_scalp_status(request: Request) -> dict[str, Any]:
+    """Owner-only live status for the isolated Demo Scalp Lab + Instrument Strength Board."""
+    _require_owner(request)
+    _sync_scalp_breaker_from_state()
+    now_ts = time.time()
+    strength_board: list[dict[str, Any]] = []
+    for sym in STATE.scalp_symbols:
+        sc = SCANNERS.get(sym)
+        if sc is not None:
+            snap = sc.get_strength_snapshot()
+        else:
+            snap = {
+                "symbol": sym,
+                "score": 0,
+                "regime": "OFFLINE",
+                "direction": "NEUTRAL",
+                "h1_bias": "NEUTRAL",
+                "m15_adx": None,
+                "m15_rsi": None,
+                "m5_rsi": None,
+                "m5_atr": None,
+                "atr_expansion_ratio": None,
+                "spread_to_atr_pct": None,
+                "scalp_ready": False,
+                "reason": "Scanner not active",
+            }
+        snap["name"] = friendly_symbol(sym)
+        strength_board.append(snap)
+
+    cached_open = (_DERIV_TRADES_CACHE.get("data") or {}).get("open_trades", [])
+    open_scalps = [
+        t
+        for t in cached_open
+        if t.get("contract_id") is not None and int(t["contract_id"]) in SCALP_CONTRACT_IDS
+    ]
+    return {
+        "enabled": bool(STATE.scalping_enabled),
+        "demo_only_locked": True,
+        "day_trading_isolated": True,
+        "enable_invalidation_cut": bool(STATE.scalp_invalidation_cut),
+        "symbols": list(STATE.scalp_symbols),
+        "timeframe": "M5 (M15 Strength + H1 Bias)",
+        "risk_per_trade_pct": SCALP_BREAKER.cfg.risk_per_trade_pct,
+        "tp_r": SCALP_BREAKER.cfg.tp_r,
+        "max_open_per_symbol": SCALP_BREAKER.cfg.max_open_per_symbol,
+        "max_total_open": SCALP_BREAKER.cfg.max_total_open,
+        "open_scalp_count": len(open_scalps),
+        "open_scalps": open_scalps,
+        "circuit_breaker": SCALP_BREAKER.status_dict(now_ts),
+        "scalp_scorecard": LEARNER.dna_recorder.compute_mode_scorecard("scalp"),
+        "day_scorecard": LEARNER.dna_recorder.compute_mode_scorecard("day"),
+        "strength_board": strength_board,
+    }
+
+
+@app.post("/api/scalp/toggle")
+def toggle_scalp_mode(req: ScalpToggleRequest, request: Request) -> dict[str, Any]:
+    """Toggle isolated Demo-Only Scalp Lab ON/OFF without affecting Day Trading."""
+    _require_owner(request)
+    STATE.scalping_enabled = bool(req.enabled)
+    if req.enable_invalidation_cut is not None:
+        STATE.scalp_invalidation_cut = bool(req.enable_invalidation_cut)
+    _sync_scalp_breaker_from_state()
+    STATE.save_vault()
+    logger.info(
+        "Owner toggled Scalp Lab (Demo-Only): enabled=%s, invalidation_cut=%s",
+        STATE.scalping_enabled,
+        STATE.scalp_invalidation_cut,
+    )
+    return {
+        "ok": True,
+        "enabled": STATE.scalping_enabled,
+        "enable_invalidation_cut": STATE.scalp_invalidation_cut,
+        "day_trading_affected": False,
+        "message": (
+            "Scalp Lab (Demo-Only) ENABLED — running alongside Day Trading with 100% isolated risk & stats."
+            if STATE.scalping_enabled
+            else "Scalp Lab DISABLED — new scalps blocked (existing open scalps will finish cleanly; Day Trading unaffected)."
+        ),
+    }
 
 
 @app.get("/api/deriv/trades")

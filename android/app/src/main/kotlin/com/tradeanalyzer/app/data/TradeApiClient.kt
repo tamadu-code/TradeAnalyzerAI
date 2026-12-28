@@ -414,6 +414,7 @@ class TradeApiClient(
                     trailingFloorUsd = if (t.isNull("trailing_floor_usd")) null else t.optDouble("trailing_floor_usd"),
                     trailingPeakUsd = if (t.isNull("trailing_peak_usd")) null else t.optDouble("trailing_peak_usd"),
                     purchaseTime = t.optLong("purchase_time", 0L),
+                    tradeMode = t.optString("trade_mode", "day"),
                 )
             }
             val closed = (0 until cArr.length()).mapNotNull { i ->
@@ -427,6 +428,7 @@ class TradeApiClient(
                     sellTime = t.optLong("sell_time"),
                     diagnosis = parseDiagnosis(t.optJSONObject("diagnosis")),
                     purchaseTime = t.optLong("purchase_time", 0L),
+                    tradeMode = t.optString("trade_mode", "day"),
                 )
             }
             open to closed
@@ -799,6 +801,65 @@ class TradeApiClient(
             }
         }
     }
+
+    suspend fun getScalpStatus(): ScalpLabStatus = withContext(Dispatchers.IO) {
+        val j = getJson("/api/scalp/status")
+        fun parseCard(o: JSONObject?): ScalpModeScorecard {
+            if (o == null) return ScalpModeScorecard()
+            return ScalpModeScorecard(
+                totalTrades = o.optInt("total_trades", 0),
+                wins = o.optInt("wins", 0),
+                losses = o.optInt("losses", 0),
+                winRatePct = o.optDouble("win_rate_pct", 0.0),
+                profitFactor = o.optDouble("profit_factor", 0.0),
+                netPnlUsd = o.optDouble("net_pnl_usd", 0.0),
+                avgR = o.optDouble("avg_r", 0.0),
+                avgHoldMin = o.optDouble("avg_hold_min", 0.0),
+                maxDrawdownUsd = o.optDouble("max_drawdown_usd", 0.0),
+            )
+        }
+        val cb = j.optJSONObject("circuit_breaker")
+        val sbArr = j.optJSONArray("strength_board") ?: JSONArray()
+        val board = (0 until sbArr.length()).mapNotNull { i ->
+            val r = sbArr.optJSONObject(i) ?: return@mapNotNull null
+            ScalpStrengthRow(
+                symbol = r.optString("symbol"),
+                name = r.optString("name", r.optString("symbol")),
+                score = r.optInt("score", 0),
+                regime = r.optString("regime", "WAIT"),
+                direction = r.optString("direction", "NEUTRAL"),
+                m15Adx = if (r.isNull("m15_adx")) null else r.optDouble("m15_adx"),
+                scalpReady = r.optBoolean("scalp_ready", false),
+                reason = r.optString("reason", ""),
+            )
+        }
+        ScalpLabStatus(
+            enabled = j.optBoolean("enabled", false),
+            enableInvalidationCut = j.optBoolean("enable_invalidation_cut", false),
+            riskPerTradePct = j.optDouble("risk_per_trade_pct", 0.5),
+            tpR = j.optDouble("tp_r", 2.0),
+            openScalpCount = j.optInt("open_scalp_count", 0),
+            maxTotalOpen = j.optInt("max_total_open", 2),
+            maxOpenPerSymbol = j.optInt("max_open_per_symbol", 1),
+            dailyRealizedPnlUsd = cb?.optDouble("daily_realized_pnl_usd", 0.0) ?: 0.0,
+            dailyLocked = cb?.optBoolean("daily_locked", false) ?: false,
+            globalLossStreak = cb?.optInt("global_loss_streak", 0) ?: 0,
+            globalPauseRemainingSec = cb?.optInt("global_pause_remaining_sec", 0) ?: 0,
+            scalpScorecard = parseCard(j.optJSONObject("scalp_scorecard")),
+            dayScorecard = parseCard(j.optJSONObject("day_scorecard")),
+            strengthBoard = board,
+        )
+    }
+
+    suspend fun toggleScalpMode(enabled: Boolean, enableInvalidationCut: Boolean? = null): Boolean =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("enabled", enabled)
+            if (enableInvalidationCut != null) {
+                body.put("enable_invalidation_cut", enableInvalidationCut)
+            }
+            val resp = postJson("/api/scalp/toggle", body)
+            resp.optBoolean("enabled", enabled)
+        }
 
     fun openQuotesWebSocket(
         onPrices: (Map<String, Double>) -> Unit,
