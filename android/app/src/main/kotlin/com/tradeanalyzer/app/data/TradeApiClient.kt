@@ -833,8 +833,21 @@ class TradeApiClient(
                 reason = r.optString("reason", ""),
             )
         }
+        val newsArr = j.optJSONArray("upcoming_news") ?: JSONArray()
+        val newsList = (0 until newsArr.length()).mapNotNull { i ->
+            val ev = newsArr.optJSONObject(i) ?: return@mapNotNull null
+            ScalpNewsEvent(
+                currency = ev.optString("currency"),
+                title = ev.optString("title"),
+                forecast = ev.optString("forecast", ""),
+                actual = ev.optString("actual", ""),
+                elapsedMin = ev.optDouble("elapsed_min", 0.0),
+                postNewsWindow = ev.optBoolean("post_news_window", false),
+            )
+        }
         ScalpLabStatus(
             enabled = j.optBoolean("enabled", false),
+            newsScalpingEnabled = j.optBoolean("news_scalping_enabled", false),
             enableInvalidationCut = j.optBoolean("enable_invalidation_cut", false),
             riskPerTradePct = j.optDouble("risk_per_trade_pct", 0.5),
             tpR = j.optDouble("tp_r", 2.0),
@@ -848,14 +861,22 @@ class TradeApiClient(
             scalpScorecard = parseCard(j.optJSONObject("scalp_scorecard")),
             dayScorecard = parseCard(j.optJSONObject("day_scorecard")),
             strengthBoard = board,
+            upcomingNews = newsList,
         )
     }
 
-    suspend fun toggleScalpMode(enabled: Boolean, enableInvalidationCut: Boolean? = null): Boolean =
+    suspend fun toggleScalpMode(
+        enabled: Boolean,
+        enableInvalidationCut: Boolean? = null,
+        newsScalpingEnabled: Boolean? = null,
+    ): Boolean =
         withContext(Dispatchers.IO) {
             val body = JSONObject().put("enabled", enabled)
             if (enableInvalidationCut != null) {
                 body.put("enable_invalidation_cut", enableInvalidationCut)
+            }
+            if (newsScalpingEnabled != null) {
+                body.put("news_scalping_enabled", newsScalpingEnabled)
             }
             val resp = postJson("/api/scalp/toggle", body)
             resp.optBoolean("enabled", enabled)

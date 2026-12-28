@@ -503,8 +503,18 @@ data class ScalpModeScorecard(
     val maxDrawdownUsd: Double = 0.0,
 )
 
+data class ScalpNewsEvent(
+    val currency: String,
+    val title: String,
+    val forecast: String = "",
+    val actual: String = "",
+    val elapsedMin: Double = 0.0,
+    val postNewsWindow: Boolean = false,
+)
+
 data class ScalpLabStatus(
     val enabled: Boolean = false,
+    val newsScalpingEnabled: Boolean = false,
     val enableInvalidationCut: Boolean = false,
     val riskPerTradePct: Double = 0.5,
     val tpR: Double = 2.0,
@@ -518,4 +528,5 @@ data class ScalpLabStatus(
     val scalpScorecard: ScalpModeScorecard = ScalpModeScorecard(),
     val dayScorecard: ScalpModeScorecard = ScalpModeScorecard(),
     val strengthBoard: List<ScalpStrengthRow> = emptyList(),
+    val upcomingNews: List<ScalpNewsEvent> = emptyList(),
 )

@@ -56,7 +56,7 @@ fun BotScreen(
     onOpenDrawer: () -> Unit,
     onLoadLearning: () -> Unit,
     onLoadScalp: () -> Unit,
-    onToggleScalp: (enabled: Boolean, enableInvalidationCut: Boolean?) -> Unit,
+    onToggleScalp: (enabled: Boolean, enableInvalidationCut: Boolean?, newsScalpingEnabled: Boolean?) -> Unit,
     onLoadJournal: () -> Unit,
     onRunCycle: () -> Unit,
     onRunSimulation: (symbol: String, strategy: String, entryMode: String, tp2R: Double, useTrend: Boolean) -> Unit,
@@ -148,7 +148,7 @@ private fun ScalpLabScreen(
     busy: Boolean,
     isOwner: Boolean,
     onRefresh: () -> Unit,
-    onToggle: (enabled: Boolean, enableInvalidationCut: Boolean?) -> Unit,
+    onToggle: (enabled: Boolean, enableInvalidationCut: Boolean?, newsScalpingEnabled: Boolean?) -> Unit,
 ) {
     val c = LocalBrandColors.current
     LaunchedEffect(Unit) { onRefresh() }
@@ -209,7 +209,7 @@ private fun ScalpLabScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
-                        onClick = { onToggle(!on, null) },
+                        onClick = { onToggle(!on, null, null) },
                         enabled = !busy,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (on) c.mt5Red else c.mt5Blue,
@@ -223,7 +223,7 @@ private fun ScalpLabScreen(
                         )
                     }
                     OutlinedButton(
-                        onClick = { onToggle(on, !st.enableInvalidationCut) },
+                        onClick = { onToggle(on, !st.enableInvalidationCut, null) },
                         enabled = !busy,
                     ) {
                         Text(
@@ -336,6 +336,105 @@ private fun ScalpLabScreen(
                         color = c.textMuted,
                         fontSize = 11.5.sp,
                     )
+                }
+                HorizontalDivider(color = c.border, thickness = 0.8.dp)
+            }
+        }
+
+        // Fundamental FX Post-News Scalp (NFP / CPI / FOMC)
+        item {
+            val newsOn = st.newsScalpingEnabled
+            Mt5SectionBar(
+                title = "Fundamental FX Post-News Scalp",
+                trailing = {
+                    Mt5TagPill(
+                        text = if (newsOn) "ON (DEMO)" else "OFF",
+                        color = if (newsOn) c.mt5Green else c.textMuted,
+                    )
+                },
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.surface)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Trades Gold, EUR/USD, GBP/USD & USD/JPY strictly at +10m..+90m after NFP/CPI/FOMC surprises.",
+                    color = c.textMuted,
+                    fontSize = 11.5.sp,
+                )
+                Button(
+                    onClick = { onToggle(on, null, !newsOn) },
+                    enabled = !busy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (newsOn) c.mt5Red else c.mt5Blue,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (newsOn) "Disable FX News Scalp" else "Enable FX News Scalp",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            HorizontalDivider(color = c.border, thickness = 1.dp)
+        }
+
+        if (st.upcomingNews.isEmpty()) {
+            item {
+                Text(
+                    text = "No high-impact FX releases in the current window.",
+                    color = c.textMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        } else {
+            items(st.upcomingNews) { ev ->
+                val el = ev.elapsedMin.toInt()
+                val timingTxt = when {
+                    ev.postNewsWindow -> "POST-NEWS (+${el}m)"
+                    el > 0 -> "+${el}m ago"
+                    else -> "In ${abs(el)}m"
+                }
+                val metaTxt = buildString {
+                    if (ev.forecast.isNotBlank()) append("Fcst ${ev.forecast}")
+                    if (ev.actual.isNotBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append("Act ${ev.actual}")
+                    }
+                    if (isEmpty()) append("High-impact release")
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${ev.currency} · ${ev.title}",
+                            color = c.textPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = timingTxt,
+                            color = if (ev.postNewsWindow) c.mt5Green else c.textMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Text(text = metaTxt, color = c.textMuted, fontSize = 11.sp)
                 }
                 HorizontalDivider(color = c.border, thickness = 0.8.dp)
             }

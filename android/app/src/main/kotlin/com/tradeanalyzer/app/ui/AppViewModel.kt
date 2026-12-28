@@ -934,23 +934,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun toggleScalpMode(enabled: Boolean, enableInvalidationCut: Boolean? = null) {
+    fun toggleScalpMode(
+        enabled: Boolean,
+        enableInvalidationCut: Boolean? = null,
+        newsScalpingEnabled: Boolean? = null,
+    ) {
         if (_ui.value.user?.isOwner != true) return
         viewModelScope.launch {
             _ui.update { it.copy(scalpBusy = true) }
             runCatching {
-                api.toggleScalpMode(enabled, enableInvalidationCut)
+                api.toggleScalpMode(enabled, enableInvalidationCut, newsScalpingEnabled)
                 api.getScalpStatus()
             }.onSuccess { status ->
                 _ui.update {
                     it.copy(
                         scalpStatus = status,
                         scalpBusy = false,
-                        bannerMessage = if (status.enabled) {
-                            "Scalp Lab (Demo-Only) ON — Day Trading stays unaffected"
-                        } else {
-                            "Scalp Lab OFF — Day Trading continues normally"
-                        },
+                        bannerMessage = "Scalp Lab settings updated — Day Trading stays unaffected",
                     )
                 }
             }.onFailure { err ->
