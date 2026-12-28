@@ -2,15 +2,22 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 import urllib.request
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# Official ForexFactory weekly JSON calendar (free, no API key, refreshed at most once every 3 hours)
-FF_CALENDAR_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+# Official ForexFactory weekly JSON calendar (primary + CDN mirror; free, no API key)
+FF_CALENDAR_URLS: tuple[str, ...] = (
+    "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+    "https://cdn-nfs.faireconomy.media/ff_calendar_thisweek.json",
+)
+FF_CALENDAR_URL = FF_CALENDAR_URLS[0]
+_DEFAULT_CACHE_PATH = Path(os.environ.get("DATA_DIR") or (Path(__file__).resolve().parents[2] / "data")) / "ff_calendar_cache.json"
 
 # US macro keywords that also move BTC/ETH sharply (in addition to Forex & Gold)
 CRYPTO_MACRO_KEYWORDS = (
@@ -60,10 +67,64 @@ class EconomicNewsShield:
         self.window_before_sec = max(5, int(window_before_min)) * 60
         self.window_after_sec = max(5, int(window_after_min)) * 60
         self.refresh_interval_sec = refresh_interval_sec
+        self._cache_path = _DEFAULT_CACHE_PATH
         self._events: list[dict[str, Any]] = []      # High-impact only (drives News Shield & Post-News Scalp)
         self._all_events: list[dict[str, Any]] = []  # Low, Medium & High (for full calendar display)
         self._last_fetch_ts: float = 0.0
         self._last_error: str | None = None
+        self._load_disk_cache()
+
+    def _load_disk_cache(self) -> None:
+        try:
+            if not self._cache_path.exists():
+                return
+            raw = json.loads(self._cache_path.read_text(encoding="utf-8"))
+            if isinstance(raw, list) and raw:
+                self._ingest_raw_calendar(raw)
+        except Exception:
+            pass
+
+    def _save_disk_cache(self, raw: list[Any]) -> None:
+        try:
+            self._cache_path.parent.mkdir(parents=True, exist_ok=True)
+            self._cache_path.write_text(json.dumps(raw), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _ingest_raw_calendar(self, raw: list[Any]) -> None:
+        parsed_high: list[dict[str, Any]] = []
+        parsed_all: list[dict[str, Any]] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            impact_raw = str(item.get("impact") or "").strip().lower()
+            if impact_raw not in ("high", "medium", "low"):
+                continue
+            impact_norm = impact_raw.capitalize()
+            date_str = str(item.get("date") or "").strip()
+            if not date_str:
+                continue
+            try:
+                dt = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
+                ep = int(dt.astimezone(timezone.utc).timestamp())
+            except Exception:
+                continue
+            ev_obj = {
+                "title": str(item.get("title") or "Economic Event").strip(),
+                "currency": str(item.get("country") or "").strip().upper(),
+                "epoch": ep,
+                "impact": impact_norm,
+                "forecast": str(item.get("forecast") or "").strip(),
+                "previous": str(item.get("previous") or "").strip(),
+                "actual": str(item.get("actual") or "").strip(),
+            }
+            parsed_all.append(ev_obj)
+            if impact_raw == "high":
+                parsed_high.append(ev_obj)
+        parsed_high.sort(key=lambda e: int(e["epoch"]))
+        parsed_all.sort(key=lambda e: int(e["epoch"]))
+        self._events = parsed_high
+        self._all_events = parsed_all
 
     def set_events_for_test(self, events: list[dict[str, Any]]) -> None:
         """Inject normalized events directly (used by unit tests)."""
@@ -77,58 +138,37 @@ class EconomicNewsShield:
         now = time.time()
         if not force and self._last_fetch_ts > 0 and (now - self._last_fetch_ts) < self.refresh_interval_sec:
             return
-        self._last_fetch_ts = now
-        try:
-            req = urllib.request.Request(
-                FF_CALENDAR_URL,
-                headers={"User-Agent": "TradeAnalyzerAI/1.0 (Tamoruk Technologies Ltd)"},
-            )
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                raw = json.loads(resp.read().decode("utf-8"))
-            parsed_high: list[dict[str, Any]] = []
-            parsed_all: list[dict[str, Any]] = []
-            if isinstance(raw, list):
-                for item in raw:
-                    if not isinstance(item, dict):
-                        continue
-                    impact_raw = str(item.get("impact") or "").strip().lower()
-                    if impact_raw not in ("high", "medium", "low"):
-                        continue
-                    impact_norm = impact_raw.capitalize()
-                    date_str = str(item.get("date") or "").strip()
-                    if not date_str:
-                        continue
-                    try:
-                        dt = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
-                        ep = int(dt.astimezone(timezone.utc).timestamp())
-                    except Exception:
-                        continue
-                    ev_obj = {
-                        "title": str(item.get("title") or "Economic Event").strip(),
-                        "currency": str(item.get("country") or "").strip().upper(),
-                        "epoch": ep,
-                        "impact": impact_norm,
-                        "forecast": str(item.get("forecast") or "").strip(),
-                        "previous": str(item.get("previous") or "").strip(),
-                        "actual": str(item.get("actual") or "").strip(),
-                    }
-                    parsed_all.append(ev_obj)
-                    if impact_raw == "high":
-                        parsed_high.append(ev_obj)
-            parsed_high.sort(key=lambda e: int(e["epoch"]))
-            parsed_all.sort(key=lambda e: int(e["epoch"]))
-            self._events = parsed_high
-            self._all_events = parsed_all
-            self._last_error = None
-            logger.info(
-                "EconomicNewsShield loaded %d total events (%d High-impact) for this week.",
-                len(parsed_all),
-                len(parsed_high),
-            )
-        except Exception as exc:
-            # Fail open: never block trading if external calendar feed is temporarily unreachable
-            self._last_error = str(exc)
-            logger.debug("EconomicNewsShield refresh skipped (fail-open): %s", exc)
+        last_exc: Exception | None = None
+        for url in FF_CALENDAR_URLS:
+            try:
+                req = urllib.request.Request(
+                    url,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                        "Accept": "application/json,text/plain,*/*",
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    raw = json.loads(resp.read().decode("utf-8"))
+                if isinstance(raw, list) and raw:
+                    self._ingest_raw_calendar(raw)
+                    self._save_disk_cache(raw)
+                    self._last_fetch_ts = now
+                    self._last_error = None
+                    logger.info(
+                        "EconomicNewsShield loaded %d total events (%d High-impact) from %s.",
+                        len(self._all_events),
+                        len(self._events),
+                        url,
+                    )
+                    return
+            except Exception as exc:
+                last_exc = exc
+                continue
+        # Fail open & retry in 2 minutes instead of locking out for 3 hours on transient 429/network error
+        self._last_fetch_ts = now - self.refresh_interval_sec + 120.0
+        self._last_error = str(last_exc) if last_exc else "Empty calendar response"
+        logger.warning("EconomicNewsShield refresh failed (retrying in 2m): %s", self._last_error)
 
     def check_symbol(self, symbol: str, now_epoch: int | None = None) -> tuple[bool, str | None]:
         """Return `(allowed, block_reason)` for placing a new entry on `symbol`."""
