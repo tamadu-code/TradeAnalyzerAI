@@ -1181,7 +1181,9 @@ async def _auto_execute_demo_locked(
             else:
                 recs = await _run_owner_leg(False)
 
-        # 2. Friends handling: run all Pro friends in PARALLEL for fast execution!
+        # 2. Friends handling: TRUE 20-way bounded non-blocking parallel fan-out!
+        _pro_exec_sem = asyncio.Semaphore(20)
+
         async def _execute_pro_friend(friend: dict[str, Any]) -> None:
             if not friend.get("is_pro"):
                 return
@@ -1201,78 +1203,80 @@ async def _auto_execute_demo_locked(
                     )
                 return
 
-            try:
-                f_mode = "real" if str(friend.get("account_mode", "demo")).lower() == "real" else "demo"
-                is_real_f = f_mode == "real"
-                f_exec = _get_friend_executor(friend["id"], pat, app_id, account_mode=f_mode)
-                f_accounts = f_exec.client.get_accounts()
-                target_acc = next(
-                    (a for a in f_accounts if a.get("account_id") == friend.get("deriv_account_id")),
-                    None,
-                )
-                acc_type_ok = False
-                if target_acc:
-                    t_type = str(target_acc.get("account_type", "")).lower()
-                    acc_type_ok = (t_type in ("real", "live")) if is_real_f else (t_type == "demo")
-                if target_acc and acc_type_ok:
-                    f_bal = float(target_acc.get("balance", 0.0))
-                    if is_real_f:
-                        f_real_ok, _ = is_real_money_approved(sig.symbol, balance=f_bal)
-                        if not f_real_ok:
-                            return
-                    f_book = await f_exec.get_demo_trades(limit=10, portfolio_ttl=120.0, profit_table_ttl=90.0)
-                    f_risk_pct = min(1.0, max(0.25, float(friend.get("risk_pct", 0.5))))
-                    f_risk_mode = str(friend.get("risk_mode") or "pct")
-                    f_risk_usd = float(friend.get("risk_usd") or 0.0)
-                    f_target_rr = round(max(1.5, min(4.0, float(friend.get("target_rr") or 2.0))), 2)
-                    f_shield = compute_auto_risk_shield(
-                        balance=f_bal,
-                        risk_pct=f_risk_pct,
-                        risk_mode=f_risk_mode,
-                        risk_usd=f_risk_usd,
-                        role="friend",
-                        target_rr=f_target_rr,
+            async with _pro_exec_sem:
+                try:
+                    f_mode = "real" if str(friend.get("account_mode", "demo")).lower() == "real" else "demo"
+                    is_real_f = f_mode == "real"
+                    f_exec = _get_friend_executor(friend["id"], pat, app_id, account_mode=f_mode)
+                    # Run sync HTTP account lookup in a worker thread so all 20 Pro legs truly run in parallel
+                    f_accounts = await asyncio.to_thread(f_exec.client.get_accounts)
+                    target_acc = next(
+                        (a for a in f_accounts if a.get("account_id") == friend.get("deriv_account_id")),
+                        None,
                     )
-                    f_allowed, f_reason, _ = _check_live_risk_guardian(
-                        f"friend:{friend['id']}:{f_mode}",
-                        f_bal,
-                        f_book.get("open_trades", []),
-                        sig.symbol,
-                        risk_pct=f_risk_pct,
-                        risk_mode=f_risk_mode,
-                        risk_usd=f_risk_usd,
-                        role="friend",
-                    )
-                    if not f_allowed:
-                        _notify_shield_pause(f"friend:{friend['id']}:{f_mode}", friend.get("telegram_chat_id"), f_reason)
-                        return
-                    f_risk = round(max(1.0, f_shield["risk_per_trade_usd"] * risk_mult), 2)
-                    f_tp2_r = f_shield["target_rr"]
-                    f_tp1_r = min(1.0, f_tp2_r * 0.5)
-                    await f_exec.execute_split_trade(
-                        symbol=sig.symbol,
-                        direction=sig.direction.value,
-                        total_risk_usd=f_risk,
-                        tp1_r=f_tp1_r,
-                        tp2_r=f_tp2_r,
-                        entry_price=float(sig.entry_price),
-                        stop_loss=float(sig.stop_loss),
-                    )
-                    if friend.get("telegram_chat_id"):
-                        sym_name = friendly_symbol(sig.symbol)
-                        dir_txt = friendly_direction(sig.direction.value)
-                        mode_lbl = "REAL" if is_real_f else "DEMO"
-                        NOTIFIER.send_photo_bg(
-                            friend["telegram_chat_id"],
-                            setup_png,
-                            caption=(
-                                f"🚀 <b>Trade Opened ({mode_lbl})</b>\n"
-                                f"<b>{dir_txt}</b> · {sym_name}\n"
-                                f"Risking: <b>${f_risk:.2f}</b> · Target: <b>1:{f_tp2_r:g} (+${f_risk * f_tp2_r:.2f})</b>"
-                            ),
+                    acc_type_ok = False
+                    if target_acc:
+                        t_type = str(target_acc.get("account_type", "")).lower()
+                        acc_type_ok = (t_type in ("real", "live")) if is_real_f else (t_type == "demo")
+                    if target_acc and acc_type_ok:
+                        f_bal = float(target_acc.get("balance", 0.0))
+                        if is_real_f:
+                            f_real_ok, _ = is_real_money_approved(sig.symbol, balance=f_bal)
+                            if not f_real_ok:
+                                return
+                        f_book = await f_exec.get_demo_trades(limit=10, portfolio_ttl=120.0, profit_table_ttl=90.0)
+                        f_risk_pct = min(1.0, max(0.25, float(friend.get("risk_pct", 0.5))))
+                        f_risk_mode = str(friend.get("risk_mode") or "pct")
+                        f_risk_usd = float(friend.get("risk_usd") or 0.0)
+                        f_target_rr = round(max(1.5, min(4.0, float(friend.get("target_rr") or 2.0))), 2)
+                        f_shield = compute_auto_risk_shield(
+                            balance=f_bal,
+                            risk_pct=f_risk_pct,
+                            risk_mode=f_risk_mode,
+                            risk_usd=f_risk_usd,
+                            role="friend",
+                            target_rr=f_target_rr,
                         )
-            except Exception as f_exc:
-                logger.warning("Friend execution skipped for %s: %s", friend.get("id"), f_exc)
+                        f_allowed, f_reason, _ = _check_live_risk_guardian(
+                            f"friend:{friend['id']}:{f_mode}",
+                            f_bal,
+                            f_book.get("open_trades", []),
+                            sig.symbol,
+                            risk_pct=f_risk_pct,
+                            risk_mode=f_risk_mode,
+                            risk_usd=f_risk_usd,
+                            role="friend",
+                        )
+                        if not f_allowed:
+                            _notify_shield_pause(f"friend:{friend['id']}:{f_mode}", friend.get("telegram_chat_id"), f_reason)
+                            return
+                        f_risk = round(max(1.0, f_shield["risk_per_trade_usd"] * risk_mult), 2)
+                        f_tp2_r = f_shield["target_rr"]
+                        f_tp1_r = min(1.0, f_tp2_r * 0.5)
+                        await f_exec.execute_split_trade(
+                            symbol=sig.symbol,
+                            direction=sig.direction.value,
+                            total_risk_usd=f_risk,
+                            tp1_r=f_tp1_r,
+                            tp2_r=f_tp2_r,
+                            entry_price=float(sig.entry_price),
+                            stop_loss=float(sig.stop_loss),
+                        )
+                        if friend.get("telegram_chat_id"):
+                            sym_name = friendly_symbol(sig.symbol)
+                            dir_txt = friendly_direction(sig.direction.value)
+                            mode_lbl = "REAL" if is_real_f else "DEMO"
+                            NOTIFIER.send_photo_bg(
+                                friend["telegram_chat_id"],
+                                setup_png,
+                                caption=(
+                                    f"🚀 <b>Trade Opened ({mode_lbl})</b>\n"
+                                    f"<b>{dir_txt}</b> · {sym_name}\n"
+                                    f"Risking: <b>${f_risk:.2f}</b> · Target: <b>1:{f_tp2_r:g} (+${f_risk * f_tp2_r:.2f})</b>"
+                                ),
+                            )
+                except Exception as f_exc:
+                    logger.warning("Friend execution skipped for %s: %s", friend.get("id"), f_exc)
 
         pro_friends = AUTH_STORE.list_active_friends_with_creds()
         if pro_friends:
@@ -2450,35 +2454,53 @@ async def _profit_lock_watcher() -> None:
                         )
                     except Exception:
                         pass
-                for friend in AUTH_STORE.list_active_friends_with_creds():
-                    pat = friend.get("_deriv_pat")
-                    app_id = friend.get("_deriv_app_id")
-                    if not pat or not app_id:
-                        continue
-                    try:
-                        f_exec = _get_friend_executor(
-                            friend["id"], pat, app_id, account_mode=str(friend.get("account_mode", "demo"))
-                        )
-                        f_book = await f_exec.get_demo_trades(limit=10, portfolio_ttl=90.0, profit_table_ttl=120.0)
-                        f_open = f_book.get("open_trades", [])
-                        if f_open:
-                            f_rr = round(max(1.5, min(4.0, float(friend.get("target_rr") or 2.0))), 2)
-                            f_chat = str(friend.get("telegram_chat_id") or "").strip()
+                pro_friends_watch = AUTH_STORE.list_active_friends_with_creds()
+                if pro_friends_watch:
+                    _watch_sem = asyncio.Semaphore(20)
 
-                            def _notify_f(msg: str, _cid: str = f_chat) -> None:
-                                if _cid:
-                                    NOTIFIER.send_to_bg(_cid, msg)
+                    async def _watch_one_friend(idx: int, friend: dict[str, Any]) -> set[int]:
+                        pat = friend.get("_deriv_pat")
+                        app_id = friend.get("_deriv_app_id")
+                        if not pat or not app_id:
+                            return set()
+                        # Gentle stagger across the 20-way batch so Deriv isn't spiked in 1ms
+                        stagger = (idx % 20) * 0.08
+                        if stagger > 0:
+                            await asyncio.sleep(stagger)
+                        async with _watch_sem:
+                            try:
+                                f_exec = _get_friend_executor(
+                                    friend["id"], pat, app_id, account_mode=str(friend.get("account_mode", "demo"))
+                                )
+                                f_book = await f_exec.get_demo_trades(limit=10, portfolio_ttl=90.0, profit_table_ttl=120.0)
+                                f_open = f_book.get("open_trades", [])
+                                if not f_open:
+                                    return set()
+                                f_rr = round(max(1.5, min(4.0, float(friend.get("target_rr") or 2.0))), 2)
+                                f_chat = str(friend.get("telegram_chat_id") or "").strip()
 
-                            f_cids = await _evaluate_and_protect_open_trades(
-                                f_exec,
-                                f_open,
-                                default_rr=f_rr,
-                                notify_fn=_notify_f,
-                                track_dna=False,
-                            )
-                            friend_active_cids.update(f_cids)
-                    except Exception as f_exc:
-                        logger.warning("Friend profit-lock watch skipped for %s: %s", friend.get("id"), f_exc)
+                                def _notify_f(msg: str, _cid: str = f_chat) -> None:
+                                    if _cid:
+                                        NOTIFIER.send_to_bg(_cid, msg)
+
+                                return await _evaluate_and_protect_open_trades(
+                                    f_exec,
+                                    f_open,
+                                    default_rr=f_rr,
+                                    notify_fn=_notify_f,
+                                    track_dna=False,
+                                )
+                            except Exception as f_exc:
+                                logger.warning("Friend profit-lock watch skipped for %s: %s", friend.get("id"), f_exc)
+                                return set()
+
+                    watch_results = await asyncio.gather(
+                        *[_watch_one_friend(i, fr) for i, fr in enumerate(pro_friends_watch)],
+                        return_exceptions=True,
+                    )
+                    for res_cids in watch_results:
+                        if isinstance(res_cids, set):
+                            friend_active_cids.update(res_cids)
 
             # Prune closed contract IDs from peak memory (only on cycles where friends were also checked, or if no friends)
             if cycle_num % 3 == 0 or not _FRIEND_EXECUTORS:
