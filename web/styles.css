@@ -1348,6 +1348,49 @@ body.chart-mode .content {
   }
 }
 
+.ind-dots {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+  font-family: ui-monospace, monospace;
+}
+.ind-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.ind-dropdown-menu {
+  min-width: 235px;
+}
+
+/* MT5-style fullscreen landscape chart on mobile (follows device Auto-Rotate setting) */
+@media (orientation: landscape) and (max-height: 560px) {
+  .mobile-topbar {
+    height: 36px;
+    padding: 0 10px;
+  }
+  .mobile-bottom-nav {
+    display: none !important;
+  }
+  .mt5-main {
+    padding-bottom: 0 !important;
+  }
+  .chart-toolbar {
+    padding: 4px 8px;
+    gap: 6px;
+  }
+  #oscChartContainer {
+    height: 72px;
+    flex: 0 0 72px;
+  }
+}
+
 
 /* Clickable Closed Trades & Plain-English Trade Diagnosis Modal */
 .mt5-row.clickable,

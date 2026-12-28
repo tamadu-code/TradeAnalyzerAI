@@ -18,11 +18,21 @@
     .ind-dd-wrap { position:relative; flex-shrink:0; }
     .ind-dd-btn { display:inline-flex; align-items:center; gap:5px; border:1px solid var(--bd); background:var(--bg); color:var(--txt); border-radius:5px; padding:4px 9px; font-size:11.5px; font-weight:700; cursor:pointer; white-space:nowrap; }
     .ind-dd-btn.open { border-color:var(--blue); color:var(--blue); }
-    .ind-dd-menu { position:absolute; top:calc(100% + 4px); right:0; width:195px; background:var(--surf); border:1px solid var(--bd); border-radius:6px; box-shadow:0 10px 28px rgba(0,0,0,0.42); padding:5px 0; display:none; z-index:50; }
+    .ind-dd-menu { position:absolute; top:calc(100% + 4px); right:0; width:235px; background:var(--surf); border:1px solid var(--bd); border-radius:6px; box-shadow:0 10px 28px rgba(0,0,0,0.42); padding:5px 0; display:none; z-index:50; }
     .ind-dd-menu.open { display:block; }
-    .ind-dd-item { display:flex; align-items:center; gap:8px; padding:7px 11px; font-size:12px; font-weight:600; color:var(--txt); cursor:pointer; user-select:none; }
+    .ind-dd-item { display:flex; align-items:center; gap:7px; padding:7px 11px; font-size:12px; font-weight:600; color:var(--txt); cursor:pointer; user-select:none; }
     .ind-dd-item:active, .ind-dd-item:hover { background:rgba(41,121,255,0.12); }
-    .ind-dd-item input { accent-color:var(--blue); width:14px; height:14px; cursor:pointer; }
+    .ind-dd-item input { accent-color:var(--blue); width:14px; height:14px; cursor:pointer; flex-shrink:0; }
+    .ind-dots { margin-left:auto; display:inline-flex; align-items:center; gap:4px; font-size:10px; font-weight:600; color:var(--mut); font-family:ui-monospace,monospace; }
+    .ind-dot { display:inline-block; width:7px; height:7px; border-radius:50%; flex-shrink:0; }
+    @media (orientation: landscape) and (max-height: 560px) {
+      .ind-bar { padding:3px 8px; }
+      .stage { min-height:140px; }
+      #mainChart { min-height:120px; }
+      #oscChart { height:72px; }
+      .hud { top:4px; left:6px; padding:2px 6px; }
+      .hud-ohlc { font-size:9.5px; }
+    }
     .badge { font-size:10.5px; font-weight:700; padding:2px 6px; border-radius:3px; white-space:nowrap; font-family:ui-monospace,monospace; }
     .badge.up { background:rgba(38,166,154,0.16); color:var(--green); }
     .badge.dn { background:rgba(242,54,69,0.16); color:var(--red); }
@@ -54,13 +64,13 @@
             <span id="indAutoLabel">Auto: Loading...</span>
             <button type="button" id="indAutoResetBtn" style="display:none;background:none;border:none;color:var(--green);font-size:10.5px;font-weight:700;cursor:pointer;padding:0;">Reset</button>
           </div>
-          <label class="ind-dd-item"><input type="checkbox" data-ind="tl" checked /> Trendlines (TL)</label>
-          <label class="ind-dd-item"><input type="checkbox" data-ind="ema" checked /> EMA 20 / 50 / 200</label>
-          <label class="ind-dd-item"><input type="checkbox" data-ind="bb" /> Bollinger Bands</label>
-          <label class="ind-dd-item"><input type="checkbox" data-ind="st" /> SuperTrend (10, 3)</label>
-          <label class="ind-dd-item"><input type="checkbox" data-ind="rsi" /> RSI (14)</label>
-          <label class="ind-dd-item"><input type="checkbox" data-ind="macd" /> MACD (12, 26, 9)</label>
-          <label class="ind-dd-item"><input type="checkbox" data-ind="zones" /> Key Price Zones</label>
+          <label class="ind-dd-item"><input type="checkbox" data-ind="tl" checked /> <span>Trendlines</span> <span class="ind-dots"><span class="ind-dot" style="background:#26A69A"></span><span class="ind-dot" style="background:#F23645"></span></span></label>
+          <label class="ind-dd-item"><input type="checkbox" data-ind="ema" checked /> <span>EMA</span> <span class="ind-dots"><span class="ind-dot" style="background:#2979FF"></span>20 <span class="ind-dot" style="background:#F59E0B"></span>50 <span class="ind-dot" style="background:#A855F7"></span>200</span></label>
+          <label class="ind-dd-item"><input type="checkbox" data-ind="bb" /> <span>Bollinger</span> <span class="ind-dots"><span class="ind-dot" style="background:#2979FF"></span>Hi/Lo <span class="ind-dot" style="background:#848E9C"></span>Mid</span></label>
+          <label class="ind-dd-item"><input type="checkbox" data-ind="st" /> <span>SuperTrend</span> <span class="ind-dots"><span class="ind-dot" style="background:#26A69A"></span>Up <span class="ind-dot" style="background:#F23645"></span>Dn</span></label>
+          <label class="ind-dd-item"><input type="checkbox" data-ind="rsi" /> <span>RSI (14)</span> <span class="ind-dots"><span class="ind-dot" style="background:#A855F7"></span>70/30</span></label>
+          <label class="ind-dd-item"><input type="checkbox" data-ind="macd" /> <span>MACD</span> <span class="ind-dots"><span class="ind-dot" style="background:#2979FF"></span>Line <span class="ind-dot" style="background:#F59E0B"></span>Sig</span></label>
+          <label class="ind-dd-item"><input type="checkbox" data-ind="zones" /> <span>Key Price Zones</span></label>
         </div>
       </div>
     </div>

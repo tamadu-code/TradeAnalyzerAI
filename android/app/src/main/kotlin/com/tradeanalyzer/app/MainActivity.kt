@@ -45,6 +45,8 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import android.content.res.Configuration
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -349,11 +351,14 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                     }
                 },
             ) {
+                val isLandscapeChart = !showSafetyScreen &&
+                    currentTab == Mt5Tab.CHART &&
+                    LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
                 Scaffold(
                     containerColor = c.bg,
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
-                        if (!showSafetyScreen) {
+                        if (!showSafetyScreen && !isLandscapeChart) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 HorizontalDivider(color = c.border, thickness = 1.dp)
                                 NavigationBar(
