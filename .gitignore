@@ -7,6 +7,7 @@ dist/
 build/
 .env
 data/cache/
+data/candles_archive.db*
 data/vault.json
 data/live_trades.jsonl
 data/trade_memory.jsonl

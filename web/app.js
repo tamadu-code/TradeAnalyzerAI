@@ -615,6 +615,15 @@ function ensureTvChart() {
       if (r && oscChart && (showRsi || showMacd)) {
         try { oscChart.timeScale().setVisibleLogicalRange(r); } catch { /* ignore */ }
       }
+      if (r && Number.isFinite(r.from) && r.from < 20 && hasMoreOlderBars && !isLoadingOlderBars && chartBars.length >= 20) {
+        loadOlderWebBars();
+      }
+    });
+  } else if (tvChart) {
+    tvChart.timeScale().subscribeVisibleLogicalRangeChange(r => {
+      if (r && Number.isFinite(r.from) && r.from < 20 && hasMoreOlderBars && !isLoadingOlderBars && chartBars.length >= 20) {
+        loadOlderWebBars();
+      }
     });
   }
   const stageEl = document.querySelector(".mt5-chart-stage");
@@ -996,6 +1005,61 @@ function updateSignalPriceLines() {
   }
 }
 
+let isLoadingOlderBars = false;
+let hasMoreOlderBars = true;
+
+async function loadOlderWebBars() {
+  if (isLoadingOlderBars || !hasMoreOlderBars || !chartBars.length || !candleSeries || !tvChart) return;
+  const sym = currentSymbol;
+  const tf = currentTf;
+  const oldestTime = Number(chartBars[0].time);
+  if (!Number.isFinite(oldestTime) || oldestTime <= 0) return;
+  isLoadingOlderBars = true;
+  try {
+    const d = await api(`/api/candles/${encodeURIComponent(sym)}?timeframe=${encodeURIComponent(tf)}&before=${oldestTime}&limit=600`);
+    if (currentSymbol !== sym || currentTf !== tf) return;
+    const incoming = (d && d.candles ? d.candles : [])
+      .map(c => ({
+        time: Number(c.time != null ? c.time : c.epoch),
+        open: Number(c.open),
+        high: Number(c.high),
+        low: Number(c.low),
+        close: Number(c.close),
+      }))
+      .filter(c => Number.isFinite(c.time) && c.time < oldestTime);
+    if (!incoming.length) {
+      hasMoreOlderBars = false;
+      return;
+    }
+    const prevRange = tvChart.timeScale().getVisibleLogicalRange();
+    const seen = new Map();
+    incoming.forEach(c => seen.set(c.time, c));
+    chartBars.forEach(c => seen.set(c.time, c));
+    const merged = Array.from(seen.values()).sort((a, b) => a.time - b.time);
+    const added = merged.length - chartBars.length;
+    if (added <= 0) {
+      hasMoreOlderBars = false;
+      return;
+    }
+    chartBars = merged;
+    candleSeries.setData(chartBars);
+    if (prevRange && Number.isFinite(prevRange.from) && Number.isFinite(prevRange.to)) {
+      const shifted = { from: prevRange.from + added, to: prevRange.to + added };
+      try { tvChart.timeScale().setVisibleLogicalRange(shifted); } catch { /* ignore */ }
+      if (oscChart && (showRsi || showMacd)) {
+        try { oscChart.timeScale().setVisibleLogicalRange(shifted); } catch { /* ignore */ }
+      }
+    }
+    updateIndicatorOverlays(true);
+    updateSignalPriceLines();
+    hasMoreOlderBars = Boolean(d.has_more);
+  } catch {
+    /* ignore transient lazy-load errors */
+  } finally {
+    isLoadingOlderBars = false;
+  }
+}
+
 function connectLiveChart(symbol, timeframe, isReconnect = false) {
   ensureTvChart();
   if (liveWs) {
@@ -1006,6 +1070,8 @@ function connectLiveChart(symbol, timeframe, isReconnect = false) {
   // Only wipe bars when switching symbol/timeframe — NEVER on transient reconnects (prevents flickering!)
   if (!isReconnect) {
     chartBars = [];
+    isLoadingOlderBars = false;
+    hasMoreOlderBars = true;
     clearAllChartOverlays();
     if (candleSeries) {
       try { candleSeries.setData([]); } catch { /* ignore */ }

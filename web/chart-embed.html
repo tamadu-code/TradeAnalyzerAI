@@ -92,6 +92,51 @@
     let bars = [], overlaySeries = [], tlSeries = [], oscSeries = [], priceLines = [];
     let latestAnalysis = null, latestOpenTrades = [], latestPendingSignal = null, latestTargetRr = 2.0;
     let lastTlSig = "", liveWs = null, restFallbackTimer = null, wsConnected = false;
+    let isLoadingOlder = false, hasMoreOlder = true;
+
+    async function loadOlderEmbedBars() {
+      if (isLoadingOlder || !hasMoreOlder || !bars.length || !candleSeries || !chart) return;
+      const sym = curSym;
+      const tf = curTf;
+      const oldestTime = Number(bars[0].time);
+      if (!Number.isFinite(oldestTime) || oldestTime <= 0) return;
+      isLoadingOlder = true;
+      try {
+        const resp = await fetch(`/api/candles/${encodeURIComponent(sym)}?timeframe=${encodeURIComponent(tf)}&before=${oldestTime}&limit=600`);
+        if (!resp.ok) return;
+        const d = await resp.json();
+        if (curSym !== sym || curTf !== tf) return;
+        const incoming = sanitizeBars(d && d.candles ? d.candles : []).filter(c => c.time < oldestTime);
+        if (!incoming.length) {
+          hasMoreOlder = false;
+          return;
+        }
+        const prevRange = chart.timeScale().getVisibleLogicalRange();
+        const seen = new Map();
+        incoming.forEach(c => seen.set(c.time, c));
+        bars.forEach(c => seen.set(c.time, c));
+        const merged = Array.from(seen.values()).sort((a, b) => a.time - b.time);
+        const added = merged.length - bars.length;
+        if (added <= 0) {
+          hasMoreOlder = false;
+          return;
+        }
+        bars = merged;
+        candleSeries.setData(bars);
+        if (prevRange && Number.isFinite(prevRange.from) && Number.isFinite(prevRange.to)) {
+          const shifted = { from: prevRange.from + added, to: prevRange.to + added };
+          try { chart.timeScale().setVisibleLogicalRange(shifted); } catch {}
+          if (oscChart && (indState.rsi || indState.macd)) {
+            try { oscChart.timeScale().setVisibleLogicalRange(shifted); } catch {}
+          }
+        }
+        redrawIndicators(true);
+        redrawZones();
+        hasMoreOlder = Boolean(d.has_more);
+      } catch {} finally {
+        isLoadingOlder = false;
+      }
+    }
 
     function setStatus(txt) {
       const el = document.getElementById("chartStatus");
@@ -203,6 +248,9 @@
       chart.timeScale().subscribeVisibleLogicalRangeChange(r => {
         if (r && oscChart && (indState.rsi || indState.macd)) {
           try { oscChart.timeScale().setVisibleLogicalRange(r); } catch {}
+        }
+        if (r && Number.isFinite(r.from) && r.from < 20 && hasMoreOlder && !isLoadingOlder && bars.length >= 20) {
+          loadOlderEmbedBars();
         }
       });
       applyTheme(curTheme);
@@ -711,6 +759,8 @@
       wsConnected = false;
       if (!isReconnect) {
         bars = [];
+        isLoadingOlder = false;
+        hasMoreOlder = true;
         clearAllOverlays();
         if (candleSeries) {
           try { candleSeries.setData([]); } catch {}

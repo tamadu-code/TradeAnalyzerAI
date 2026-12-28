@@ -37,6 +37,7 @@ from src.data.deriv_account import (
     is_pkce_client_id,
     verify_deriv_oauth_token_async,
 )
+from src.data.candle_archive import CandleArchive
 from src.data.deriv_client import DerivCandleFetcher
 from src.data.storage import (
     DEFAULT_CACHE_DIR,
@@ -83,6 +84,8 @@ WEB_DIR = PROJECT_ROOT / "web"
 
 SCANNERS: dict[str, LiveLSFScanner] = {}
 STREAM_HUB: DerivStreamHub | None = None
+_ARCHIVE_DIR = Path(os.environ.get("DATA_DIR") or (PROJECT_ROOT / "data"))
+CANDLE_ARCHIVE = CandleArchive(_ARCHIVE_DIR / "candles_archive.db")
 EXECUTOR = DerivDemoExecutor(account_mode="demo", allow_real=False)
 REAL_EXECUTOR = DerivDemoExecutor(account_mode="real", allow_real=True)
 NOTIFIER = AlertNotifier()
@@ -2401,7 +2404,7 @@ async def lifespan(_app: FastAPI):
     global _LEARN_TASK, _PROFIT_LOCK_TASK, STREAM_HUB
     cfg = load_config(PROJECT_ROOT / "config" / "default_strategy.yaml")
     SCANNERS.clear()
-    STREAM_HUB = DerivStreamHub(cfg.deriv.ws_url)
+    STREAM_HUB = DerivStreamHub(cfg.deriv.ws_url, archive=CANDLE_ARCHIVE)
     for sym, overrides in LIVE_SYMBOL_PROFILES.items():
         if sym not in cfg.symbols:
             continue
@@ -5131,10 +5134,39 @@ async def _load_or_fetch_m5(symbol: str, months: int, cfg) -> Any:
 
 
 @app.get("/api/candles/{symbol}")
-async def get_recent_candles(symbol: str, limit: int = 120, timeframe: str = "M5") -> dict[str, Any]:
+async def get_recent_candles(
+    symbol: str,
+    limit: int = 120,
+    timeframe: str = "M5",
+    before: int | None = None,
+) -> dict[str, Any]:
     tf = timeframe.upper()
     gran_map = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600, "H4": 14400, "D1": 86400}
     gran = gran_map.get(tf, 300)
+
+    # Lazy-load older candles from the 6-month permanent SQLite archive when user scrolls left
+    if before is not None and tf in ("M5", "M15", "H1", "H4", "D1"):
+        page_limit = max(20, min(limit, 1000))
+        older_bars, has_more = CANDLE_ARCHIVE.get_bars_before(symbol, tf, before_epoch=before, limit=page_limit)
+        out_bars = [
+            {
+                "epoch": int(b["time"]),
+                "time": int(b["time"]),
+                "open": float(b["open"]),
+                "high": float(b["high"]),
+                "low": float(b["low"]),
+                "close": float(b["close"]),
+            }
+            for b in older_bars
+        ]
+        return {
+            "symbol": symbol,
+            "timeframe": tf,
+            "live": True,
+            "has_more": has_more,
+            "candles": out_bars,
+        }
+
     capped = max(20, min(limit, 400))
 
     # Prefer live ticking in-memory M5 bars from the active scanner for M5 (instant, never stale!)
@@ -5147,6 +5179,27 @@ async def get_recent_candles(symbol: str, limit: int = 120, timeframe: str = "M5
                 "timeframe": "M5",
                 "live": True,
                 "candles": live_bars,
+            }
+
+    # For M5/M15/H1/H4/D1, serve directly from the shared StreamHub + 6-month archive if populated
+    if STREAM_HUB is not None and tf in ("M5", "M15", "H1", "H4", "D1"):
+        hub_bars = STREAM_HUB.get_chart_history(symbol, tf, limit=capped)
+        if len(hub_bars) >= 20:
+            return {
+                "symbol": symbol,
+                "timeframe": tf,
+                "live": True,
+                "candles": [
+                    {
+                        "epoch": int(b["time"]),
+                        "time": int(b["time"]),
+                        "open": float(b["open"]),
+                        "high": float(b["high"]),
+                        "low": float(b["low"]),
+                        "close": float(b["close"]),
+                    }
+                    for b in hub_bars[-capped:]
+                ],
             }
 
     # For non-M5 timeframes (or warming up), fetch live candles directly from Deriv WS in 1 fast call
