@@ -452,6 +452,7 @@ class TradeApiClient(
                 setupTimeframe = s.optString("setup_timeframe", if (k == "cryETHUSD") "H1" else "M15").ifBlank { "M15" },
                 setupTimeframeLabel = s.optString("setup_timeframe_label", if (k == "cryETHUSD") "H1" else "M15").ifBlank { "M15" },
                 paused = s.optBoolean("paused", false),
+                realMoneyApproved = s.optBoolean("real_money_approved", true),
             )
         }
         out

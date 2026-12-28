@@ -141,6 +141,7 @@ data class ScannerInfo(
     val setupTimeframe: String = "M15",
     val setupTimeframeLabel: String = "M15",
     val paused: Boolean = false,
+    val realMoneyApproved: Boolean = true,
 )
 
 data class JournalEntry(

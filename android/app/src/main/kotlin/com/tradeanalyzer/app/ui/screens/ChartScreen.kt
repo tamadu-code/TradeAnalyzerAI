@@ -80,6 +80,25 @@ fun ChartScreen(
     onOpenTradeTab: () -> Unit,
 ) {
     val c = LocalBrandColors.current
+    val user = state.user
+    val isRealAListView = if (user?.isOwner == true) {
+        state.ownerViewMode.ifBlank { state.tradingAccountMode }.equals("real", ignoreCase = true)
+    } else {
+        user?.isPro == true && user.accountMode.equals("real", ignoreCase = true)
+    }
+    val visibleSymbols = MT5_SYMBOLS.filter { item ->
+        val sc = state.scanners[item.symbol]
+        if (sc != null) {
+            !sc.paused && (!isRealAListView || sc.realMoneyApproved)
+        } else {
+            item.symbol != "frxEURJPY" && item.symbol != "frxGBPJPY"
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(visibleSymbols, state.selectedSymbol) {
+        if (visibleSymbols.isNotEmpty() && visibleSymbols.none { it.symbol == state.selectedSymbol }) {
+            onSelectSymbol(visibleSymbols.first().symbol)
+        }
+    }
     val spec = mt5SymbolSpec(state.selectedSymbol)
     val scanner = state.scanners[state.selectedSymbol]
     val themeStr = if (c.isDark) "dark" else "light"
@@ -170,10 +189,6 @@ fun ChartScreen(
                     onDismissRequest = { symMenuOpen = false },
                     modifier = Modifier.background(c.surface),
                 ) {
-                    val visibleSymbols = MT5_SYMBOLS.filter { item ->
-                        val sc = state.scanners[item.symbol]
-                        if (sc != null) !sc.paused else (item.symbol != "frxEURJPY" && item.symbol != "frxGBPJPY")
-                    }
                     visibleSymbols.forEach { item ->
                         val active = item.symbol == state.selectedSymbol
                         DropdownMenuItem(

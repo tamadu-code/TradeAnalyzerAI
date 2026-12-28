@@ -50,10 +50,19 @@ fun QuotesScreen(
     val c = LocalBrandColors.current
     val user = state.user
     val isPaused = if (user?.isOwner == true) state.emergencyStop else (user?.active == false)
+    val isRealAListView = if (user?.isOwner == true) {
+        state.ownerViewMode.ifBlank { state.tradingAccountMode }.equals("real", ignoreCase = true)
+    } else {
+        user?.isPro == true && user.accountMode.equals("real", ignoreCase = true)
+    }
 
     val visibleSymbols = MT5_SYMBOLS.filter { item ->
         val sc = state.scanners[item.symbol]
-        if (sc != null) !sc.paused else (item.symbol != "frxEURJPY" && item.symbol != "frxGBPJPY")
+        if (sc != null) {
+            !sc.paused && (!isRealAListView || sc.realMoneyApproved)
+        } else {
+            item.symbol != "frxEURJPY" && item.symbol != "frxGBPJPY"
+        }
     }
 
     Column(
@@ -97,7 +106,11 @@ fun QuotesScreen(
                         "Bot Paused — Tap Trade tab to resume"
                     } else {
                         val modeTxt = if (state.executionMode == "1-Tap Approval") "Ask Me First" else "Auto-Trade ON"
-                        "$modeTxt · Watching ${visibleSymbols.size} active markets"
+                        if (isRealAListView) {
+                            "$modeTxt · Real Money A-List (${visibleSymbols.size} proven markets)"
+                        } else {
+                            "$modeTxt · Watching ${visibleSymbols.size} active markets"
+                        }
                     },
                     color = c.textMuted,
                     fontSize = 12.sp,
