@@ -1619,7 +1619,8 @@ function renderState(state) {
       const iEl = document.getElementById("proBannerInfo");
       const lEl = document.getElementById("proBannerPayLink");
       const cEl = document.getElementById("proBannerCommunityLink");
-      if (tEl) tEl.textContent = `Upgrade to Pro (${offer.price_label || "$15 / month"})`;
+      const spotTxt = offer.spot_badge ? ` · ${offer.spot_badge}` : "";
+      if (tEl) tEl.textContent = `Upgrade to Pro (${offer.price_label || "$15 / month"})${spotTxt}`;
       if (iEl) iEl.textContent = offer.payment_info || "";
       if (lEl) {
         if (offer.payment_url) { lEl.href = offer.payment_url; lEl.style.display = "inline-flex"; }
@@ -1645,13 +1646,16 @@ function renderState(state) {
         .map(m => {
           const isPro = Boolean(m.is_pro);
           const planLbl = escapeHtml(m.pro_label || (isPro ? "Pro" : "Free"));
+          const tierTag = m.price_tier === "early_bird_15"
+            ? ` <span class="badge status" style="margin-left:4px;">Early-Bird $15</span>`
+            : (m.price_tier === "standard_25" ? ` <span class="badge status" style="margin-left:4px;">Std $25</span>` : "");
           const safeName = escapeHtml(m.name || "Member");
           const safeAcc = escapeHtml(m.deriv_account_id || m.email || "");
           const safeMode = escapeHtml((m.account_mode || "demo").toUpperCase());
           const safeId = escapeHtml(m.id || "");
           return `<div class="member-row">
           <div>
-            <strong>${safeName}</strong> <span class="badge ${isPro ? "long" : "status"}" style="margin-left:4px;">${planLbl}</span>
+            <strong>${safeName}</strong> <span class="badge ${isPro ? "long" : "status"}" style="margin-left:4px;">${planLbl}</span>${tierTag}
             <div class="muted mono" style="font-size:11.5px;">${safeAcc} · ${safeMode} · $${Number(m.deriv_balance || 0).toFixed(2)}</div>
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">

@@ -60,3 +60,49 @@ def test_freemium_free_vs_pro_lifecycle_and_offer(tmp_path: Path, monkeypatch) -
     )
     assert offer["price_label"] == "$15 / month (₦25,000)"
     assert offer["payment_url"] == "https://paystack.com/pay/tradeanalyzer-pro"
+
+
+def test_early_bird_auto_switch_and_grandfathering(tmp_path: Path) -> None:
+    store = AuthStore(sqlite_path=tmp_path / "eb.db", database_url="")
+    store.set_pro_offer(
+        price_label="$15 / month",
+        standard_price_label="$25 / month",
+        payment_url="https://pay.test/eb15",
+        standard_payment_url="https://pay.test/std25",
+        early_bird_limit=2,
+    )
+    u1 = store.create_user(email="u1@t.app", name="U1", password="Password123!", role="friend")
+    u2 = store.create_user(email="u2@t.app", name="U2", password="Password123!", role="friend")
+    u3 = store.create_user(email="u3@t.app", name="U3", password="Password123!", role="friend")
+
+    # Initially 2 of 2 spots left -> Early-Bird $15
+    o0 = store.get_pro_offer(user=u1)
+    assert o0["early_bird_active"] is True
+    assert o0["early_bird_remaining"] == 2
+    assert o0["price_label"] == "$15 / month"
+    assert o0["payment_url"] == "https://pay.test/eb15"
+
+    # Upgrade u1 and u2 -> both locked as early_bird_15
+    u1_pro = store.set_user_plan(u1["id"], "pro", days=30)
+    u2_pro = store.set_user_plan(u2["id"], "pro", days=30)
+    assert u1_pro is not None and u1_pro["price_tier"] == "early_bird_15"
+    assert u2_pro is not None and u2_pro["price_tier"] == "early_bird_15"
+
+    # Now spots are 0 -> u3 (new/free user) automatically sees Standard $25 & std25 link!
+    o_u3 = store.get_pro_offer(user=u3)
+    assert o_u3["early_bird_active"] is False
+    assert o_u3["early_bird_remaining"] == 0
+    assert o_u3["price_label"] == "$25 / month"
+    assert o_u3["payment_url"] == "https://pay.test/std25"
+
+    # Even if u1 lapses to free, u1 is grandfathered forever at $15 & eb15 link!
+    u1_free = store.set_user_plan(u1["id"], "free")
+    assert u1_free is not None and u1_free["price_tier"] == "early_bird_15"
+    o_u1 = store.get_pro_offer(user=u1_free)
+    assert o_u1["grandfathered"] is True
+    assert o_u1["price_label"] == "$15 / month"
+    assert o_u1["payment_url"] == "https://pay.test/eb15"
+
+    # Upgrading u3 after sell-out tags them standard_25
+    u3_pro = store.set_user_plan(u3["id"], "pro", days=30)
+    assert u3_pro is not None and u3_pro["price_tier"] == "standard_25"

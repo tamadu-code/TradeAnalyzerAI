@@ -3375,7 +3375,15 @@ def update_member_plan(member_id: str, req: MemberPlanUpdateRequest, request: Re
     updated = AUTH_STORE.set_user_plan(member_id, plan=req.plan, days=req.days)
     if updated is None:
         raise HTTPException(status_code=404, detail="Member not found.")
-    return {"member": updated}
+    offer = AUTH_STORE.get_pro_offer()
+    if str(req.plan).strip().lower() == "pro" and not offer.get("early_bird_active", True):
+        if _claim_alert_once("early_bird_sold_out", kind="pro_pricing", chat_id=_get_owner_telegram_chat_id()):
+            _notify_owner(
+                f"🎉 <b>All {offer.get('early_bird_limit', 50)} Early-Bird Pro Spots Filled!</b>\n"
+                f"New signups now automatically see <b>{offer.get('standard_price_label', '$25 / month')}</b>, "
+                f"while your Early-Bird members keep <b>{offer.get('early_bird_price_label', '$15 / month')}</b> locked forever."
+            )
+    return {"member": updated, "pro_offer": offer}
 
 
 @app.post("/api/admin/pro-offer")
@@ -4540,7 +4548,7 @@ def get_state(request: Request = None) -> dict[str, Any]:
             "profit_lock_active": True,
             "open_signup": AUTH_STORE.is_open_signup(),
             "deriv_signup_url": AUTH_STORE.get_deriv_signup_url(),
-            "pro_offer": AUTH_STORE.get_pro_offer(),
+            "pro_offer": AUTH_STORE.get_pro_offer(user=user),
             "members": [],
             "invite_codes": [],
             "current_user": None,

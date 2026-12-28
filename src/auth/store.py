@@ -169,6 +169,7 @@ CREATE TABLE IF NOT EXISTS users (
     risk_disclosure_accepted_at TEXT,
     plan TEXT NOT NULL DEFAULT 'free',
     pro_expires_at INTEGER,
+    price_tier TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
@@ -259,6 +260,7 @@ class AuthStore:
                         cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS target_rr DOUBLE PRECISION NOT NULL DEFAULT 2.0")
                         cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS plan TEXT NOT NULL DEFAULT 'free'")
                         cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS pro_expires_at BIGINT")
+                        cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS price_tier TEXT NOT NULL DEFAULT ''")
                     except Exception:
                         pass
             else:
@@ -274,6 +276,8 @@ class AuthStore:
                     conn.execute("ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT 'free'")
                 if "pro_expires_at" not in cols:
                     conn.execute("ALTER TABLE users ADD COLUMN pro_expires_at INTEGER")
+                if "price_tier" not in cols:
+                    conn.execute("ALTER TABLE users ADD COLUMN price_tier TEXT NOT NULL DEFAULT ''")
                 conn.commit()
 
     def _row_to_public_user(self, row: Any) -> dict[str, Any]:
@@ -313,6 +317,7 @@ class AuthStore:
             "name": d["name"],
             "role": d["role"],
             "active": bool(d["active"]),
+            "price_tier": str(d.get("price_tier") or ""),
             "plan": eff_plan,
             "is_pro": is_pro,
             "pro_expires_at": pro_exp,
@@ -657,7 +662,27 @@ class AuthStore:
         self.set_setting("deriv_signup_url", clean)
         return clean
 
-    # ── Freemium Pro Plan Management & Live Editable Upgrade Offer ──
+    # ── Freemium Pro Plan Management, Early-Bird Cap & Grandfathering ──
+    def get_early_bird_limit(self) -> int:
+        raw = self.get_setting("pro_early_bird_limit", "50").strip()
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            return 50
+
+    def count_early_bird_users(self) -> int:
+        p = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT COUNT(*) AS cnt FROM users WHERE role = {p} AND price_tier = {p}",
+                ("friend", "early_bird_15"),
+            )
+            row = cur.fetchone()
+        if not row:
+            return 0
+        return int(row["cnt"] if isinstance(row, dict) else row[0])
+
     def set_user_plan(self, user_id: str, plan: str, days: int | None = None) -> dict[str, Any] | None:
         existing = self.get_user_by_id(user_id)
         if not existing:
@@ -666,36 +691,85 @@ class AuthStore:
             return existing
         clean_plan = "pro" if str(plan).strip().lower() == "pro" else "free"
         now_ep = int(time.time())
+        tier = str(existing.get("price_tier") or "").strip()
         if clean_plan == "free":
             new_exp: int | None = None
-        elif days is None or int(days) <= 0:
-            new_exp = None  # Lifetime Pro
         else:
-            cur_exp = existing.get("pro_expires_at")
-            base_ep = int(cur_exp) if (existing.get("is_pro") and cur_exp and int(cur_exp) > now_ep) else now_ep
-            new_exp = base_ep + int(days) * 86400
+            if not tier:
+                eb_limit = self.get_early_bird_limit()
+                tier = "early_bird_15" if self.count_early_bird_users() < eb_limit else "standard_25"
+            if days is None or int(days) <= 0:
+                new_exp = None  # Lifetime Pro
+            else:
+                cur_exp = existing.get("pro_expires_at")
+                base_ep = int(cur_exp) if (existing.get("is_pro") and cur_exp and int(cur_exp) > now_ep) else now_ep
+                new_exp = base_ep + int(days) * 86400
         p = self._ph()
         with self._connect() as conn:
             cur = conn.cursor()
             cur.execute(
-                f"UPDATE users SET plan = {p}, pro_expires_at = {p} WHERE id = {p}",
-                (clean_plan, new_exp, user_id),
+                f"UPDATE users SET plan = {p}, pro_expires_at = {p}, price_tier = {p} WHERE id = {p}",
+                (clean_plan, new_exp, tier, user_id),
             )
             if not self.is_postgres:
                 conn.commit()
         return self.get_user_by_id(user_id)
 
-    def get_pro_offer(self) -> dict[str, str]:
-        default_price = "$15 / month"
-        default_info = (
-            "Early-Bird Launch ($15/mo locked forever — regular $25/mo). "
-            "Option 1: Pay $15/mo (or Naira equivalent) & send your account email for instant Pro activation. "
-            "Option 2: Open & fund a Deriv account via 'Create Free Deriv' and send your Deriv ID + email to get your first 30 days of Pro FREE!"
-        )
+    def get_pro_offer(self, user: dict[str, Any] | None = None) -> dict[str, Any]:
+        eb_price = self.get_setting("pro_price_label", "").strip() or "$15 / month"
+        std_price = self.get_setting("pro_standard_price_label", "").strip() or "$25 / month"
+        eb_limit = self.get_early_bird_limit()
+        eb_used = self.count_early_bird_users()
+        eb_remaining = max(0, eb_limit - eb_used)
+        eb_active = eb_remaining > 0
+
+        eb_url = self.get_setting("pro_payment_url", "").strip()
+        std_url = self.get_setting("pro_standard_payment_url", "").strip()
+        custom_info = self.get_setting("pro_payment_info", "").strip()
+
+        user_tier = str((user or {}).get("price_tier") or "").strip()
+        grandfathered = user_tier == "early_bird_15"
+
+        if grandfathered:
+            eff_price = eb_price
+            eff_url = eb_url
+            spot_badge = "Early-Bird Rate Locked Forever"
+            default_info = (
+                f"Your Early-Bird rate ({eb_price}) is locked forever — even after standard pricing ({std_price}) begins. "
+                f"Renew at {eb_price} and send your account email for instant activation."
+            )
+        elif eb_active:
+            eff_price = eb_price
+            eff_url = eb_url
+            spot_badge = f"Early-Bird: {eb_remaining} of {eb_limit} spots left (Reg. {std_price})"
+            default_info = (
+                f"Early-Bird Launch ({eb_price} locked forever — regular {std_price}, {eb_remaining} of {eb_limit} spots left). "
+                f"Option 1: Pay {eb_price} (or Naira equivalent) & send your account email for instant Pro activation. "
+                f"Option 2: Open & fund a Deriv account via 'Create Free Deriv' and send your Deriv ID + email to get your first 30 days of Pro FREE!"
+            )
+        else:
+            eff_price = std_price
+            eff_url = std_url or eb_url
+            spot_badge = "Standard Pro Plan (Early-Bird sold out)"
+            default_info = (
+                f"Standard Pro Plan ({std_price}). "
+                f"Option 1: Pay {std_price} (or Naira equivalent) & send your account email for instant Pro activation. "
+                f"Option 2: Open & fund a Deriv account via 'Create Free Deriv' and send your Deriv ID + email to get your first 30 days of Pro FREE!"
+            )
+
         return {
-            "price_label": self.get_setting("pro_price_label", "").strip() or default_price,
-            "payment_info": self.get_setting("pro_payment_info", "").strip() or default_info,
-            "payment_url": self.get_setting("pro_payment_url", "").strip(),
+            "price_label": eff_price,
+            "early_bird_price_label": eb_price,
+            "standard_price_label": std_price,
+            "early_bird_limit": eb_limit,
+            "early_bird_used": eb_used,
+            "early_bird_remaining": eb_remaining,
+            "early_bird_active": eb_active,
+            "grandfathered": grandfathered,
+            "spot_badge": spot_badge,
+            "payment_info": custom_info or default_info,
+            "payment_url": eff_url,
+            "standard_payment_url": std_url,
             "community_url": self.get_setting("pro_community_url", "").strip(),
         }
 
@@ -705,13 +779,22 @@ class AuthStore:
         payment_info: str | None = None,
         payment_url: str | None = None,
         community_url: str | None = None,
-    ) -> dict[str, str]:
+        standard_price_label: str | None = None,
+        standard_payment_url: str | None = None,
+        early_bird_limit: int | None = None,
+    ) -> dict[str, Any]:
         if price_label is not None:
             self.set_setting("pro_price_label", price_label.strip() or "$15 / month")
+        if standard_price_label is not None:
+            self.set_setting("pro_standard_price_label", standard_price_label.strip() or "$25 / month")
+        if early_bird_limit is not None:
+            self.set_setting("pro_early_bird_limit", str(max(0, int(early_bird_limit))))
         if payment_info is not None:
             self.set_setting("pro_payment_info", payment_info.strip())
         if payment_url is not None:
             self.set_setting("pro_payment_url", payment_url.strip())
+        if standard_payment_url is not None:
+            self.set_setting("pro_standard_payment_url", standard_payment_url.strip())
         if community_url is not None:
             self.set_setting("pro_community_url", community_url.strip())
         return self.get_pro_offer()
