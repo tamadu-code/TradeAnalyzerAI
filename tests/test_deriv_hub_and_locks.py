@@ -84,31 +84,72 @@ def test_duplicate_trade_cooldown_blocks_second_rapid_signal() -> None:
 
 
 def test_time_decay_profit_harvester_thresholds() -> None:
-    # Under 4h: no time harvest
-    assert server.evaluate_time_decay_harvest(3.5 * 3600, 0.60, 0.70)[0] is False
-    assert server.evaluate_time_decay_harvest(3.5 * 3600, 0.60, 0.70)[1] is None
+    # Under 5h: no time harvest (stops early clipping of +0.29R/+0.45R winners)
+    assert server.evaluate_time_decay_harvest(4.2 * 3600, 0.45, 0.55)[0] is False
+    assert server.evaluate_time_decay_harvest(4.2 * 3600, 0.45, 0.55)[1] is None
 
-    # 4h+ with peak >= 0.50R: locks +0.25R floor without forcing immediate close
-    close4, floor4, _ = server.evaluate_time_decay_harvest(4.2 * 3600, 0.45, 0.55)
-    assert close4 is False
-    assert floor4 == 0.25
+    # 5h+ with peak >= 0.70R: locks +0.30R floor without forcing immediate close
+    close5, floor5, _ = server.evaluate_time_decay_harvest(5.2 * 3600, 0.55, 0.75)
+    assert close5 is False
+    assert floor5 == 0.30
 
-    # 6h+ with cur_r >= 0.35R: banks profit immediately
-    close6, _, _ = server.evaluate_time_decay_harvest(6.1 * 3600, 0.40, 0.50)
-    assert close6 is True
-
-    # 8h+ with cur_r >= 0.10R: banks stale green winner
-    close8, _, _ = server.evaluate_time_decay_harvest(8.2 * 3600, 0.12, 0.30)
+    # 8h+ with cur_r >= 0.70R: banks strong multi-hour profit
+    close8, _, _ = server.evaluate_time_decay_harvest(8.1 * 3600, 0.72, 0.80)
     assert close8 is True
-    # 8h+ but in drawdown: does not force-close a losing trade early (SL handles losses)
-    close8_loss, _, _ = server.evaluate_time_decay_harvest(8.2 * 3600, -0.20, 0.10)
-    assert close8_loss is False
 
-    # Small account (< $100, e.g. $10 or $50): faster 2.5h / 4h / 6h harvest!
-    c25, f25, _ = server.evaluate_time_decay_harvest(2.6 * 3600, 0.35, 0.45, balance=10.0)
-    assert c25 is False and f25 == 0.15
-    c4, _, _ = server.evaluate_time_decay_harvest(4.1 * 3600, 0.30, 0.40, balance=10.0)
-    assert c4 is True
+    # 10h+ with cur_r >= 0.15R: banks stale green winner
+    close10, _, _ = server.evaluate_time_decay_harvest(10.2 * 3600, 0.18, 0.30)
+    assert close10 is True
+    # 10h+ in drawdown: time-decay harvester does not close losses (stale-loser guard handles that)
+    close10_loss, _, _ = server.evaluate_time_decay_harvest(10.2 * 3600, -0.20, 0.10)
+    assert close10_loss is False
+
+    # Small account (< $100): does NOT clip +0.29R at 4h anymore; waits for +0.60R @ 5h or +0.15R @ 8h
+    c4_small, f4_small, _ = server.evaluate_time_decay_harvest(4.0 * 3600, 0.29, 0.35, balance=10.0)
+    assert c4_small is False and f4_small is None
+    c35, f35, _ = server.evaluate_time_decay_harvest(3.6 * 3600, 0.50, 0.65, balance=10.0)
+    assert c35 is False and f35 == 0.25
+    c5, _, _ = server.evaluate_time_decay_harvest(5.1 * 3600, 0.62, 0.70, balance=10.0)
+    assert c5 is True
+
+
+def test_stale_loser_guard_and_1hz75v_pause_and_short_htf_gate() -> None:
+    # 1HZ75V and R_10 are paused
+    assert server._is_symbol_paused("1HZ75V")[0] is True
+    assert server._is_symbol_paused("R_10")[0] is True
+
+    # Stale-Loser Guard cuts stalled underwater trade at 5h when >=3 indicators oppose
+    opposed_ind = {"total_votes": 5, "bull_votes": 1, "bear_votes": 4}
+    cut, reason = server.evaluate_stale_loser_cut(5.2 * 3600, -0.45, 0.10, "LONG", opposed_ind, balance=1000.0)
+    assert cut is True and reason is not None
+
+    # Does NOT cut if trade is younger than threshold, or showed momentum, or indicators agree
+    assert server.evaluate_stale_loser_cut(2.0 * 3600, -0.45, 0.10, "LONG", opposed_ind, balance=1000.0)[0] is False
+    assert server.evaluate_stale_loser_cut(5.2 * 3600, -0.45, 0.35, "LONG", opposed_ind, balance=1000.0)[0] is False
+    agree_ind = {"total_votes": 5, "bull_votes": 4, "bear_votes": 1}
+    assert server.evaluate_stale_loser_cut(5.2 * 3600, -0.45, 0.10, "LONG", agree_ind, balance=1000.0)[0] is False
+
+    # Strict SHORT HTF alignment gate blocks counter-trend shorts
+    from src.config import load_config
+    from src.live.scanner import LiveLSFScanner
+
+    sc = LiveLSFScanner(load_config(), symbol="R_50", strategy="h4_breakout_retest")
+    sc._ctx_h4_dir = lambda: "LONG"  # type: ignore[method-assign]
+    sc._ctx_h1_dir = lambda: "SHORT"  # type: ignore[method-assign]
+    res_conflict = sc.evaluate_indicator_confluence("SHORT")
+    assert res_conflict["allow_trade"] is False
+    assert "SHORT_HTF_CONFLICT" in str(res_conflict["block_reason"])
+
+    sc._ctx_h4_dir = lambda: "NEUTRAL"  # type: ignore[method-assign]
+    sc._ctx_h1_dir = lambda: "NEUTRAL"  # type: ignore[method-assign]
+    res_neutral = sc.evaluate_indicator_confluence("SHORT")
+    assert res_neutral["allow_trade"] is False
+    assert "SHORT_NEEDS_HTF_BEARISH" in str(res_neutral["block_reason"])
+
+    sc._ctx_h4_dir = lambda: "SHORT"  # type: ignore[method-assign]
+    sc._ctx_h1_dir = lambda: "SHORT"  # type: ignore[method-assign]
+    res_aligned = sc.evaluate_indicator_confluence("SHORT")
+    assert res_aligned["allow_trade"] is True
 
 
 def test_balance_unlocked_profit_goal_ladder_and_adaptive_be() -> None:

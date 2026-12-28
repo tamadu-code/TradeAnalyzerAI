@@ -694,6 +694,8 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "tp1_r": 1.0,
         "tp2_r": 2.0,
         "pinned": True,
+        "auto_trade_paused": True,
+        "paused_since_epoch": 1798435200,
     },
     "1HZ100V": {
         "strategy": "forex_trend_pullback",
@@ -1959,36 +1961,78 @@ def evaluate_time_decay_harvest(
 ) -> tuple[bool, float | None, str]:
     """Adaptive Time-Decay Profit Harvester (scales by Account Size & Protection Style).
 
-    Balanced (default):
-    - Small (<$100): 6h+ @ +0.10R close, 4h+ @ +0.25R close, 2.5h+ peak +0.40R -> +0.15R floor.
-    - Standard ($100+): 8h+ @ +0.10R close, 6h+ @ +0.35R close, 4h+ peak +0.50R -> +0.25R floor.
-    Strict: ~25-33% sooner (4h/6h). Patient: ~50% longer breathing room (8h/12h).
+    Balanced (default) — avoids premature profit-clipping below +0.60R while still banking aged trades:
+    - Small (<$100): 8h+ @ +0.15R close, 5h+ @ +0.60R close, 3.5h+ peak +0.60R -> +0.25R floor.
+    - Standard ($100+): 10h+ @ +0.15R close, 8h+ @ +0.70R close, 5h+ peak +0.70R -> +0.30R floor.
+    Strict: sooner harvest. Patient: longer breathing room.
     """
     if age_sec <= 0:
         return False, None, ""
     is_small = 0.0 < float(balance or 0.0) < 100.0
     st = str(style or "balanced").strip().lower()
     if is_small:
-        h_stale = 4.0 if st == "strict" else (8.0 if st == "patient" else 6.0)
-        h_solid = 3.0 if st == "strict" else (6.0 if st == "patient" else 4.0)
-        h_floor = 2.0 if st == "strict" else (4.0 if st == "patient" else 2.5)
-        if age_sec >= h_stale * 3600 and cur_r >= 0.10:
+        h_stale = 6.0 if st == "strict" else (10.0 if st == "patient" else 8.0)
+        h_solid = 4.0 if st == "strict" else (7.0 if st == "patient" else 5.0)
+        h_floor = 2.5 if st == "strict" else (5.0 if st == "patient" else 3.5)
+        if age_sec >= h_stale * 3600 and cur_r >= 0.15:
             return True, None, f"Open {age_sec / 3600:.1f}h ({st}, small-acct) · banked stale winner (+{cur_r:.2f}R)"
-        if age_sec >= h_solid * 3600 and cur_r >= 0.25:
+        if age_sec >= h_solid * 3600 and cur_r >= 0.60:
             return True, None, f"Open {age_sec / 3600:.1f}h ({st}, small-acct) · banked profit (+{cur_r:.2f}R)"
-        if age_sec >= h_floor * 3600 and peak_r >= 0.40:
-            return False, 0.15, f"Open {age_sec / 3600:.1f}h ({st}, small-acct) · locked +0.15R profit floor"
+        if age_sec >= h_floor * 3600 and peak_r >= 0.60:
+            return False, 0.25, f"Open {age_sec / 3600:.1f}h ({st}, small-acct) · locked +0.25R profit floor"
         return False, None, ""
-    h_stale = 6.0 if st == "strict" else (12.0 if st == "patient" else 8.0)
-    h_solid = 4.0 if st == "strict" else (9.0 if st == "patient" else 6.0)
-    h_floor = 3.0 if st == "strict" else (6.0 if st == "patient" else 4.0)
-    if age_sec >= h_stale * 3600 and cur_r >= 0.10:
+    h_stale = 7.0 if st == "strict" else (14.0 if st == "patient" else 10.0)
+    h_solid = 5.0 if st == "strict" else (11.0 if st == "patient" else 8.0)
+    h_floor = 3.5 if st == "strict" else (7.0 if st == "patient" else 5.0)
+    if age_sec >= h_stale * 3600 and cur_r >= 0.15:
         return True, None, f"Open {age_sec / 3600:.1f}h ({st}) · banked stale winner (+{cur_r:.2f}R)"
-    if age_sec >= h_solid * 3600 and cur_r >= 0.35:
+    if age_sec >= h_solid * 3600 and cur_r >= 0.70:
         return True, None, f"Open {age_sec / 3600:.1f}h ({st}) · banked multi-hour profit (+{cur_r:.2f}R)"
-    if age_sec >= h_floor * 3600 and peak_r >= 0.50:
-        return False, 0.25, f"Open {age_sec / 3600:.1f}h ({st}) · locked +0.25R profit floor"
+    if age_sec >= h_floor * 3600 and peak_r >= 0.70:
+        return False, 0.30, f"Open {age_sec / 3600:.1f}h ({st}) · locked +0.30R profit floor"
     return False, None, ""
+
+
+def evaluate_stale_loser_cut(
+    age_sec: float,
+    cur_r: float,
+    peak_r: float,
+    direction: str,
+    ind_summary: dict[str, Any] | None,
+    balance: float = 1000.0,
+    style: str = "balanced",
+) -> tuple[bool, str | None]:
+    """Cut stalled underwater trades early instead of bleeding 7-11h into a full -1.00R stop-loss.
+
+    Only triggers when:
+    - Trade has been open >= threshold hours (4h small / 5h balanced / 7h patient)
+    - Trade never showed real momentum (`peak_r < 0.25R`)
+    - Trade is currently red in the salvageable zone (`-0.75R <= cur_r <= -0.20R`)
+    - Live chart indicators actively oppose the trade (`oppose >= 3`).
+    """
+    if age_sec <= 0 or cur_r > -0.20 or cur_r < -0.75 or peak_r >= 0.25:
+        return False, None
+    if not ind_summary or int(ind_summary.get("total_votes", 0) or 0) < 3:
+        return False, None
+    dir_u = str(direction or "").upper()
+    if dir_u not in ("LONG", "SHORT"):
+        return False, None
+    is_small = 0.0 < float(balance or 0.0) < 100.0
+    st = str(style or "balanced").strip().lower()
+    if is_small:
+        min_hours = 3.0 if st == "strict" else (6.0 if st == "patient" else 4.0)
+    else:
+        min_hours = 4.0 if st == "strict" else (7.0 if st == "patient" else 5.0)
+    if age_sec < min_hours * 3600:
+        return False, None
+    oppose = int(ind_summary.get("bear_votes", 0) or 0) if dir_u == "LONG" else int(ind_summary.get("bull_votes", 0) or 0)
+    total = int(ind_summary.get("total_votes", 0) or 0)
+    if oppose >= 3:
+        return (
+            True,
+            f"Stale-Loser Guard: open {age_sec / 3600:.1f}h without momentum (peak +{peak_r:.2f}R, now {cur_r:.2f}R, {oppose}/{total} opposed)",
+        )
+    return False, None
 
 
 async def _evaluate_and_protect_open_trades(
@@ -2048,6 +2092,9 @@ async def _evaluate_and_protect_open_trades(
         ind_summary = sc.get_indicator_summary() if sc is not None else None
         mom_close, mom_reason = should_close_failing_momentum(
             cur_r, peak_r, direction, ind_summary, target_rr=pos_rr, style=sym_style
+        )
+        stale_loss_close, stale_loss_reason = evaluate_stale_loser_cut(
+            age_sec, cur_r, peak_r, direction, ind_summary, balance=balance, style=sym_style
         )
 
         if time_close and tr.get("is_valid_to_sell", True):
@@ -2145,6 +2192,35 @@ async def _evaluate_and_protect_open_trades(
                 )
             except Exception as close_exc:
                 logger.warning("Momentum-exit close failed for #%s: %s", cid_int, close_exc)
+        elif stale_loss_close and tr.get("is_valid_to_sell", True):
+            try:
+                await exec_inst.close_demo_contract(cid_int)
+                if track_dna:
+                    LEARNER.dna_recorder.update_open_excursion(cid_int, profit, profit_locked=False)
+                    LEARNER.dna_recorder.start_post_exit_watch(
+                        cid_int,
+                        symbol=sym,
+                        direction=direction,
+                        exit_kind="STALE_LOSER_CUT",
+                        entry_spot=tr.get("entry_spot"),
+                        exit_spot=tr.get("current_spot"),
+                        orig_sl_price=tr.get("stop_loss_price"),
+                        orig_tp_price=tr.get("take_profit_price"),
+                        locked_pnl_usd=profit,
+                    )
+                    _mark_closed_contract_notified(cid_int, kind="stale_loser_cut")
+                    _DERIV_TRADES_CACHE["ts"] = 0.0
+                    _DERIV_ACC_CACHE["ts"] = 0.0
+                active_cids.discard(cid_int)
+                _PROFIT_LOCK_PEAKS.pop(cid_int, None)
+                if sc is not None and track_dna:
+                    sc._log_event("STALE LOSER CUT", f"Cut stalled {friendly_symbol(sym)} ${profit:+.2f} ({stale_loss_reason})")
+                notify_fn(
+                    f"✂️ <b>Stale-Loser Guard Protected Capital</b>\n"
+                    f"{friendly_symbol(sym)} · Closed <b>${profit:+.2f}</b> (saved vs -1.0R SL)\n{stale_loss_reason}"
+                )
+            except Exception as close_exc:
+                logger.warning("Stale-loser close failed for #%s: %s", cid_int, close_exc)
     return active_cids
 
 

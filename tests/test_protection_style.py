@@ -22,12 +22,12 @@ def test_protection_style_math_and_persistence(monkeypatch, tmp_path: Path) -> N
     assert srv.compute_adaptive_be_arm_r(2.0, 1000.0, "strict") < 1.15
     assert srv.compute_adaptive_be_arm_r(2.0, 1000.0, "patient") > 1.15
 
-    # Time harvester: Balanced 8h, Strict 6h, Patient 12h on $1000
-    assert srv.evaluate_time_decay_harvest(6.5 * 3600, 0.12, 0.15, 1000.0, "strict")[0] is True
-    assert srv.evaluate_time_decay_harvest(6.5 * 3600, 0.12, 0.15, 1000.0, "balanced")[0] is False
-    assert srv.evaluate_time_decay_harvest(9.0 * 3600, 0.12, 0.15, 1000.0, "balanced")[0] is True
-    assert srv.evaluate_time_decay_harvest(9.0 * 3600, 0.12, 0.15, 1000.0, "patient")[0] is False
-    assert srv.evaluate_time_decay_harvest(12.5 * 3600, 0.12, 0.15, 1000.0, "patient")[0] is True
+    # Time harvester: Strict 7h, Balanced 10h, Patient 14h on $1000
+    assert srv.evaluate_time_decay_harvest(7.5 * 3600, 0.18, 0.20, 1000.0, "strict")[0] is True
+    assert srv.evaluate_time_decay_harvest(7.5 * 3600, 0.18, 0.20, 1000.0, "balanced")[0] is False
+    assert srv.evaluate_time_decay_harvest(10.5 * 3600, 0.18, 0.20, 1000.0, "balanced")[0] is True
+    assert srv.evaluate_time_decay_harvest(10.5 * 3600, 0.18, 0.20, 1000.0, "patient")[0] is False
+    assert srv.evaluate_time_decay_harvest(14.5 * 3600, 0.18, 0.20, 1000.0, "patient")[0] is True
 
     # Per-symbol override persists across cache reset (simulating restart)
     srv._save_protection_style_config("balanced", {"R_50": "patient", "1HZ100V": "strict"})

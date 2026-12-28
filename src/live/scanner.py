@@ -388,6 +388,34 @@ class LiveLSFScanner:
                 "details": ind["signals"],
             }
 
+        # 0. Strict HTF Bearish Alignment Gate for SHORT entries:
+        # Live trade forensics showed MULTDOWN (shorts) at 28.6% WR vs MULTUP (longs) at 62.5% WR,
+        # driven by shorting against H4/H1 bullish drift. Require at least one of H4/H1 to be SHORT
+        # and neither to be actively LONG before taking a SHORT trade.
+        if dir_u == "SHORT":
+            h4_dir = self._ctx_h4_dir()
+            h1_dir = self._ctx_h1_dir()
+            if h4_dir == "LONG" or h1_dir == "LONG":
+                return {
+                    "allow_trade": False,
+                    "score_pct": score_pct,
+                    "agree_count": agree,
+                    "total_checks": total,
+                    "verdict": ind["verdict"],
+                    "block_reason": f"SHORT_HTF_CONFLICT (H4={h4_dir}, H1={h1_dir})",
+                    "details": ind["signals"],
+                }
+            if h4_dir != "SHORT" and h1_dir != "SHORT":
+                return {
+                    "allow_trade": False,
+                    "score_pct": score_pct,
+                    "agree_count": agree,
+                    "total_checks": total,
+                    "verdict": ind["verdict"],
+                    "block_reason": f"SHORT_NEEDS_HTF_BEARISH (H4={h4_dir}, H1={h1_dir})",
+                    "details": ind["signals"],
+                }
+
         # 1. Overextension Guard (never chase stretched tops/bottoms — prevents bottom-wick SELLs & top-wick BUYs)
         if rsi is not None:
             if dir_u == "LONG" and float(rsi) >= 70.0:
