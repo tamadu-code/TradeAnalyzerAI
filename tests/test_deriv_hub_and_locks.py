@@ -151,6 +151,23 @@ def test_stale_loser_guard_and_1hz75v_pause_and_short_htf_gate() -> None:
     res_aligned = sc.evaluate_indicator_confluence("SHORT")
     assert res_aligned["allow_trade"] is True
 
+    # Symmetric LONG HTF gate blocks buying when H4=FLAT & H1=DOWN (exact BTCUSD bug!)
+    sc._ctx_h4_dir = lambda: "NEUTRAL"  # type: ignore[method-assign]
+    sc._ctx_h1_dir = lambda: "SHORT"  # type: ignore[method-assign]
+    res_long_conflict = sc.evaluate_indicator_confluence("LONG")
+    assert res_long_conflict["allow_trade"] is False
+    assert "LONG_HTF_CONFLICT" in str(res_long_conflict["block_reason"])
+
+    # Also blocks LONG when H4=LONG & H1=LONG but 3/5 indicators say SELL
+    sc._ctx_h4_dir = lambda: "LONG"  # type: ignore[method-assign]
+    sc._ctx_h1_dir = lambda: "LONG"  # type: ignore[method-assign]
+    sc.get_indicator_summary = lambda: {  # type: ignore[method-assign]
+        "verdict": "SELL", "bull_votes": 2, "bear_votes": 3, "total_votes": 5, "rsi": 44.0, "signals": []
+    }
+    res_3_of_5 = sc.evaluate_indicator_confluence("LONG")
+    assert res_3_of_5["allow_trade"] is False
+    assert "INDICATOR_CONFLUENCE_OPPOSED" in str(res_3_of_5["block_reason"])
+
 
 def test_balance_unlocked_profit_goal_ladder_and_adaptive_be() -> None:
     # Balance-unlocked RR ladder

@@ -388,13 +388,33 @@ class LiveLSFScanner:
                 "details": ind["signals"],
             }
 
-        # 0. Strict HTF Bearish Alignment Gate for SHORT entries:
-        # Live trade forensics showed MULTDOWN (shorts) at 28.6% WR vs MULTUP (longs) at 62.5% WR,
-        # driven by shorting against H4/H1 bullish drift. Require at least one of H4/H1 to be SHORT
-        # and neither to be actively LONG before taking a SHORT trade.
-        if dir_u == "SHORT":
-            h4_dir = self._ctx_h4_dir()
-            h1_dir = self._ctx_h1_dir()
+        # 0. Strict Big-Picture HTF Alignment Gate (symmetric for BOTH LONG and SHORT):
+        # Never trade against the H4 or H1 trend, and require at least one of H4/H1 to confirm
+        # the trade's direction (prevents buying into H4=FLAT + H1=DOWN or selling into H4/H1=UP).
+        h4_dir = self._ctx_h4_dir()
+        h1_dir = self._ctx_h1_dir()
+        if dir_u == "LONG":
+            if h4_dir == "SHORT" or h1_dir == "SHORT":
+                return {
+                    "allow_trade": False,
+                    "score_pct": score_pct,
+                    "agree_count": agree,
+                    "total_checks": total,
+                    "verdict": ind["verdict"],
+                    "block_reason": f"LONG_HTF_CONFLICT (H4={h4_dir}, H1={h1_dir})",
+                    "details": ind["signals"],
+                }
+            if h4_dir != "LONG" and h1_dir != "LONG":
+                return {
+                    "allow_trade": False,
+                    "score_pct": score_pct,
+                    "agree_count": agree,
+                    "total_checks": total,
+                    "verdict": ind["verdict"],
+                    "block_reason": f"LONG_NEEDS_HTF_BULLISH (H4={h4_dir}, H1={h1_dir})",
+                    "details": ind["signals"],
+                }
+        elif dir_u == "SHORT":
             if h4_dir == "LONG" or h1_dir == "LONG":
                 return {
                     "allow_trade": False,
@@ -493,15 +513,15 @@ class LiveLSFScanner:
                         "details": ind["signals"],
                     }
 
-        # 2. Hard counter-indicator filter: block when 4+ out of 5 chart indicators oppose the trade
-        if total >= 4 and oppose >= 4 and agree <= 1:
+        # 2. Hard counter-indicator filter: block whenever a majority (3+ of 5) of live chart indicators oppose the trade
+        if total >= 4 and oppose >= 3:
             return {
                 "allow_trade": False,
                 "score_pct": score_pct,
                 "agree_count": agree,
                 "total_checks": total,
                 "verdict": ind["verdict"],
-                "block_reason": f"INDICATOR_CONFLUENCE_OPPOSED ({agree}/{total} agree · {ind['verdict']})",
+                "block_reason": f"INDICATOR_CONFLUENCE_OPPOSED ({oppose}/{total} opposed · {ind['verdict']})",
                 "details": ind["signals"],
             }
 
