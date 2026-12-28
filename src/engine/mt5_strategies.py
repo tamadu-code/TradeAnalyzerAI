@@ -1398,6 +1398,16 @@ class MT5H4BreakoutRetestEngine:
                 remaining.append(setup)
                 continue
 
+            # Expire stale armed retests immediately if H4 or H1 trend has reversed against setup
+            if not self._trend_allows(setup.direction):
+                continue
+            if self.cfg.require_h1_align and self.h1_trend != setup.direction:
+                continue
+            if setup.direction == Direction.LONG and self.h1_trend == Direction.SHORT:
+                continue
+            if setup.direction == Direction.SHORT and self.h1_trend == Direction.LONG:
+                continue
+
             lvl = setup.level
             tol = self.cfg.retest_tol_atr * setup.break_h4_atr
             max_pierce = self.cfg.max_pierce_atr * setup.break_h4_atr
