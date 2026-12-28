@@ -120,11 +120,11 @@ def max_allowed_rr_for_balance(balance: float) -> float:
 
 
 def is_real_money_approved(symbol: str, balance: float = 100.0) -> tuple[bool, str]:
-    """Demo Proving Ground -> Real-Money A-List Filter (>= 55% WR + positive net profit).
+    """Demo Proving Ground -> Real-Money A-List Hybrid Filter (4-5 Trades + Rolling 10-Trade Demotion).
 
-    Demo & Practice accounts trade ALL active markets 24/7 to gather live proof.
-    Real-Money accounts ONLY trade proven winners (seed winners unless cold, OR any
-    active market that has achieved >= 3 closed live Demo trades, >= 55% WR, net > 0).
+    - Fast-Track Promotion (4 trades): >= 75% WR (3W/1L+), PF >= 1.40, net > 0, latest trade won.
+    - Standard Promotion (5+ trades): >= 55% WR, PF >= 1.35, net > 0, last 2 trades not both losses.
+    - Fast Auto-Demotion (rolling last 10 trades): 3 consecutive losses OR (6+ trades with PF < 1.0 or WR < 45% or net < 0).
     """
     is_paused, pause_reason = _is_symbol_paused(symbol)
     if is_paused:
@@ -133,18 +133,36 @@ def is_real_money_approved(symbol: str, balance: float = 100.0) -> tuple[bool, s
         r for r in LEARNER.dna_recorder.records.values()
         if r.get("closed") and str(r.get("symbol", "")) == symbol
     ]
-    n = len(recs)
+    recs.sort(key=lambda r: float(r.get("closed_at") or r.get("opened_at") or 0.0))
+    recent = recs[-10:]
+    n = len(recent)
     if n >= 3:
-        wins = sum(1 for r in recs if float(r.get("pnl_usd", 0.0) or 0.0) > 0)
-        net = sum(float(r.get("pnl_usd", 0.0) or 0.0) for r in recs)
+        pnls = [float(r.get("pnl_usd", 0.0) or 0.0) for r in recent]
+        wins = sum(1 for p in pnls if p > 0.0)
+        gross_win = sum(p for p in pnls if p > 0.0)
+        gross_loss = sum(abs(p) for p in pnls if p < 0.0)
+        net = sum(pnls)
         wr = wins / n
-        if wr >= 0.55 and net > 0.0:
-            return (True, f"A-LIST PROVEN ({wins}W/{n - wins}L, {wr * 100:.0f}% WR, +${net:.2f})")
-        if n >= 5 and (wr < 0.45 or net < 0.0):
-            return (False, f"DEMO_PROVING_ONLY ({wins}W/{n - wins}L, ${net:+.2f})")
+        pf = (gross_win / gross_loss) if gross_loss > 0.0 else (9.99 if gross_win > 0.0 else 0.0)
+        last3_all_losses = all(p <= 0.0 for p in pnls[-3:])
+        last2_all_losses = all(p <= 0.0 for p in pnls[-2:])
+
+        # Fast cold-streak auto-demotion (protects Real money even on seed winners)
+        if last3_all_losses:
+            return (False, f"DEMO_COOLDOWN (3 consecutive losses · {wins}W/{n - wins}L)")
+        if n >= 6 and (pf < 1.0 or wr < 0.45 or net < 0.0):
+            return (False, f"DEMO_PROVING_ONLY (rolling {wins}W/{n - wins}L, PF {pf:.2f}, ${net:+.2f})")
+
+        # Fast-track at 4 trades (hot confirmation: 3W/1L+, PF >= 1.40, latest won)
+        if n == 4 and wr >= 0.75 and pf >= 1.40 and net > 0.0 and pnls[-1] > 0.0:
+            return (True, f"A-LIST FAST-TRACK ({wins}W/{n - wins}L, {wr * 100:.0f}% WR, PF {pf:.2f}, +${net:.2f})")
+
+        # Standard promotion at 5+ trades (WR >= 55%, PF >= 1.35, not on 2-loss skid)
+        if n >= 5 and wr >= 0.55 and pf >= 1.35 and net > 0.0 and not last2_all_losses:
+            return (True, f"A-LIST PROVEN ({wins}W/{n - wins}L, {wr * 100:.0f}% WR, PF {pf:.2f}, +${net:.2f})")
     if symbol in REAL_MONEY_SEED_WINNERS:
         return (True, "A-LIST VERIFIED")
-    return (False, f"DEMO_PROVING_ONLY (needs >=55% WR across 3+ Demo trades for Real Money)")
+    return (False, "DEMO_PROVING_ONLY (needs 4+ Demo trades @ 75% WR/PF>=1.40 or 5+ @ 55% WR/PF>=1.35)")
 _FRIEND_EXECUTORS: dict[str, DerivDemoExecutor] = {}
 _FRIEND_EXECUTOR_KEYS: dict[str, tuple[str, str, str]] = {}
 _TELEGRAM_LINK_CODES: dict[str, dict[str, Any]] = {}
@@ -718,6 +736,38 @@ LIVE_SYMBOL_PROFILES: dict[str, dict[str, Any]] = {
         "strategy": "mt5_trendline",
         "mode": "BOTH",
         "use_h1_trend_filter": True,
+        "killzone_start_utc": 0,
+        "killzone_end_utc": 24,
+        "tp1_r": 1.0,
+        "tp2_r": 2.0,
+        "pinned": True,
+    },
+    # 24/7 Boom & Crash Indices (OOS-verified, starting in Demo Lab Proving Ground!)
+    "CRASH500": {
+        "strategy": "forex_trend_pullback",
+        "entry_tf": "M15",
+        "min_h4_adx": 20.0,
+        "killzone_start_utc": 0,
+        "killzone_end_utc": 24,
+        "tp1_r": 1.0,
+        "tp2_r": 2.0,
+        "pinned": True,
+    },
+    "BOOM500": {
+        "strategy": "h4_breakout_retest",
+        "retest_tf": "M15",
+        "use_h4_trend_filter": True,
+        "killzone_start_utc": 0,
+        "killzone_end_utc": 24,
+        "tp1_r": 1.0,
+        "tp2_r": 2.0,
+        "pinned": True,
+    },
+    "BOOM1000": {
+        "strategy": "mt5_mean_reversion",
+        "rsi_oversold": 25.0,
+        "rsi_overbought": 75.0,
+        "max_h4_adx": 25.0,
         "killzone_start_utc": 0,
         "killzone_end_utc": 24,
         "tp1_r": 1.0,

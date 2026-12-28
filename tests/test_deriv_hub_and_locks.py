@@ -197,3 +197,50 @@ def test_balance_unlocked_profit_goal_ladder_and_adaptive_be() -> None:
     assert server._is_pro_real_only_user({"role": "friend", "is_pro": True, "account_mode": "demo"}) is False
     assert server._is_pro_real_only_user({"role": "friend", "is_pro": False, "account_mode": "real"}) is False
     assert server._is_pro_real_only_user({"role": "owner", "is_pro": True, "account_mode": "real"}) is False
+
+
+def test_hybrid_4_5_trade_a_list_promotion_demotion_and_boom_crash() -> None:
+    from src.config import load_config
+    from src.live.executor import SUPPORTED_MULTIPLIERS
+
+    cfg = load_config()
+    for sym in ("CRASH500", "BOOM500", "BOOM1000"):
+        assert sym in cfg.symbols
+        assert sym in server.LIVE_SYMBOL_PROFILES
+        assert sym in SUPPORTED_MULTIPLIERS
+        # Start in Demo Lab (not Real-Money A-List until proven!)
+        assert server.is_real_money_approved(sym)[0] is False
+
+    orig_records = dict(server.LEARNER.dna_recorder.records)
+    try:
+        # 3 trades is too small (even 3W/0L stays Demo Lab)
+        server.LEARNER.dna_recorder.records = {
+            f"c{i}": {"symbol": "CRASH500", "closed": True, "pnl_usd": 15.0, "closed_at": 1000 + i}
+            for i in range(3)
+        }
+        assert server.is_real_money_approved("CRASH500")[0] is False
+
+        # 4 trades: 3W/1L (75% WR, PF 3.0) with latest win -> FAST-TRACK A-LIST!
+        server.LEARNER.dna_recorder.records = {
+            "c1": {"symbol": "CRASH500", "closed": True, "pnl_usd": 15.0, "closed_at": 1001},
+            "c2": {"symbol": "CRASH500", "closed": True, "pnl_usd": -10.0, "closed_at": 1002},
+            "c3": {"symbol": "CRASH500", "closed": True, "pnl_usd": 15.0, "closed_at": 1003},
+            "c4": {"symbol": "CRASH500", "closed": True, "pnl_usd": 15.0, "closed_at": 1004},
+        }
+        ok4, reason4 = server.is_real_money_approved("CRASH500")
+        assert ok4 is True and "FAST-TRACK" in reason4
+
+        # 5 trades: 3W/2L (60% WR, PF 1.8) ending in win -> A-LIST PROVEN!
+        server.LEARNER.dna_recorder.records["c5"] = {"symbol": "CRASH500", "closed": True, "pnl_usd": -10.0, "closed_at": 1005}
+        server.LEARNER.dna_recorder.records["c6"] = {"symbol": "CRASH500", "closed": True, "pnl_usd": 12.0, "closed_at": 1006}
+        ok6, _ = server.is_real_money_approved("CRASH500")
+        assert ok6 is True
+
+        # 3 consecutive losses -> INSTANT AUTO-DEMOTION back to Demo Lab!
+        server.LEARNER.dna_recorder.records["c7"] = {"symbol": "CRASH500", "closed": True, "pnl_usd": -10.0, "closed_at": 1007}
+        server.LEARNER.dna_recorder.records["c8"] = {"symbol": "CRASH500", "closed": True, "pnl_usd": -10.0, "closed_at": 1008}
+        server.LEARNER.dna_recorder.records["c9"] = {"symbol": "CRASH500", "closed": True, "pnl_usd": -10.0, "closed_at": 1009}
+        ok_cold, reason_cold = server.is_real_money_approved("CRASH500")
+        assert ok_cold is False and "COOLDOWN" in reason_cold
+    finally:
+        server.LEARNER.dna_recorder.records = orig_records
