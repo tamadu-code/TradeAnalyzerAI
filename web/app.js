@@ -350,9 +350,15 @@ function renderQuotesList() {
     const modeLabel = (latestState && latestState.execution_mode === "1-Tap Approval")
       ? "Ask Me First"
       : "Auto-Trade ON";
+    const isProReal = Boolean(
+      currentUser && currentUser.role === "friend" && currentUser.is_pro &&
+      String(currentUser.account_mode || "demo").toLowerCase() === "real"
+    );
     statusLine.textContent = isPaused
       ? "PAUSED — No new trades will be placed"
-      : `${modeLabel} · Scanning ${activeCatalog.length} active markets 24/7`;
+      : (isProReal
+        ? `${modeLabel} · Real Money A-List (${activeCatalog.length} proven markets)`
+        : `${modeLabel} · Scanning ${activeCatalog.length} active markets 24/7`);
   }
 
   container.innerHTML = activeCatalog.map(item => {

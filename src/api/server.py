@@ -4719,18 +4719,37 @@ def _is_symbol_paused(symbol: str) -> tuple[bool, str | None]:
     return (False, None)
 
 
+def _is_pro_real_only_user(user: dict[str, Any] | None) -> bool:
+    """Return True when a signed-in Pro user is connected on a Real Money account.
+
+    Pro Real-Money accounts only trade & view proven Real-Money A-List markets (Quotes & Charts).
+    Owner accounts always retain full visibility across all active markets (Demo + Real).
+    """
+    if user is None:
+        return False
+    if user.get("role") == "owner":
+        return False
+    return bool(user.get("is_pro")) and str(user.get("account_mode", "demo")).strip().lower() == "real"
+
+
 @app.get("/api/live/status")
 def get_live_scanner_status(request: Request, symbol: str = "R_25") -> dict[str, Any]:
     sc = SCANNERS.get(symbol) or next(iter(SCANNERS.values()), None)
     user = _get_current_user(request)
     is_owner_req = (not AUTH_STORE.has_owner()) or (user is not None and user.get("role") == "owner")
+    pro_real_only = _is_pro_real_only_user(user)
     all_status: dict[str, Any] = {}
     active_syms: list[str] = []
     for sym, s in SCANNERS.items():
         paused_flag, pause_reason = _is_symbol_paused(sym)
+        real_ok, _ = is_real_money_approved(sym)
+        if pro_real_only and not real_ok:
+            paused_flag = True
+            pause_reason = "Real Money A-List only (Demo Proving Ground)"
         entry = asdict(s.status)
         entry["paused"] = paused_flag
         entry["pause_reason"] = pause_reason
+        entry["real_money_approved"] = real_ok
         if not is_owner_req:
             entry["strategy"] = "ai_engine"
             entry["secondary_strategy"] = None
@@ -4738,9 +4757,21 @@ def get_live_scanner_status(request: Request, symbol: str = "R_25") -> dict[str,
         all_status[sym] = entry
         if not paused_flag:
             active_syms.append(sym)
+    if pro_real_only and sc is not None and sc.symbol not in active_syms and active_syms:
+        sc = SCANNERS.get(active_syms[0]) or sc
     if sc is None:
-        return {"running": False, "warmed_up": False, "scanners": all_status, "live_trades": []}
+        return {
+            "running": False,
+            "warmed_up": False,
+            "a_list_only": pro_real_only,
+            "scanners": all_status,
+            "live_trades": [],
+        }
     cur_paused, cur_reason = _is_symbol_paused(sc.symbol)
+    cur_real_ok, _ = is_real_money_approved(sc.symbol)
+    if pro_real_only and not cur_real_ok:
+        cur_paused = True
+        cur_reason = "Real Money A-List only (Demo Proving Ground)"
     cur_entry = asdict(sc.status)
     if not is_owner_req:
         cur_entry["strategy"] = "ai_engine"
@@ -4750,6 +4781,8 @@ def get_live_scanner_status(request: Request, symbol: str = "R_25") -> dict[str,
         **cur_entry,
         "paused": cur_paused,
         "pause_reason": cur_reason,
+        "real_money_approved": cur_real_ok,
+        "a_list_only": pro_real_only,
         "active_symbols": active_syms,
         "scanners": all_status,
         "telegram_enabled": NOTIFIER.enabled,

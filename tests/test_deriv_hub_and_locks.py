@@ -174,3 +174,9 @@ def test_balance_unlocked_profit_goal_ladder_and_adaptive_be() -> None:
     assert server.is_real_money_approved("R_50")[0] is True
     assert server.is_real_money_approved("cryBTCUSD")[0] is True
     assert server.is_real_money_approved("R_10")[0] is False
+
+    # Pro user on Real Money sees A-List only; Pro on Demo & Owner see all active markets
+    assert server._is_pro_real_only_user({"role": "friend", "is_pro": True, "account_mode": "real"}) is True
+    assert server._is_pro_real_only_user({"role": "friend", "is_pro": True, "account_mode": "demo"}) is False
+    assert server._is_pro_real_only_user({"role": "friend", "is_pro": False, "account_mode": "real"}) is False
+    assert server._is_pro_real_only_user({"role": "owner", "is_pro": True, "account_mode": "real"}) is False
