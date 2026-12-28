@@ -2359,6 +2359,40 @@ async function init() {
       if (invBtn) {
         invBtn.textContent = data.enable_invalidation_cut ? "M5 Cut: ON" : "M5 Cut: OFF (Hard SL)";
       }
+      const newsOn = Boolean(data.news_scalping_enabled);
+      const newsBadge = document.getElementById("newsScalpBadge");
+      const newsBtn = document.getElementById("btnToggleNewsScalp");
+      if (newsBadge) {
+        newsBadge.textContent = newsOn ? "ON (DEMO)" : "OFF";
+        newsBadge.className = `badge ${newsOn ? "long" : "status"}`;
+      }
+      if (newsBtn) {
+        newsBtn.textContent = newsOn ? "Disable FX News Scalp" : "Enable FX News Scalp";
+        newsBtn.className = newsOn ? "pill sm danger" : "pill sm";
+      }
+      const newsCal = document.getElementById("scalpNewsCalendar");
+      if (newsCal) {
+        const events = data.upcoming_news || [];
+        newsCal.innerHTML = events.length
+          ? events.map(ev => {
+            const winActive = Boolean(ev.post_news_window);
+            const el = Number(ev.elapsed_min || 0);
+            const statusTxt = winActive
+              ? `POST-NEWS WINDOW (+${Math.round(el)}m)`
+              : (el > 0 ? `+${Math.round(el)}m ago` : `In ${Math.abs(Math.round(el))}m`);
+            const fcTxt = ev.forecast ? `Fcst ${ev.forecast}` : "";
+            const actTxt = ev.actual ? ` · Act ${ev.actual}` : "";
+            return `
+              <div class="risk-row">
+                <div>
+                  <strong>${escapeHtml(ev.currency)} · ${escapeHtml(ev.title)}</strong>
+                  <div class="muted" style="font-size:11px;">${escapeHtml(fcTxt + actTxt || "Scheduled high-impact release")} · Trades Gold, EUR/USD, GBP/USD, USD/JPY at +10m..+90m</div>
+                </div>
+                <strong class="${winActive ? "mt5-pos" : ""}">${statusTxt}</strong>
+              </div>`;
+          }).join("")
+          : `<div class="mt5-empty-row">No high-impact FX releases scheduled in this window (Gold, EUR/USD, GBP/USD, USD/JPY ready for NFP/CPI/FOMC)</div>`;
+      }
 
       const scWrap = document.getElementById("scalpScorecardWrap");
       if (scWrap) {
@@ -2457,6 +2491,26 @@ async function init() {
         alert(`Could not update M5 Invalidation Cut: ${e.message}`);
       } finally {
         toggleInvBtn.disabled = false;
+      }
+    });
+  }
+
+  const toggleNewsBtn = document.getElementById("btnToggleNewsScalp");
+  if (toggleNewsBtn) {
+    toggleNewsBtn.addEventListener("click", async () => {
+      const curEn = Boolean(latestScalpStatus && latestScalpStatus.enabled);
+      const nextNews = !(latestScalpStatus && latestScalpStatus.news_scalping_enabled);
+      toggleNewsBtn.disabled = true;
+      try {
+        await api("/api/scalp/toggle", {
+          method: "POST",
+          body: JSON.stringify({ enabled: curEn, news_scalping_enabled: nextNews }),
+        });
+        await refreshScalpLab();
+      } catch (e) {
+        alert(`Could not toggle FX News Scalp: ${e.message}`);
+      } finally {
+        toggleNewsBtn.disabled = false;
       }
     });
   }

@@ -184,3 +184,77 @@ def test_dna_and_scorecards_100_percent_isolated_between_day_and_scalp(tmp_path:
     assert day_sc["total_trades"] == 2
     assert day_sc["net_pnl_usd"] == 40.0
     assert day_sc["win_rate_pct"] == 100.0
+
+
+def test_fundamental_nfp_surprise_mapping_and_post_news_window() -> None:
+    from src.engine.news_scalping import (
+        FundamentalNewsScalpEngine,
+        evaluate_fundamental_surprise,
+        map_currency_bias_to_symbol,
+    )
+    from src.live.news_shield import EconomicNewsShield
+
+    # 1. Hot US NFP (256K vs 180K) -> USD BULLISH -> Gold/EURUSD SHORT, USDJPY LONG
+    bias, _ = evaluate_fundamental_surprise("Non-Farm Employment Change", "USD", "256K", "180K")
+    assert bias == "BULLISH"
+    assert map_currency_bias_to_symbol("frxXAUUSD", "USD", bias) == Direction.SHORT
+    assert map_currency_bias_to_symbol("frxEURUSD", "USD", bias) == Direction.SHORT
+    assert map_currency_bias_to_symbol("frxUSDJPY", "USD", bias) == Direction.LONG
+
+    # 2. Inverted indicator: Higher Unemployment Rate (4.4% vs 4.1%) -> USD BEARISH -> Gold LONG
+    u_bias, _ = evaluate_fundamental_surprise("Unemployment Rate", "USD", "4.4%", "4.1%")
+    assert u_bias == "BEARISH"
+    assert map_currency_bias_to_symbol("frxXAUUSD", "USD", u_bias) == Direction.LONG
+
+    # 3. Post-news window strictly skips 0-10m chaotic spike and activates at +10m..+90m
+    nfp_ep = 1700007200
+    shield = EconomicNewsShield()
+    shield.set_events_for_test(
+        [
+            {
+                "title": "Non-Farm Employment Change",
+                "currency": "USD",
+                "epoch": nfp_ep,
+                "impact": "High",
+                "forecast": "180K",
+                "actual": "256K",
+                "previous": "175K",
+            }
+        ]
+    )
+    assert shield.get_post_news_events("frxXAUUSD", now_epoch=nfp_ep + 5 * 60) == []
+    active_15m = shield.get_post_news_events("frxXAUUSD", now_epoch=nfp_ep + 15 * 60)
+    assert len(active_15m) == 1
+    assert shield.get_post_news_events("frxXAUUSD", now_epoch=nfp_ep + 100 * 60) == []
+
+    # 4. FundamentalNewsScalpEngine fires SHORT on Gold after hot NFP impulse + M5 EMA9 pullback
+    eng = FundamentalNewsScalpEngine("frxXAUUSD")
+    # Warm up 25 pre-news M5 candles around $2650
+    for i in range(25):
+        ep = nfp_ep - (25 - i) * 300
+        px = 2650.0 + (0.2 if i % 2 == 0 else -0.2)
+        eng.on_m5_candle(Candle(epoch=ep, open=px, high=px + 1.2, low=px - 1.2, close=px, close_epoch=ep + 300), None)
+
+    # Post-NFP drop: 0-5m spike, 5-10m continuation, 10-15m pullback to EMA9 + bearish close
+    c1 = Candle(epoch=nfp_ep, open=2650.0, high=2651.0, low=2640.0, close=2642.0, close_epoch=nfp_ep + 300)
+    c2 = Candle(epoch=nfp_ep + 300, open=2642.0, high=2643.0, low=2637.0, close=2639.0, close_epoch=nfp_ep + 600)
+    eng.on_m5_candle(c1, None)
+    eng.on_m5_candle(c2, None)
+
+    ema9 = eng._m5_ema9.value
+    assert ema9 is not None
+    # Pullback candle touches EMA9 and closes cleanly bearish below EMA9
+    c3 = Candle(
+        epoch=nfp_ep + 600,
+        open=ema9 - 0.5,
+        high=ema9 + 0.8,
+        low=ema9 - 5.2,
+        close=ema9 - 4.5,
+        close_epoch=nfp_ep + 900,
+    )
+    sig = eng.on_m5_candle(c3, active_15m)
+    assert sig is not None
+    assert sig.direction == Direction.SHORT
+    assert sig.metadata["trade_mode"] == "scalp"
+    assert sig.metadata["strategy"] == "fundamental_news_scalp"
+

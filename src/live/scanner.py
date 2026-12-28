@@ -42,6 +42,7 @@ from src.engine.mt5_strategies import (
 )
 from src.engine.forex_strategies import H4CandleAggregator, IncrementalADX
 from src.engine.indicators import IncrementalATR, IncrementalEMA
+from src.engine.news_scalping import FUNDAMENTAL_SCALP_SYMBOLS, FundamentalNewsScalpEngine
 from src.engine.scalping import ScalpConfig, ScalpSignalEngine
 from src.models import Candle, Direction, TradeSignal
 
@@ -92,6 +93,7 @@ class LiveLSFScanner:
         secondary_engine: Any = None,
         on_scalp_signal: Callable[[TradeSignal], Any] | None = None,
         scalp_config: ScalpConfig | None = None,
+        news_events_provider: Callable[[str, int], list[dict[str, Any]]] | None = None,
     ) -> None:
         self.config = config
         self.symbol = symbol
@@ -100,10 +102,16 @@ class LiveLSFScanner:
         self.symbol_cfg = config.get_symbol(symbol)
         self.on_signal = on_signal
         self.on_scalp_signal = on_scalp_signal
+        self.news_events_provider = news_events_provider
         self._scalp_engine = ScalpSignalEngine(
             symbol=symbol,
             spread=self.symbol_cfg.spread,
             config=scalp_config,
+        )
+        self._news_scalp_engine: FundamentalNewsScalpEngine | None = (
+            FundamentalNewsScalpEngine(symbol=symbol)
+            if symbol in FUNDAMENTAL_SCALP_SYMBOLS
+            else None
         )
 
         if strategy == "forex_asian_breakout":
@@ -914,6 +922,8 @@ class LiveLSFScanner:
             # Warm up indicators/swings without firing historical trades
             self.engine.on_m5_close(bar)
             self._scalp_engine.on_m5_candle(bar)
+            if self._news_scalp_engine is not None:
+                self._news_scalp_engine.on_m5_candle(bar, None)
 
         last = raw_candles[-1]
         self._current_forming = Candle(
@@ -1111,6 +1121,19 @@ class LiveLSFScanner:
                 self.on_scalp_signal(scalp_sig)
         except Exception as scalp_exc:
             logger.debug("Scalp evaluation error on %s: %s", self.symbol, scalp_exc)
+        # Isolated Fundamental FX Post-News Scalp evaluation (+10m..+90m after high-impact release)
+        if self._news_scalp_engine is not None:
+            try:
+                post_events = (
+                    self.news_events_provider(self.symbol, ce)
+                    if self.news_events_provider is not None
+                    else None
+                )
+                news_sig = self._news_scalp_engine.on_m5_candle(closed_m5, post_events)
+                if news_sig is not None and self.on_scalp_signal is not None:
+                    self.on_scalp_signal(news_sig)
+            except Exception as n_exc:
+                logger.debug("Fundamental news scalp error on %s: %s", self.symbol, n_exc)
         self._sync_telemetry()
         bias_txt = "Going Up" if self.status.h1_bias == "LONG" else ("Going Down" if self.status.h1_bias == "SHORT" else "Sideways")
         has_pending = (

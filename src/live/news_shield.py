@@ -103,6 +103,9 @@ class EconomicNewsShield:
                             "currency": str(item.get("country") or "").strip().upper(),
                             "epoch": ep,
                             "impact": "High",
+                            "forecast": str(item.get("forecast") or "").strip(),
+                            "previous": str(item.get("previous") or "").strip(),
+                            "actual": str(item.get("actual") or "").strip(),
                         }
                     )
             parsed.sort(key=lambda e: int(e["epoch"]))
@@ -136,19 +139,50 @@ class EconomicNewsShield:
                 return (False, f"NEWS_SHIELD ({ev['currency']} {title} {when_txt})")
         return (True, None)
 
+    def get_post_news_events(
+        self,
+        symbol: str,
+        now_epoch: int | None = None,
+        min_after_min: int = 10,
+        max_after_min: int = 90,
+    ) -> list[dict[str, Any]]:
+        """Return high-impact events for `symbol` currently inside the post-news continuation window."""
+        currencies, _ = _currencies_for_symbol(symbol)
+        if not currencies or not self._events:
+            return []
+        now_ep = int(now_epoch if now_epoch is not None else time.time())
+        min_sec = max(1, int(min_after_min)) * 60
+        max_sec = max(min_sec + 60, int(max_after_min) * 60)
+        matches: list[dict[str, Any]] = []
+        for ev in self._events:
+            if ev.get("currency") not in currencies:
+                continue
+            ev_ep = int(ev["epoch"])
+            elapsed = now_ep - ev_ep
+            if min_sec <= elapsed <= max_sec:
+                matches.append({**ev, "elapsed_min": round(elapsed / 60.0, 1)})
+        matches.sort(key=lambda e: int(e["epoch"]), reverse=True)
+        return matches
+
     def get_upcoming_summary(self, now_epoch: int | None = None, limit: int = 5) -> list[dict[str, Any]]:
         now_ep = int(now_epoch if now_epoch is not None else time.time())
-        cutoff_past = now_ep - self.window_after_sec
+        cutoff_past = now_ep - max(self.window_after_sec, 90 * 60)
         out: list[dict[str, Any]] = []
         for ev in self._events:
             ep = int(ev["epoch"])
             if ep >= cutoff_past:
+                elapsed_min = round((now_ep - ep) / 60.0, 1)
                 out.append(
                     {
                         "currency": ev["currency"],
                         "title": ev["title"],
                         "epoch": ep,
+                        "forecast": ev.get("forecast", ""),
+                        "previous": ev.get("previous", ""),
+                        "actual": ev.get("actual", ""),
+                        "elapsed_min": elapsed_min,
                         "active_now": (ep - self.window_before_sec) <= now_ep <= (ep + self.window_after_sec),
+                        "post_news_window": (10.0 <= elapsed_min <= 90.0),
                     }
                 )
                 if len(out) >= limit:

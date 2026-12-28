@@ -73,6 +73,7 @@ from src.live.executor import DerivDemoExecutor, select_multiplier_for_sl
 from src.live.news_shield import EconomicNewsShield
 from src.live.notifier import AlertNotifier, format_wat_timestamp, friendly_direction, friendly_symbol
 from src.live.scanner import LiveLSFScanner
+from src.engine.news_scalping import FUNDAMENTAL_SCALP_SYMBOLS
 from src.engine.scalping import (
     SCALP_DEFAULT_SYMBOLS,
     ScalpCircuitBreaker,
@@ -1422,19 +1423,37 @@ async def _auto_execute_demo_locked(
 
 def _sync_scalp_breaker_from_state() -> None:
     """Keep `SCALP_BREAKER.cfg` synchronized with persisted `_RuntimeState` scalp toggles."""
+    active_syms = list(STATE.scalp_symbols)
+    if STATE.news_scalping_enabled:
+        for fs in FUNDAMENTAL_SCALP_SYMBOLS:
+            if fs not in active_syms:
+                active_syms.append(fs)
     SCALP_BREAKER.cfg = ScalpConfig(
-        enabled=bool(STATE.scalping_enabled),
-        symbols=tuple(STATE.scalp_symbols),
+        enabled=bool(STATE.scalping_enabled or STATE.news_scalping_enabled),
+        symbols=tuple(active_syms),
         enable_invalidation_cut=bool(STATE.scalp_invalidation_cut),
     )
 
 
+def _get_post_news_events_for_scanner(symbol: str, epoch: int) -> list[dict[str, Any]]:
+    """Return active post-news (+10m..+90m) high-impact events for FX/Gold scalp engines."""
+    if not STATE.news_scalping_enabled or STATE.emergency_stop:
+        return []
+    NEWS_SHIELD.refresh_if_stale(force=False)
+    return NEWS_SHIELD.get_post_news_events(symbol, now_epoch=epoch, min_after_min=10, max_after_min=90)
+
+
 def _on_scalp_signal(sig: TradeSignal) -> None:
     """Isolated Scalp Lab signal callback (Demo-Only; never touches Day-Trading flow)."""
-    if STATE.emergency_stop or not STATE.scalping_enabled:
+    if STATE.emergency_stop:
         return
-    if sig.symbol not in STATE.scalp_symbols:
-        return
+    is_news_scalp = str(sig.metadata.get("strategy") or "") == "fundamental_news_scalp"
+    if is_news_scalp:
+        if not STATE.news_scalping_enabled or sig.symbol not in FUNDAMENTAL_SCALP_SYMBOLS:
+            return
+    else:
+        if not STATE.scalping_enabled or sig.symbol not in STATE.scalp_symbols:
+            return
     try:
         loop = asyncio.get_running_loop()
         loop.create_task(_handle_scalp_signal_async(sig))
@@ -1446,7 +1465,12 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
     """Execute one isolated Owner Demo-Only Scalp trade when Strength Gate & Circuit Breaker pass."""
     lock = _SCALP_EXEC_LOCKS.setdefault(sig.symbol, asyncio.Lock())
     async with lock:
-        if STATE.emergency_stop or not STATE.scalping_enabled:
+        is_news_scalp = str(sig.metadata.get("strategy") or "") == "fundamental_news_scalp"
+        if STATE.emergency_stop:
+            return
+        if is_news_scalp and not STATE.news_scalping_enabled:
+            return
+        if not is_news_scalp and not STATE.scalping_enabled:
             return
         _sync_scalp_breaker_from_state()
         try:
@@ -1481,14 +1505,18 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
             )
             SCALP_BREAKER.record_trade_opened(sig.symbol, now_ts)
             dna_ctx = {
-                "strategy": "m5_strength_scalp",
+                "strategy": "fundamental_news_scalp" if is_news_scalp else "m5_strength_scalp",
                 "h4_bias": sig.metadata.get("h1_bias", "NEUTRAL"),
                 "h1_bias": sig.metadata.get("h1_bias", "NEUTRAL"),
                 "h4_h1_aligned": True,
                 "adx": sig.metadata.get("m15_adx"),
                 "rsi": sig.metadata.get("m5_rsi"),
                 "atr": sig.metadata.get("m5_atr"),
-                "indicator_verdict": f"STRENGTH_{sig.metadata.get('strength_score', 0)}",
+                "indicator_verdict": (
+                    f"NEWS_{sig.metadata.get('news_event', 'MACRO')}"
+                    if is_news_scalp
+                    else f"STRENGTH_{sig.metadata.get('strength_score', 0)}"
+                ),
                 "indicator_score_pct": sig.metadata.get("strength_score", 0),
             }
             for rec in recs:
@@ -1502,7 +1530,7 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
                         direction=sig.direction.value,
                         stake_usd=float(rec.get("buy_price", stake_usd)),
                         tp_usd=float(rec.get("take_profit_usd", stake_usd * tp_r)),
-                        ticket_role="SCALP_DEMO",
+                        ticket_role="SCALP_NEWS_DEMO" if is_news_scalp else "SCALP_DEMO",
                         dna_context=dna_ctx,
                         trade_mode="scalp",
                     )
@@ -1513,10 +1541,20 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
                 dir_txt = friendly_direction(sig.direction.value)
                 used_mult = recs[0].get("multiplier")
                 mult_tag = f" · {used_mult}x" if used_mult else ""
+                header = (
+                    "📰 <b>FUNDAMENTAL NEWS SCALP (DEMO) Opened</b>"
+                    if is_news_scalp
+                    else "⚡ <b>SCALP LAB (DEMO) Opened</b>"
+                )
+                detail_line = (
+                    f"Catalyst: <b>{sig.metadata.get('news_bias_source', sig.metadata.get('news_event', 'High-Impact News'))}</b>"
+                    if is_news_scalp
+                    else f"Strength: <b>{sig.metadata.get('strength_score', 0)}/100</b> (M15 ADX {sig.metadata.get('m15_adx', 0):.1f})"
+                )
                 _notify_owner_with_chart_bg(
-                    f"⚡ <b>SCALP LAB (DEMO) Opened</b>\n"
+                    f"{header}\n"
                     f"<b>{dir_txt}</b> · {sym_name}{mult_tag}\n"
-                    f"Strength: <b>{sig.metadata.get('strength_score', 0)}/100</b> (M15 ADX {sig.metadata.get('m15_adx', 0):.1f})\n"
+                    f"{detail_line}\n"
                     f"Risking: <b>${stake_usd:.2f}</b> · Target: <b>1:{tp_r:g} (+${stake_usd * tp_r:.2f})</b>\n"
                     f"Ratchet locks +0.90R after +1.35R peak",
                     symbol=sig.symbol,
@@ -1558,6 +1596,7 @@ def _build_scanner_for_symbol(
             symbol=sym,
             on_signal=_on_live_signal,
             on_scalp_signal=_on_scalp_signal,
+            news_events_provider=_get_post_news_events_for_scanner,
             strategy="forex_asian_breakout",
             fx_breakout_config=fx_cfg,
             secondary_strategy=sec_name,
@@ -1571,6 +1610,7 @@ def _build_scanner_for_symbol(
             symbol=sym,
             on_signal=_on_live_signal,
             on_scalp_signal=_on_scalp_signal,
+            news_events_provider=_get_post_news_events_for_scanner,
             strategy="forex_trend_pullback",
             fx_trend_config=tp_cfg,
             secondary_strategy=sec_name,
@@ -1584,6 +1624,7 @@ def _build_scanner_for_symbol(
             symbol=sym,
             on_signal=_on_live_signal,
             on_scalp_signal=_on_scalp_signal,
+            news_events_provider=_get_post_news_events_for_scanner,
             strategy="mt5_trendline",
             mt5_trendline_config=tl_cfg,
             secondary_strategy=sec_name,
@@ -1597,6 +1638,7 @@ def _build_scanner_for_symbol(
             symbol=sym,
             on_signal=_on_live_signal,
             on_scalp_signal=_on_scalp_signal,
+            news_events_provider=_get_post_news_events_for_scanner,
             strategy="mt5_mean_reversion",
             mt5_mean_rev_config=mr_cfg,
             secondary_strategy=sec_name,
@@ -1610,6 +1652,7 @@ def _build_scanner_for_symbol(
             symbol=sym,
             on_signal=_on_live_signal,
             on_scalp_signal=_on_scalp_signal,
+            news_events_provider=_get_post_news_events_for_scanner,
             strategy="mt5_squeeze_macd",
             mt5_squeeze_config=sq_cfg,
             secondary_strategy=sec_name,
@@ -1623,6 +1666,7 @@ def _build_scanner_for_symbol(
             symbol=sym,
             on_signal=_on_live_signal,
             on_scalp_signal=_on_scalp_signal,
+            news_events_provider=_get_post_news_events_for_scanner,
             strategy="mt5_supertrend",
             mt5_supertrend_config=st_cfg,
             secondary_strategy=sec_name,
@@ -1636,6 +1680,7 @@ def _build_scanner_for_symbol(
             symbol=sym,
             on_signal=_on_live_signal,
             on_scalp_signal=_on_scalp_signal,
+            news_events_provider=_get_post_news_events_for_scanner,
             strategy="h4_breakout_retest",
             h4_breakout_retest_config=br_cfg,
             secondary_strategy=sec_name,
@@ -1659,6 +1704,7 @@ def _build_scanner_for_symbol(
         symbol=sym,
         on_signal=_on_live_signal,
         on_scalp_signal=_on_scalp_signal,
+        news_events_provider=_get_post_news_events_for_scanner,
         strategy="lsf",
         secondary_strategy=sec_name,
         secondary_engine=sec_engine,
@@ -2982,6 +3028,7 @@ class _RuntimeState:
         self.execution_mode: str = "Demo Autonomous"  # "Demo Autonomous" | "1-Tap Approval"
         self.trading_account_mode: str = "demo"       # "demo" (safe default) | "real" (explicitly gated)
         self.scalping_enabled: bool = False           # Demo-only isolated Scalp Lab master switch
+        self.news_scalping_enabled: bool = False      # Demo-only Post-News Fundamental FX Scalp switch
         self.scalp_invalidation_cut: bool = False     # A/B-tested stop-gap toggle (False = Hard SL wins)
         self.scalp_symbols: list[str] = list(SCALP_DEFAULT_SYMBOLS)
         self.pending_signal: dict[str, Any] | None = None
@@ -2998,6 +3045,7 @@ class _RuntimeState:
                 self.member_secrets = dict(raw.get("member_secrets", {}))
                 self.invite_codes = list(raw.get("invite_codes", []))
                 self.scalping_enabled = bool(raw.get("scalping_enabled", False))
+                self.news_scalping_enabled = bool(raw.get("news_scalping_enabled", False))
                 self.scalp_invalidation_cut = bool(raw.get("scalp_invalidation_cut", False))
                 saved_syms = raw.get("scalp_symbols")
                 if isinstance(saved_syms, list) and saved_syms:
@@ -3018,6 +3066,7 @@ class _RuntimeState:
                     "members": self.members,
                     "invite_codes": self.invite_codes,
                     "scalping_enabled": self.scalping_enabled,
+                    "news_scalping_enabled": self.news_scalping_enabled,
                     "scalp_invalidation_cut": self.scalp_invalidation_cut,
                     "scalp_symbols": self.scalp_symbols,
                 },
@@ -4650,14 +4699,16 @@ _DERIV_REAL_TRADES_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 
 class ScalpToggleRequest(BaseModel):
     enabled: bool
+    news_scalping_enabled: bool | None = None
     enable_invalidation_cut: bool | None = None
 
 
 @app.get("/api/scalp/status")
 def get_scalp_status(request: Request) -> dict[str, Any]:
-    """Owner-only live status for the isolated Demo Scalp Lab + Instrument Strength Board."""
+    """Owner-only live status for the isolated Demo Scalp Lab + Instrument Strength Board + FX News Calendar."""
     _require_owner(request)
     _sync_scalp_breaker_from_state()
+    NEWS_SHIELD.refresh_if_stale(force=False)
     now_ts = time.time()
     strength_board: list[dict[str, Any]] = []
     for sym in STATE.scalp_symbols:
@@ -4691,6 +4742,9 @@ def get_scalp_status(request: Request) -> dict[str, Any]:
     ]
     return {
         "enabled": bool(STATE.scalping_enabled),
+        "news_scalping_enabled": bool(STATE.news_scalping_enabled),
+        "news_scalp_symbols": list(FUNDAMENTAL_SCALP_SYMBOLS),
+        "upcoming_news": NEWS_SHIELD.get_upcoming_summary(now_epoch=int(now_ts), limit=6),
         "demo_only_locked": True,
         "day_trading_isolated": True,
         "enable_invalidation_cut": bool(STATE.scalp_invalidation_cut),
@@ -4711,28 +4765,28 @@ def get_scalp_status(request: Request) -> dict[str, Any]:
 
 @app.post("/api/scalp/toggle")
 def toggle_scalp_mode(req: ScalpToggleRequest, request: Request) -> dict[str, Any]:
-    """Toggle isolated Demo-Only Scalp Lab ON/OFF without affecting Day Trading."""
+    """Toggle isolated Demo-Only Scalp Lab (Synthetics & Fundamental FX News) without affecting Day Trading."""
     _require_owner(request)
     STATE.scalping_enabled = bool(req.enabled)
+    if req.news_scalping_enabled is not None:
+        STATE.news_scalping_enabled = bool(req.news_scalping_enabled)
     if req.enable_invalidation_cut is not None:
         STATE.scalp_invalidation_cut = bool(req.enable_invalidation_cut)
     _sync_scalp_breaker_from_state()
     STATE.save_vault()
     logger.info(
-        "Owner toggled Scalp Lab (Demo-Only): enabled=%s, invalidation_cut=%s",
+        "Owner toggled Scalp Lab (Demo-Only): synthetics=%s, news_fx=%s, invalidation_cut=%s",
         STATE.scalping_enabled,
+        STATE.news_scalping_enabled,
         STATE.scalp_invalidation_cut,
     )
     return {
         "ok": True,
         "enabled": STATE.scalping_enabled,
+        "news_scalping_enabled": STATE.news_scalping_enabled,
         "enable_invalidation_cut": STATE.scalp_invalidation_cut,
         "day_trading_affected": False,
-        "message": (
-            "Scalp Lab (Demo-Only) ENABLED — running alongside Day Trading with 100% isolated risk & stats."
-            if STATE.scalping_enabled
-            else "Scalp Lab DISABLED — new scalps blocked (existing open scalps will finish cleanly; Day Trading unaffected)."
-        ),
+        "message": "Scalp Lab (Demo-Only) settings updated — Day Trading unaffected.",
     }
 
 
