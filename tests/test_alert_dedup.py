@@ -77,11 +77,20 @@ def test_empty_first_cycle_does_not_mark_seeded_and_stale_trades_skipped(monkeyp
     assert test_store.has_alert_been_sent("closed:1002") is True
 
     # 4. Fresh trade closed 30s ago sends ONCE, never twice (even if RAM cache is wiped like a restart)
-    fresh = [{"contract_id": 1003, "profit": 15.0, "buy_price": 10.0, "sell_time": now_ep - 30}]
+    fresh = [{
+        "contract_id": 1003,
+        "profit": 15.0,
+        "buy_price": 10.0,
+        "sell_time": now_ep - 30,
+        "shortcode": "MULTUP_FRXEURUSD_10.00_100_1798421404_4952102399_0_20.00_N1_0",
+    }]
     srv._process_owner_closed_trade_alerts(fresh, seeded=True, account_tag="DEMO LAB")
     assert len(sent_msgs) == 1
     assert "Closed:" in sent_msgs[0]
     assert "DEMO LAB" in sent_msgs[0]
+    assert "Market:" in sent_msgs[0]
+    assert "EUR/USD" in sent_msgs[0]
+    assert "BUY" in sent_msgs[0]
 
     # Wipe RAM cache to simulate restart -> must STILL NOT resend
     srv._NOTIFIED_CLOSED_CIDS.clear()

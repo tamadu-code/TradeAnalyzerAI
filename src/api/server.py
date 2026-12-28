@@ -2279,9 +2279,37 @@ def _process_owner_closed_trade_alerts(
         summary = diag.get("outcome_summary") or ""
         icon = "🎉" if pnl >= 0 else "🛡"
         tag_prefix = f"[{account_tag}] " if account_tag else ""
+        rec_dna = LEARNER.dna_recorder.records.get(str(c_int)) or {}
+        raw_sym = str(ct.get("symbol") or rec_dna.get("symbol") or "").strip()
+        raw_dir = str(ct.get("contract_type") or rec_dna.get("direction") or "").strip().upper()
+        if not raw_sym or not raw_dir:
+            sc_str = str(ct.get("shortcode") or "")
+            sc_parts = sc_str.split("_")
+            if len(sc_parts) >= 2:
+                if not raw_dir and sc_parts[0].upper() in ("MULTUP", "MULTDOWN"):
+                    raw_dir = sc_parts[0].upper()
+                if not raw_sym:
+                    if sc_parts[1] == "R" and len(sc_parts) >= 3:
+                        raw_sym = f"R_{sc_parts[2]}"
+                    else:
+                        cand = sc_parts[1]
+                        if cand.upper().startswith("FRX"):
+                            raw_sym = "frx" + cand[3:].upper()
+                        elif cand.upper().startswith("CRY"):
+                            raw_sym = "cry" + cand[3:].upper()
+                        else:
+                            raw_sym = cand.upper()
+        dir_label = (
+            "BUY" if raw_dir in ("LONG", "MULTUP", "BUY")
+            else ("SELL" if raw_dir in ("SHORT", "MULTDOWN", "SELL") else "")
+        )
+        sym_label = friendly_symbol(raw_sym) if raw_sym else ""
+        market_line = ""
+        if sym_label:
+            market_line = f"\nMarket: <b>{sym_label}</b>" + (f" · <b>{dir_label}</b>" if dir_label else "")
         closed_at_line = f"\nClosed: <b>{format_wat_timestamp(sell_ep_f)}</b>" if sell_ep_f > 0 else ""
         _notify_owner(
-            f"{icon} <b>{tag_prefix}{headline}</b>\n"
+            f"{icon} <b>{tag_prefix}{headline}</b>{market_line}\n"
             f"Result: <b>${pnl:+.2f}</b> (Risked ${stake:.2f}){closed_at_line}\n"
             f"{summary}"
         )
