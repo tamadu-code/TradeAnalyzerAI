@@ -52,17 +52,23 @@ class ScalpExitDecision:
     floor_r: float | None = None
 
 
-def compute_scalp_trailing_floor_r(peak_r: float) -> float | None:
+def compute_scalp_trailing_floor_r(
+    peak_r: float,
+    *,
+    arm_r: float = 1.35,
+    lock_r: float = 0.90,
+) -> float | None:
     """Backtest-validated Late-Stage Peak-Trailing Ratchet for M5 synthetic scalps.
 
-    Avoids choking winners early (which A/B backtesting proved hurts expectancy):
-    - Peak >= +1.65R -> Tight trail at peak - 0.25R (lets strong bursts run!)
-    - Peak >= +1.35R -> Lock +0.90R (captures high profit even if price reverses short of 2.0R TP)
+    Supports per-symbol auto-learned `(arm_r, lock_r)` from `ScalpAutoLearner`:
+    - Peak >= arm_r + 0.30R -> Tight trail at peak - 0.25R (lets strong bursts run!)
+    - Peak >= arm_r -> Lock `lock_r` (captures high profit even if price reverses short of 2.0R TP)
     """
-    if peak_r >= 1.65:
+    runner_r = round(float(arm_r) + 0.30, 3)
+    if peak_r >= runner_r:
         return round(peak_r - 0.25, 3)
-    if peak_r >= 1.35:
-        return 0.90
+    if peak_r >= float(arm_r):
+        return round(float(lock_r), 3)
     return None
 
 
@@ -77,6 +83,8 @@ def evaluate_scalp_position_exit(
     m5_ema21: float | None = None,
     m5_is_counter_candle: bool = False,
     cfg: ScalpConfig | None = None,
+    ratchet_arm_r: float = 1.35,
+    ratchet_lock_r: float = 0.90,
 ) -> ScalpExitDecision:
     """Evaluate all Scalp Profit-Extraction & Stop-Gap layers deterministically.
 
@@ -84,7 +92,7 @@ def evaluate_scalp_position_exit(
     """
     c = cfg or ScalpConfig()
     dir_up = direction.upper()
-    floor_r = compute_scalp_trailing_floor_r(peak_r)
+    floor_r = compute_scalp_trailing_floor_r(peak_r, arm_r=ratchet_arm_r, lock_r=ratchet_lock_r)
 
     # Layer 1: Late-Stage Peak-Trailing Ratchet (locks +0.90R after +1.35R peak; trails peak-0.25R after +1.65R)
     if floor_r is not None and cur_r <= floor_r:

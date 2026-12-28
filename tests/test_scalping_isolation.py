@@ -280,3 +280,83 @@ def test_fundamental_nfp_surprise_mapping_and_post_news_window() -> None:
     assert sig.metadata["trade_mode"] == "scalp"
     assert sig.metadata["strategy"] == "fundamental_news_scalp"
 
+
+def test_scalp_autolearner_all_three_features_and_day_isolation(tmp_path: Path) -> None:
+    from src.learning.scalp_autolearn import ScalpAutoLearner
+
+    dna = TradeDNARecorder(store_path=tmp_path / "dna.json")
+    learner = ScalpAutoLearner(store_path=tmp_path / "scalp_rules.json", min_trades_per_symbol=10)
+
+    # 1. Weak symbol R_75: 10 scalps (3 wins, 7 losses) where losses had ADX < 32, Score < 76, and peaked >= 1.0R
+    for i in range(10):
+        cid = 500000 + i
+        is_win = i < 3
+        dna.record_entry(
+            contract_id=cid,
+            symbol="R_75",
+            direction="LONG",
+            stake_usd=5.0,
+            tp_usd=10.0,
+            ticket_role="SCALP_DEMO",
+            dna_context={"strategy": "m5_strength_scalp", "adx": 35.0 if is_win else 29.0, "indicator_score_pct": 80 if is_win else 72},
+            trade_mode="scalp",
+        )
+        if not is_win:
+            dna.update_open_excursion(cid, 5.5, profit_locked=False)  # Peaked +1.10R before reversing!
+        dna.finalize_closed_trades([{"contract_id": cid, "profit": 8.0 if is_win else -5.0, "buy_price": 5.0, "sell_time": 1700010000 + i}])
+
+    # 2. Strong symbol 1HZ100V: 10 scalps (7 big wins running to ~2.0R, 3 losses)
+    for i in range(10):
+        cid = 600000 + i
+        is_win = i < 7
+        dna.record_entry(
+            contract_id=cid,
+            symbol="1HZ100V",
+            direction="LONG",
+            stake_usd=5.0,
+            tp_usd=10.0,
+            ticket_role="SCALP_DEMO",
+            dna_context={"strategy": "m5_strength_scalp", "adx": 36.0, "indicator_score_pct": 82},
+            trade_mode="scalp",
+        )
+        dna.finalize_closed_trades([{"contract_id": cid, "profit": 9.5 if is_win else -5.0, "buy_price": 5.0, "sell_time": 1700020000 + i}])
+
+    # 3. Day-Trading losing records on R_50 must be 100% ignored by ScalpAutoLearner
+    for i in range(12):
+        cid = 700000 + i
+        dna.record_entry(
+            contract_id=cid,
+            symbol="R_50",
+            direction="LONG",
+            stake_usd=10.0,
+            tp_usd=20.0,
+            ticket_role="SINGLE_TRAILING_STOP",
+            dna_context={"strategy": "h4_breakout_retest", "adx": 20.0},
+            trade_mode="day",
+        )
+        dna.finalize_closed_trades([{"contract_id": cid, "profit": -10.0, "buy_price": 10.0, "sell_time": 1700030000 + i}])
+
+    summary = learner.refresh(dna.records)
+
+    # Feature 1: R_75 auto-paused, 1HZ100V active, R_50 (day trades) ignored
+    assert learner.is_symbol_paused("R_75")[0] is True
+    assert learner.is_symbol_paused("1HZ100V")[0] is False
+    assert "R_50" not in summary["symbol_rules"]
+
+    # Feature 2: R_75 Strength Gate raised (ADX 28 -> 32, Score 70 -> 76)
+    r75 = learner.get_symbol_overrides("R_75")
+    assert r75["min_adx_strong"] == 32.0
+    assert r75["min_scalp_score"] == 76
+
+    # Feature 3: R_75 ratchet tightened (+1.05R -> +0.55R) on MFE reversals; 1HZ100V widened (+1.45R -> +1.00R)
+    assert r75["ratchet_arm_r"] == 1.05
+    assert r75["ratchet_lock_r"] == 0.55
+    hz = learner.get_symbol_overrides("1HZ100V")
+    assert hz["ratchet_arm_r"] == 1.45
+    assert hz["ratchet_lock_r"] == 1.00
+
+    # Manual owner unpause works cleanly
+    learner.unpause_symbol("R_75")
+    assert learner.is_symbol_paused("R_75")[0] is False
+
+

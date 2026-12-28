@@ -67,6 +67,7 @@ from src.learning.analyzer import (
     sync_closed_demo_trades,
 )
 from src.learning.autolearn import AutonomousLearner, is_forex_symbol
+from src.learning.scalp_autolearn import ScalpAutoLearner
 from src.live.chart_snapshot import FRIENDLY_STRATEGIES, render_chart_snapshot
 from src.live.deriv_hub import DerivStreamHub
 from src.live.executor import DerivDemoExecutor, select_multiplier_for_sl
@@ -122,6 +123,8 @@ _SCALP_CLOSED_FEED_CIDS: set[int] = {
 }
 _SCALP_EXEC_LOCKS: dict[str, asyncio.Lock] = {}
 SCALP_BREAKER = ScalpCircuitBreaker(cfg=ScalpConfig(enabled=False, symbols=SCALP_DEFAULT_SYMBOLS))
+SCALP_LEARNER = ScalpAutoLearner()
+SCALP_LEARNER.refresh(LEARNER.dna_recorder.records)
 REAL_MONEY_SEED_WINNERS: set[str] = {"R_50", "cryBTCUSD", "cryETHUSD"}
 
 
@@ -1421,6 +1424,18 @@ async def _auto_execute_demo_locked(
             STATE.pending_signal["status"] = f"EXEC_ERROR: {exc}"
 
 
+def _hot_apply_scalp_learned_rules() -> None:
+    """Apply isolated ScalpAutoLearner Strength Gate overrides to all active scanners."""
+    for sym, sc in list(SCANNERS.items()):
+        ov = SCALP_LEARNER.get_symbol_overrides(sym)
+        if not ov:
+            continue
+        sc.apply_scalp_strength_overrides(
+            min_adx_strong=float(ov.get("min_adx_strong", 28.0)),
+            min_scalp_score=int(ov.get("min_scalp_score", 70)),
+        )
+
+
 def _sync_scalp_breaker_from_state() -> None:
     """Keep `SCALP_BREAKER.cfg` synchronized with persisted `_RuntimeState` scalp toggles."""
     active_syms = list(STATE.scalp_symbols)
@@ -1471,6 +1486,10 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
         if is_news_scalp and not STATE.news_scalping_enabled:
             return
         if not is_news_scalp and not STATE.scalping_enabled:
+            return
+        sc_paused, sc_pause_reason = SCALP_LEARNER.is_symbol_paused(sig.symbol)
+        if sc_paused:
+            logger.info("Scalp Lab auto-paused on %s: %s", sig.symbol, sc_pause_reason)
             return
         _sync_scalp_breaker_from_state()
         try:
@@ -2188,10 +2207,13 @@ def _enrich_open_trades_with_trailing(
         cur_r = profit / stake
         peak_r = _effective_peak_r(cid_int, cur_r, stake) if cid_int is not None else max(0.0, cur_r)
         if is_scalp:
-            floor_r = compute_scalp_trailing_floor_r(peak_r)
+            ov = SCALP_LEARNER.get_symbol_overrides(str(item.get("symbol") or ""))
+            arm_r = float(ov.get("ratchet_arm_r", 1.35))
+            lock_r = float(ov.get("ratchet_lock_r", 0.90))
+            floor_r = compute_scalp_trailing_floor_r(peak_r, arm_r=arm_r, lock_r=lock_r)
             floor_usd = round(floor_r * stake, 2) if floor_r is not None else None
             item["trailing_active"] = floor_r is not None
-            item["trailing_arm_r"] = 1.35
+            item["trailing_arm_r"] = arm_r
             item["protection_style"] = "scalp_ratchet"
             item["momentum_guard_r"] = 1.25
             item["momentum_guard_active"] = peak_r >= 1.25
@@ -2345,6 +2367,7 @@ async def _evaluate_and_protect_open_trades(
         # 100% Isolated Scalp Lab Protection Path (never touches Day-Trading rules)
         if cid_int in SCALP_CONTRACT_IDS:
             _sync_scalp_breaker_from_state()
+            ov = SCALP_LEARNER.get_symbol_overrides(sym)
             m5_rsi_val = sc._scalp_engine.strength.m5_rsi if sc is not None else None
             m5_ema21_val = sc._scalp_engine.strength.m5_ema21 if sc is not None else None
             m5_close_val = sc._recent_m5[-1].close if (sc is not None and sc._recent_m5) else None
@@ -2357,6 +2380,8 @@ async def _evaluate_and_protect_open_trades(
                 m5_close=m5_close_val,
                 m5_ema21=m5_ema21_val,
                 cfg=SCALP_BREAKER.cfg,
+                ratchet_arm_r=float(ov.get("ratchet_arm_r", 1.35)),
+                ratchet_lock_r=float(ov.get("ratchet_lock_r", 0.90)),
             )
             if track_dna:
                 LEARNER.dna_recorder.update_open_excursion(
@@ -2646,8 +2671,9 @@ async def _profit_lock_watcher() -> None:
             sync_closed_demo_trades(closed_trades)
             if LEARNER.dna_recorder.finalize_closed_trades(closed_trades) > 0:
                 LEARNER.refresh_dna_tweaks()
-            # Feed newly closed Scalp Lab trades into the isolated ScalpCircuitBreaker
+            # Feed newly closed Scalp Lab trades into the isolated ScalpCircuitBreaker & ScalpAutoLearner
             owner_bal_now = float((_DERIV_ACC_CACHE.get("data") or {}).get("balance") or 1000.0)
+            scalp_closed_any = False
             for ct in closed_trades:
                 c_raw = ct.get("contract_id")
                 if c_raw is None:
@@ -2655,6 +2681,7 @@ async def _profit_lock_watcher() -> None:
                 c_i = int(c_raw)
                 if c_i in SCALP_CONTRACT_IDS and c_i not in _SCALP_CLOSED_FEED_CIDS:
                     _SCALP_CLOSED_FEED_CIDS.add(c_i)
+                    scalp_closed_any = True
                     dna_r = LEARNER.dna_recorder.records.get(str(c_i)) or {}
                     s_sym = str(dna_r.get("symbol") or "")
                     if s_sym:
@@ -2664,6 +2691,9 @@ async def _profit_lock_watcher() -> None:
                             float(ct.get("sell_time") or time.time()),
                             balance=owner_bal_now,
                         )
+            if scalp_closed_any:
+                SCALP_LEARNER.refresh(LEARNER.dna_recorder.records)
+                _hot_apply_scalp_learned_rules()
 
             _CLOSED_ALERT_SEEDED = _process_owner_closed_trade_alerts(
                 closed_trades, seeded=_CLOSED_ALERT_SEEDED, account_tag="DEMO LAB"
@@ -4759,8 +4789,22 @@ def get_scalp_status(request: Request) -> dict[str, Any]:
         "circuit_breaker": SCALP_BREAKER.status_dict(now_ts),
         "scalp_scorecard": LEARNER.dna_recorder.compute_mode_scorecard("scalp"),
         "day_scorecard": LEARNER.dna_recorder.compute_mode_scorecard("day"),
+        "scalp_learning": SCALP_LEARNER.summary(),
         "strength_board": strength_board,
     }
+
+
+class ScalpUnpauseRequest(BaseModel):
+    symbol: str
+
+
+@app.post("/api/scalp/learning/unpause")
+def unpause_scalp_symbol(req: ScalpUnpauseRequest, request: Request) -> dict[str, Any]:
+    """Allow owner to manually unpause an auto-paused scalp symbol."""
+    _require_owner(request)
+    SCALP_LEARNER.unpause_symbol(req.symbol)
+    _hot_apply_scalp_learned_rules()
+    return {"ok": True, "symbol": req.symbol, "scalp_learning": SCALP_LEARNER.summary()}
 
 
 @app.post("/api/scalp/toggle")

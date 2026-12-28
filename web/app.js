@@ -2429,6 +2429,36 @@ async function init() {
           <div class="risk-row"><span>Scalp Daily P&amp;L / Lock</span><strong class="${dailyPnl >= 0 ? "mt5-pos" : "mt5-neg"}">${dailyPnl >= 0 ? "+" : "-"}$${Math.abs(dailyPnl).toFixed(2)} ${cb.daily_locked ? "(LOCKED TODAY)" : "(Active)"}</strong></div>
           <div class="risk-row"><span>Losing-Streak Circuit Breaker</span><strong>${pauseMin > 0 ? `PAUSED (${pauseMin}m left)` : `Loss Streak: ${cb.global_loss_streak || 0} / 3`}</strong></div>`;
       }
+
+      const slWrap = document.getElementById("scalpLearnerList");
+      if (slWrap) {
+        const sl = data.scalp_learning || {};
+        const rules = Object.values(sl.symbol_rules || {});
+        if (!rules.length) {
+          slWrap.innerHTML = `<div class="mt5-empty-row">Collecting Demo scalp trades — auto-pause, ADX/Score gate tuning &amp; MFE ratchet tuning activate per market at ${sl.min_trades_per_symbol || 10}+ closed scalps.</div>`;
+        } else {
+          slWrap.innerHTML = rules.map(r => {
+            const paused = Boolean(r.auto_paused);
+            const badge = paused
+              ? `<span class="badge short" style="font-size:9.5px;margin-left:6px;">AUTO-PAUSED</span>`
+              : (r.ready ? `<span class="badge long" style="font-size:9.5px;margin-left:6px;">ACTIVE</span>` : `<span class="badge status" style="font-size:9.5px;margin-left:6px;">${r.sample_size}/${r.min_required}</span>`);
+            const unpauseBtn = paused
+              ? `<button type="button" class="pill sm" style="margin-left:8px;" onclick="window.unpauseScalpSymbol('${escapeHtml(r.symbol)}')">Unpause</button>`
+              : "";
+            const sub = (r.reasons || []).join(" · ");
+            return `
+              <div class="risk-row">
+                <div>
+                  <strong>${escapeHtml(friendlySymbol(r.symbol))}</strong>${badge}
+                  <div class="muted" style="font-size:11px;margin-top:2px;">${escapeHtml(sub)}</div>
+                </div>
+                <div style="display:flex;align-items:center;">
+                  <strong>ADX ${Number(r.min_adx_strong || 28).toFixed(0)} · Ratchet +${Number(r.ratchet_arm_r || 1.35).toFixed(2)}R</strong>${unpauseBtn}
+                </div>
+              </div>`;
+          }).join("");
+        }
+      }
     } catch (e) {
       const sbWrap = document.getElementById("scalpStrengthBoard");
       if (sbWrap) sbWrap.innerHTML = `<div class="mt5-empty-row">Scalp Lab status unavailable: ${escapeHtml(e.message)}</div>`;
@@ -2521,6 +2551,18 @@ async function init() {
       renderScalpNewsCalendar();
     });
   });
+
+  window.unpauseScalpSymbol = async function(sym) {
+    try {
+      await api("/api/scalp/learning/unpause", {
+        method: "POST",
+        body: JSON.stringify({ symbol: sym }),
+      });
+      await refreshScalpLab();
+    } catch (e) {
+      alert(`Could not unpause ${sym}: ${e.message}`);
+    }
+  };
 
   const toggleNewsBtn = document.getElementById("btnToggleNewsScalp");
   if (toggleNewsBtn) {

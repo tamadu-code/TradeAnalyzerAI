@@ -294,6 +294,22 @@ class LiveLSFScanner:
             return "SHORT"
         return "NEUTRAL"
 
+    def apply_scalp_strength_overrides(
+        self,
+        *,
+        min_adx_strong: float = 28.0,
+        min_scalp_score: int = 70,
+    ) -> None:
+        """Hot-apply isolated ScalpAutoLearner Strength Gate overrides (never touches Day Trading)."""
+        from dataclasses import replace as _dc_replace
+
+        cur = self._scalp_engine.strength.cfg
+        self._scalp_engine.strength.cfg = _dc_replace(
+            cur,
+            min_adx_strong=float(min_adx_strong),
+            min_scalp_score=int(min_scalp_score),
+        )
+
     def get_strength_snapshot(self) -> dict[str, Any]:
         """Return the latest deterministic Instrument Strength Engine snapshot for this symbol."""
         return self._scalp_engine.last_strength.to_dict()
