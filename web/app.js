@@ -41,7 +41,7 @@ let webIndManualOverride = false;
 let lastWebAutoStratKey = "";
 let currentUser = null;
 let currentThemePref = "auto";
-let ownerViewMode = localStorage.getItem("tta_owner_view_mode") || "";
+let ownerViewMode = ""; // Defaults to the account set in Accounts & Safety; toggled in Trades per session
 let histRangeFilter = "recent20";
 let histOutcomeFilter = "all";
 let histMonthVal = "";
@@ -302,16 +302,38 @@ function setView(viewName) {
   }
 }
 
+function isRealMoneyAListView() {
+  if (currentUser && currentUser.role === "owner") {
+    const eff = ownerViewMode || ((latestState && latestState.trading_account_mode) || "demo");
+    return String(eff).toLowerCase() === "real";
+  }
+  if (currentUser && currentUser.role === "friend" && currentUser.is_pro) {
+    return String(currentUser.account_mode || "demo").toLowerCase() === "real";
+  }
+  return false;
+}
+
 function isSymbolPaused(sym) {
   const sc = latestScanners && latestScanners[sym];
   if (sc && typeof sc.paused === "boolean") return sc.paused;
   return sym === "frxEURJPY" || sym === "frxGBPJPY";
 }
 
+function isSymbolHiddenForView(sym) {
+  if (isSymbolPaused(sym)) return true;
+  if (isRealMoneyAListView()) {
+    const sc = latestScanners && latestScanners[sym];
+    if (sc && typeof sc.real_money_approved === "boolean") {
+      return !sc.real_money_approved;
+    }
+  }
+  return false;
+}
+
 function syncChartSymbolDropdown() {
   const sel = document.getElementById("chartSymbolSelect");
   if (!sel) return;
-  const activeItems = QUOTES_CATALOG.filter(item => !isSymbolPaused(item.symbol));
+  const activeItems = QUOTES_CATALOG.filter(item => !isSymbolHiddenForView(item.symbol));
   const curKeys = Array.from(sel.options).map(o => o.value).join(",");
   const nextKeys = activeItems.map(i => i.symbol).join(",");
   if (curKeys !== nextKeys && activeItems.length) {
@@ -320,7 +342,7 @@ function syncChartSymbolDropdown() {
       return `<option value="${item.symbol}">${lbl}</option>`;
     }).join("");
   }
-  if (activeItems.length && isSymbolPaused(currentSymbol)) {
+  if (activeItems.length && isSymbolHiddenForView(currentSymbol)) {
     selectChartSymbol(activeItems[0].symbol);
   } else {
     sel.value = currentSymbol;
@@ -338,7 +360,7 @@ function renderQuotesList() {
   const container = document.getElementById("quotesList");
   if (!container) return;
 
-  const activeCatalog = QUOTES_CATALOG.filter(item => !isSymbolPaused(item.symbol));
+  const activeCatalog = QUOTES_CATALOG.filter(item => !isSymbolHiddenForView(item.symbol));
   const fxWeekend = isForexWeekendNow();
   const isPaused = currentUser && currentUser.role === "friend"
     ? !currentUser.active
@@ -350,13 +372,10 @@ function renderQuotesList() {
     const modeLabel = (latestState && latestState.execution_mode === "1-Tap Approval")
       ? "Ask Me First"
       : "Auto-Trade ON";
-    const isProReal = Boolean(
-      currentUser && currentUser.role === "friend" && currentUser.is_pro &&
-      String(currentUser.account_mode || "demo").toLowerCase() === "real"
-    );
+    const isAList = isRealMoneyAListView();
     statusLine.textContent = isPaused
       ? "PAUSED — No new trades will be placed"
-      : (isProReal
+      : (isAList
         ? `${modeLabel} · Real Money A-List (${activeCatalog.length} proven markets)`
         : `${modeLabel} · Scanning ${activeCatalog.length} active markets 24/7`);
   }
@@ -1646,6 +1665,7 @@ function renderState(state) {
         .join("")
     : `<div class="mt5-empty-row">No invited friends connected yet.</div>`;
 
+  syncChartSymbolDropdown();
   renderQuotesList();
 }
 
@@ -3420,11 +3440,12 @@ async function init() {
         fb.textContent = `Switched to ${mode.toUpperCase()} account ${res.account.account_id} ($${Number(res.account.balance).toFixed(2)} ${res.account.currency}).`;
       }
       if (currentUser && currentUser.role === "owner") {
-        ownerViewMode = mode;
-        try { localStorage.setItem("tta_owner_view_mode", ownerViewMode); } catch (_) {}
+        ownerViewMode = "";
         updateOwnerViewButtons();
       }
       renderState(await api("/api/state"));
+      syncChartSymbolDropdown();
+      renderQuotesList();
       await refreshAll();
     } catch (err) {
       if (fb) {
@@ -3736,8 +3757,9 @@ async function init() {
     ownerToggleBtn.addEventListener("click", async () => {
       const eff = ownerViewMode || ((latestState && latestState.trading_account_mode) || "demo");
       ownerViewMode = eff === "real" ? "demo" : "real";
-      try { localStorage.setItem("tta_owner_view_mode", ownerViewMode); } catch (_) {}
       updateOwnerViewButtons();
+      syncChartSymbolDropdown();
+      renderQuotesList();
       // Pass force=false so server returns warm in-memory Demo/Real cache in <50ms!
       await Promise.all([refreshAccountHeaderFn(false), loadDerivTrades(false)]);
     });
