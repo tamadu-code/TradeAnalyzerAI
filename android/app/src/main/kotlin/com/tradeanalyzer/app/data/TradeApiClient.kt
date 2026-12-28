@@ -839,7 +839,10 @@ class TradeApiClient(
             ScalpNewsEvent(
                 currency = ev.optString("currency"),
                 title = ev.optString("title"),
+                impact = ev.optString("impact", "High"),
+                epoch = ev.optLong("epoch", 0L),
                 forecast = ev.optString("forecast", ""),
+                previous = ev.optString("previous", ""),
                 actual = ev.optString("actual", ""),
                 elapsedMin = ev.optDouble("elapsed_min", 0.0),
                 postNewsWindow = ev.optBoolean("post_news_window", false),

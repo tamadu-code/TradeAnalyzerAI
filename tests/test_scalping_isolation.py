@@ -219,12 +219,34 @@ def test_fundamental_nfp_surprise_mapping_and_post_news_window() -> None:
                 "forecast": "180K",
                 "actual": "256K",
                 "previous": "175K",
-            }
+            },
+            {
+                "title": "Housing Starts",
+                "currency": "USD",
+                "epoch": nfp_ep + 1800,
+                "impact": "Medium",
+                "forecast": "1.35M",
+                "actual": "",
+                "previous": "1.31M",
+            },
+            {
+                "title": "Baker Hughes Oil Rig Count",
+                "currency": "USD",
+                "epoch": nfp_ep + 3600,
+                "impact": "Low",
+                "forecast": "",
+                "actual": "",
+                "previous": "482",
+            },
         ]
     )
+    cal = shield.get_calendar_summary(now_epoch=nfp_ep + 15 * 60, limit=10)
+    assert [e["impact"] for e in cal] == ["High", "Medium", "Low"]
+    # Low/Medium events must NOT trigger post-news scalping or block Day Trading News Shield
     assert shield.get_post_news_events("frxXAUUSD", now_epoch=nfp_ep + 5 * 60) == []
     active_15m = shield.get_post_news_events("frxXAUUSD", now_epoch=nfp_ep + 15 * 60)
     assert len(active_15m) == 1
+    assert active_15m[0]["impact"] == "High"
     assert shield.get_post_news_events("frxXAUUSD", now_epoch=nfp_ep + 100 * 60) == []
 
     # 4. FundamentalNewsScalpEngine fires SHORT on Gold after hot NFP impulse + M5 EMA9 pullback

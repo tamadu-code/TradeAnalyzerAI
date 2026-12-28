@@ -663,8 +663,16 @@
                 <button type="button" class="pill sm" id="btnToggleNewsScalp">Enable FX News Scalp</button>
               </div>
             </div>
+            <div id="newsImpactFilterBar" style="display:flex;gap:6px;padding:8px 14px;border-bottom:1px solid var(--border);background:var(--surface);align-items:center;flex-wrap:wrap;">
+              <span class="muted" style="font-size:11.5px;font-weight:600;">Impact:</span>
+              <button type="button" class="pill sm active" data-nimp="all" style="font-weight:700;">All</button>
+              <button type="button" class="pill sm" data-nimp="high">High</button>
+              <button type="button" class="pill sm" data-nimp="medium">Medium</button>
+              <button type="button" class="pill sm" data-nimp="low">Low</button>
+              <span class="muted" style="font-size:10.5px;margin-left:auto;">Auto-scalp triggers on HIGH impact only</span>
+            </div>
             <div class="risk-list mono" id="scalpNewsCalendar">
-              <div class="mt5-empty-row">Loading upcoming high-impact economic releases...</div>
+              <div class="mt5-empty-row">Loading economic calendar (Low to High impact)...</div>
             </div>
           </div>
 

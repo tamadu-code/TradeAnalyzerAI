@@ -60,13 +60,17 @@ class EconomicNewsShield:
         self.window_before_sec = max(5, int(window_before_min)) * 60
         self.window_after_sec = max(5, int(window_after_min)) * 60
         self.refresh_interval_sec = refresh_interval_sec
-        self._events: list[dict[str, Any]] = []
+        self._events: list[dict[str, Any]] = []      # High-impact only (drives News Shield & Post-News Scalp)
+        self._all_events: list[dict[str, Any]] = []  # Low, Medium & High (for full calendar display)
         self._last_fetch_ts: float = 0.0
         self._last_error: str | None = None
 
     def set_events_for_test(self, events: list[dict[str, Any]]) -> None:
         """Inject normalized events directly (used by unit tests)."""
-        self._events = list(events)
+        self._all_events = list(events)
+        self._events = [
+            e for e in events if str(e.get("impact") or "High").strip().lower() == "high"
+        ]
         self._last_fetch_ts = time.time()
 
     def refresh_if_stale(self, force: bool = False) -> None:
@@ -81,14 +85,16 @@ class EconomicNewsShield:
             )
             with urllib.request.urlopen(req, timeout=8) as resp:
                 raw = json.loads(resp.read().decode("utf-8"))
-            parsed: list[dict[str, Any]] = []
+            parsed_high: list[dict[str, Any]] = []
+            parsed_all: list[dict[str, Any]] = []
             if isinstance(raw, list):
                 for item in raw:
                     if not isinstance(item, dict):
                         continue
-                    impact = str(item.get("impact") or "").strip().lower()
-                    if impact != "high":
+                    impact_raw = str(item.get("impact") or "").strip().lower()
+                    if impact_raw not in ("high", "medium", "low"):
                         continue
+                    impact_norm = impact_raw.capitalize()
                     date_str = str(item.get("date") or "").strip()
                     if not date_str:
                         continue
@@ -97,21 +103,28 @@ class EconomicNewsShield:
                         ep = int(dt.astimezone(timezone.utc).timestamp())
                     except Exception:
                         continue
-                    parsed.append(
-                        {
-                            "title": str(item.get("title") or "High-Impact News").strip(),
-                            "currency": str(item.get("country") or "").strip().upper(),
-                            "epoch": ep,
-                            "impact": "High",
-                            "forecast": str(item.get("forecast") or "").strip(),
-                            "previous": str(item.get("previous") or "").strip(),
-                            "actual": str(item.get("actual") or "").strip(),
-                        }
-                    )
-            parsed.sort(key=lambda e: int(e["epoch"]))
-            self._events = parsed
+                    ev_obj = {
+                        "title": str(item.get("title") or "Economic Event").strip(),
+                        "currency": str(item.get("country") or "").strip().upper(),
+                        "epoch": ep,
+                        "impact": impact_norm,
+                        "forecast": str(item.get("forecast") or "").strip(),
+                        "previous": str(item.get("previous") or "").strip(),
+                        "actual": str(item.get("actual") or "").strip(),
+                    }
+                    parsed_all.append(ev_obj)
+                    if impact_raw == "high":
+                        parsed_high.append(ev_obj)
+            parsed_high.sort(key=lambda e: int(e["epoch"]))
+            parsed_all.sort(key=lambda e: int(e["epoch"]))
+            self._events = parsed_high
+            self._all_events = parsed_all
             self._last_error = None
-            logger.info("EconomicNewsShield loaded %d high-impact events for this week.", len(parsed))
+            logger.info(
+                "EconomicNewsShield loaded %d total events (%d High-impact) for this week.",
+                len(parsed_all),
+                len(parsed_high),
+            )
         except Exception as exc:
             # Fail open: never block trading if external calendar feed is temporarily unreachable
             self._last_error = str(exc)
@@ -164,27 +177,43 @@ class EconomicNewsShield:
         matches.sort(key=lambda e: int(e["epoch"]), reverse=True)
         return matches
 
-    def get_upcoming_summary(self, now_epoch: int | None = None, limit: int = 5) -> list[dict[str, Any]]:
+    def get_calendar_summary(
+        self,
+        now_epoch: int | None = None,
+        limit: int = 30,
+        include_impacts: tuple[str, ...] = ("High", "Medium", "Low"),
+    ) -> list[dict[str, Any]]:
+        """Return upcoming & recent (-90m) Low/Medium/High economic events for calendar display."""
         now_ep = int(now_epoch if now_epoch is not None else time.time())
         cutoff_past = now_ep - max(self.window_after_sec, 90 * 60)
+        allowed = {imp.lower() for imp in include_impacts}
+        source = self._all_events if self._all_events else self._events
         out: list[dict[str, Any]] = []
-        for ev in self._events:
+        for ev in source:
+            imp = str(ev.get("impact") or "High").capitalize()
+            if imp.lower() not in allowed:
+                continue
             ep = int(ev["epoch"])
             if ep >= cutoff_past:
                 elapsed_min = round((now_ep - ep) / 60.0, 1)
+                is_high = imp == "High"
                 out.append(
                     {
                         "currency": ev["currency"],
                         "title": ev["title"],
+                        "impact": imp,
                         "epoch": ep,
                         "forecast": ev.get("forecast", ""),
                         "previous": ev.get("previous", ""),
                         "actual": ev.get("actual", ""),
                         "elapsed_min": elapsed_min,
-                        "active_now": (ep - self.window_before_sec) <= now_ep <= (ep + self.window_after_sec),
-                        "post_news_window": (10.0 <= elapsed_min <= 90.0),
+                        "active_now": is_high and (ep - self.window_before_sec) <= now_ep <= (ep + self.window_after_sec),
+                        "post_news_window": is_high and (10.0 <= elapsed_min <= 90.0),
                     }
                 )
                 if len(out) >= limit:
                     break
         return out
+
+    def get_upcoming_summary(self, now_epoch: int | None = None, limit: int = 5) -> list[dict[str, Any]]:
+        return self.get_calendar_summary(now_epoch=now_epoch, limit=limit, include_impacts=("High",))

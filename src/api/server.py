@@ -4744,7 +4744,7 @@ def get_scalp_status(request: Request) -> dict[str, Any]:
         "enabled": bool(STATE.scalping_enabled),
         "news_scalping_enabled": bool(STATE.news_scalping_enabled),
         "news_scalp_symbols": list(FUNDAMENTAL_SCALP_SYMBOLS),
-        "upcoming_news": NEWS_SHIELD.get_upcoming_summary(now_epoch=int(now_ts), limit=6),
+        "upcoming_news": NEWS_SHIELD.get_calendar_summary(now_epoch=int(now_ts), limit=30),
         "demo_only_locked": True,
         "day_trading_isolated": True,
         "enable_invalidation_cut": bool(STATE.scalp_invalidation_cut),

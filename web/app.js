@@ -44,6 +44,7 @@ let currentThemePref = "auto";
 let ownerViewMode = ""; // Defaults to the account set in Accounts & Safety; toggled in Trades per session
 let openModeFilter = "all"; // "all" | "day" | "scalp"
 let histModeFilter = "all"; // "all" | "day" | "scalp"
+let newsImpactFilter = "all"; // "all" | "high" | "medium" | "low"
 let latestScalpStatus = null;
 let histRangeFilter = "recent20";
 let histOutcomeFilter = "all";
@@ -2370,29 +2371,7 @@ async function init() {
         newsBtn.textContent = newsOn ? "Disable FX News Scalp" : "Enable FX News Scalp";
         newsBtn.className = newsOn ? "pill sm danger" : "pill sm";
       }
-      const newsCal = document.getElementById("scalpNewsCalendar");
-      if (newsCal) {
-        const events = data.upcoming_news || [];
-        newsCal.innerHTML = events.length
-          ? events.map(ev => {
-            const winActive = Boolean(ev.post_news_window);
-            const el = Number(ev.elapsed_min || 0);
-            const statusTxt = winActive
-              ? `POST-NEWS WINDOW (+${Math.round(el)}m)`
-              : (el > 0 ? `+${Math.round(el)}m ago` : `In ${Math.abs(Math.round(el))}m`);
-            const fcTxt = ev.forecast ? `Fcst ${ev.forecast}` : "";
-            const actTxt = ev.actual ? ` · Act ${ev.actual}` : "";
-            return `
-              <div class="risk-row">
-                <div>
-                  <strong>${escapeHtml(ev.currency)} · ${escapeHtml(ev.title)}</strong>
-                  <div class="muted" style="font-size:11px;">${escapeHtml(fcTxt + actTxt || "Scheduled high-impact release")} · Trades Gold, EUR/USD, GBP/USD, USD/JPY at +10m..+90m</div>
-                </div>
-                <strong class="${winActive ? "mt5-pos" : ""}">${statusTxt}</strong>
-              </div>`;
-          }).join("")
-          : `<div class="mt5-empty-row">No high-impact FX releases scheduled in this window (Gold, EUR/USD, GBP/USD, USD/JPY ready for NFP/CPI/FOMC)</div>`;
-      }
+      renderScalpNewsCalendar();
 
       const scWrap = document.getElementById("scalpScorecardWrap");
       if (scWrap) {
@@ -2494,6 +2473,54 @@ async function init() {
       }
     });
   }
+
+  function renderScalpNewsCalendar() {
+    const newsCal = document.getElementById("scalpNewsCalendar");
+    if (!newsCal) return;
+    const allEvents = (latestScalpStatus && latestScalpStatus.upcoming_news) || [];
+    const events = allEvents.filter(ev => {
+      if (newsImpactFilter === "all") return true;
+      return String(ev.impact || "High").toLowerCase() === newsImpactFilter;
+    });
+    newsCal.innerHTML = events.length
+      ? events.map(ev => {
+        const imp = String(ev.impact || "High");
+        const impLow = imp.toLowerCase();
+        const impBadgeCls = impLow === "high" ? "short" : (impLow === "medium" ? "cyan" : "status");
+        const winActive = Boolean(ev.post_news_window);
+        const el = Number(ev.elapsed_min || 0);
+        const statusTxt = winActive
+          ? `POST-NEWS (+${Math.round(el)}m)`
+          : (el > 0 ? `+${Math.round(el)}m ago` : (Math.abs(el) >= 120 && ev.epoch ? fmtEpochWat(ev.epoch) : `In ${Math.abs(Math.round(el))}m`));
+        const parts = [];
+        if (ev.forecast) parts.push(`Fcst ${ev.forecast}`);
+        if (ev.actual) parts.push(`Act ${ev.actual}`);
+        if (ev.previous) parts.push(`Prev ${ev.previous}`);
+        const meta = parts.length ? parts.join(" · ") : "Scheduled economic release";
+        return `
+          <div class="risk-row">
+            <div>
+              <strong>${escapeHtml(ev.currency)} · ${escapeHtml(ev.title)}</strong>
+              <span class="badge ${impBadgeCls}" style="font-size:9.5px;padding:1px 5px;margin-left:5px;">${escapeHtml(imp.toUpperCase())}</span>
+              <div class="muted" style="font-size:11px;margin-top:2px;">${escapeHtml(meta)}${ev.epoch ? ` · ${fmtEpochWat(ev.epoch)}` : ""}</div>
+            </div>
+            <strong class="${winActive ? "mt5-pos" : ""}">${statusTxt}</strong>
+          </div>`;
+      }).join("")
+      : `<div class="mt5-empty-row">No ${newsImpactFilter === "all" ? "" : newsImpactFilter + "-impact "}economic events in this week's window.</div>`;
+  }
+
+  document.querySelectorAll("#newsImpactFilterBar [data-nimp]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      newsImpactFilter = btn.dataset.nimp || "all";
+      document.querySelectorAll("#newsImpactFilterBar [data-nimp]").forEach(b => {
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.style.fontWeight = active ? "700" : "";
+      });
+      renderScalpNewsCalendar();
+    });
+  });
 
   const toggleNewsBtn = document.getElementById("btnToggleNewsScalp");
   if (toggleNewsBtn) {

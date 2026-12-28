@@ -506,7 +506,10 @@ data class ScalpModeScorecard(
 data class ScalpNewsEvent(
     val currency: String,
     val title: String,
+    val impact: String = "High",
+    val epoch: Long = 0L,
     val forecast: String = "",
+    val previous: String = "",
     val actual: String = "",
     val elapsedMin: Double = 0.0,
     val postNewsWindow: Boolean = false,

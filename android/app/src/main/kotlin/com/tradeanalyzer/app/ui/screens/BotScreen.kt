@@ -386,7 +386,7 @@ private fun ScalpLabScreen(
         if (st.upcomingNews.isEmpty()) {
             item {
                 Text(
-                    text = "No high-impact FX releases in the current window.",
+                    text = "No economic events in the current window.",
                     color = c.textMuted,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(16.dp),
@@ -394,10 +394,17 @@ private fun ScalpLabScreen(
             }
         } else {
             items(st.upcomingNews) { ev ->
+                val impUp = ev.impact.uppercase()
+                val impColor = when (impUp) {
+                    "HIGH" -> c.mt5Red
+                    "MEDIUM" -> c.amber
+                    else -> c.textMuted
+                }
                 val el = ev.elapsedMin.toInt()
                 val timingTxt = when {
                     ev.postNewsWindow -> "POST-NEWS (+${el}m)"
                     el > 0 -> "+${el}m ago"
+                    abs(el) >= 120 && ev.epoch > 0L -> PlainEnglish.formatWatDateTime(ev.epoch)
                     else -> "In ${abs(el)}m"
                 }
                 val metaTxt = buildString {
@@ -406,30 +413,40 @@ private fun ScalpLabScreen(
                         if (isNotEmpty()) append(" · ")
                         append("Act ${ev.actual}")
                     }
-                    if (isEmpty()) append("High-impact release")
+                    if (ev.previous.isNotBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append("Prev ${ev.previous}")
+                    }
+                    if (isEmpty()) append("Scheduled economic release")
                 }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 9.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "${ev.currency} · ${ev.title}",
-                            color = c.textPrimary,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f),
-                        )
+                        ) {
+                            Text(
+                                text = "${ev.currency} · ${ev.title}",
+                                color = c.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Mt5TagPill(text = impUp, color = impColor)
+                        }
                         Text(
                             text = timingTxt,
                             color = if (ev.postNewsWindow) c.mt5Green else c.textMuted,
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                         )
