@@ -509,7 +509,7 @@ data class ScalpLabStatus(
     val riskPerTradePct: Double = 0.5,
     val tpR: Double = 2.0,
     val openScalpCount: Int = 0,
-    val maxTotalOpen: Int = 2,
+    val maxTotalOpen: Int = 0,
     val maxOpenPerSymbol: Int = 1,
     val dailyRealizedPnlUsd: Double = 0.0,
     val dailyLocked: Boolean = false,

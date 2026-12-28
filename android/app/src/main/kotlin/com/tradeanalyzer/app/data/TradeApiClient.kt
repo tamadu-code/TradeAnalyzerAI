@@ -839,7 +839,7 @@ class TradeApiClient(
             riskPerTradePct = j.optDouble("risk_per_trade_pct", 0.5),
             tpR = j.optDouble("tp_r", 2.0),
             openScalpCount = j.optInt("open_scalp_count", 0),
-            maxTotalOpen = j.optInt("max_total_open", 2),
+            maxTotalOpen = j.optInt("max_total_open", 0),
             maxOpenPerSymbol = j.optInt("max_open_per_symbol", 1),
             dailyRealizedPnlUsd = cb?.optDouble("daily_realized_pnl_usd", 0.0) ?: 0.0,
             dailyLocked = cb?.optBoolean("daily_locked", false) ?: false,

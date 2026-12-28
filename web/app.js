@@ -2406,8 +2406,11 @@ async function init() {
         const cb = data.circuit_breaker || {};
         const dailyPnl = Number(cb.daily_realized_pnl_usd || 0);
         const pauseMin = Math.ceil(Number(cb.global_pause_remaining_sec || 0) / 60);
+        const capLabel = Number(data.max_total_open || 0) > 0
+          ? `${data.open_scalp_count || 0} / ${data.max_total_open} (Max ${data.max_open_per_symbol || 1}/symbol)`
+          : `${data.open_scalp_count || 0} open (No total cap · Max ${data.max_open_per_symbol || 1}/symbol)`;
         gWrap.innerHTML = `
-          <div class="risk-row"><span>Open Scalps / Cap</span><strong>${data.open_scalp_count || 0} / ${data.max_total_open || 2} (Max ${data.max_open_per_symbol || 1}/symbol)</strong></div>
+          <div class="risk-row"><span>Open Scalps / Cap</span><strong>${capLabel}</strong></div>
           <div class="risk-row"><span>Risk Per Scalp / Broker TP</span><strong>${Number(data.risk_per_trade_pct || 0.5).toFixed(2)}% Demo · 1:${Number(data.tp_r || 2.0).toFixed(1)}R</strong></div>
           <div class="risk-row"><span>Profit-Extraction Ratchet</span><strong>Locks +0.90R after +1.35R peak · Trails -0.25R after +1.65R</strong></div>
           <div class="risk-row"><span>Scalp Daily P&amp;L / Lock</span><strong class="${dailyPnl >= 0 ? "mt5-pos" : "mt5-neg"}">${dailyPnl >= 0 ? "+" : "-"}$${Math.abs(dailyPnl).toFixed(2)} ${cb.daily_locked ? "(LOCKED TODAY)" : "(Active)"}</strong></div>

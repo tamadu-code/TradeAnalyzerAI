@@ -259,7 +259,11 @@ private fun ScalpLabScreen(
                 )
                 Mt5KvLine(
                     label = "Open Scalps / Cap",
-                    value = "${st.openScalpCount} / ${st.maxTotalOpen} (Max ${st.maxOpenPerSymbol}/sym)",
+                    value = if (st.maxTotalOpen > 0) {
+                        "${st.openScalpCount} / ${st.maxTotalOpen} (Max ${st.maxOpenPerSymbol}/sym)"
+                    } else {
+                        "${st.openScalpCount} open (No total cap · Max ${st.maxOpenPerSymbol}/sym)"
+                    },
                 )
                 val dailySign = if (st.dailyRealizedPnlUsd >= 0.0) "+" else "-"
                 Mt5KvLine(

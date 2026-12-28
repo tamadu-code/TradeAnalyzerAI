@@ -100,7 +100,7 @@ def test_scalp_late_stage_ratchet_and_optional_invalidation_cut() -> None:
 
 
 def test_scalp_circuit_breaker_enforces_isolated_caps_and_streak_pauses() -> None:
-    cfg = ScalpConfig(enabled=True, symbols=SCALP_DEFAULT_SYMBOLS, max_open_per_symbol=1, max_total_open=2)
+    cfg = ScalpConfig(enabled=True, symbols=SCALP_DEFAULT_SYMBOLS, max_open_per_symbol=1, max_total_open=0)
     cb = ScalpCircuitBreaker(cfg=cfg)
     now = 1700000000.0
 
@@ -109,9 +109,18 @@ def test_scalp_circuit_breaker_enforces_isolated_caps_and_streak_pauses() -> Non
     assert ok is False
     assert "WHITELIST" in str(reason)
 
-    # Allows valid synthetic
-    ok, _ = cb.can_open("1HZ100V", [], now, 1000.0)
-    assert ok is True
+    # Allows opening across all 5 instruments simultaneously (no total cap) while blocking duplicates on same symbol
+    four_open = [
+        {"symbol": "1HZ75V"},
+        {"symbol": "1HZ50V"},
+        {"symbol": "R_50"},
+        {"symbol": "R_75"},
+    ]
+    ok_5th, _ = cb.can_open("1HZ100V", four_open, now, 1000.0)
+    assert ok_5th is True
+    ok_dup, dup_reason = cb.can_open("R_50", four_open, now, 1000.0)
+    assert ok_dup is False
+    assert "SCALP_MAX_OPEN_PER_SYMBOL" in str(dup_reason)
 
     # 2 consecutive losses on 1HZ100V pauses 1HZ100V for 60m, while R_50 stays open
     cb.record_trade_closed("1HZ100V", -5.0, now + 10, balance=1000.0)

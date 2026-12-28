@@ -25,7 +25,7 @@ class ScalpConfig:
     symbols: tuple[str, ...] = SCALP_DEFAULT_SYMBOLS
     risk_per_trade_pct: float = 0.50
     max_open_per_symbol: int = 1
-    max_total_open: int = 2
+    max_total_open: int = 0  # 0 = no total cap (1 open scalp per instrument allowed simultaneously)
     symbol_cooldown_sec: float = 300.0
     daily_loss_lock_pct: float = 1.50
     max_consecutive_losses_symbol: int = 2
@@ -229,7 +229,7 @@ class ScalpCircuitBreaker:
         same_sym = sum(1 for t in open_scalp_trades if str(t.get("symbol", "")) == symbol)
         if same_sym >= self.cfg.max_open_per_symbol:
             return (False, f"SCALP_MAX_OPEN_PER_SYMBOL ({symbol})")
-        if len(open_scalp_trades) >= self.cfg.max_total_open:
+        if self.cfg.max_total_open > 0 and len(open_scalp_trades) >= self.cfg.max_total_open:
             return (False, f"SCALP_MAX_TOTAL_OPEN ({self.cfg.max_total_open})")
         return (True, None)
 
