@@ -2393,6 +2393,27 @@ async function init() {
           </div>`;
       }
 
+      const slbWrap = document.getElementById("scalpLeaderboardList");
+      if (slbWrap) {
+        const rows = data.scalp_leaderboard || [];
+        slbWrap.innerHTML = rows.length
+          ? rows.map(r => {
+            const net = Number(r.net_pnl_usd || 0);
+            const tierCls = r.tier === "SCALP_STAR" ? "long" : (r.tier === "AUTO_PAUSED" ? "short" : "status");
+            const tierLbl = r.tier === "SCALP_STAR" ? "SCALP STAR" : (r.tier === "AUTO_PAUSED" ? "AUTO-PAUSED" : (r.total > 0 ? "TESTING" : "WAITING"));
+            return `
+              <div class="risk-row">
+                <div>
+                  <strong>${escapeHtml(r.name || r.symbol)}</strong>
+                  <span class="badge ${tierCls}" style="font-size:9.5px;margin-left:6px;">${tierLbl}</span>
+                  <div class="muted" style="font-size:11px;margin-top:2px;">${escapeHtml(r.tier_reason || "")}</div>
+                </div>
+                <strong class="${net >= 0 ? "mt5-pos" : "mt5-neg"}">${net >= 0 ? "+" : "-"}$${Math.abs(net).toFixed(2)} · ${r.wins}W/${r.losses}L (${Number(r.win_rate_pct || 0).toFixed(0)}%)</strong>
+              </div>`;
+          }).join("")
+          : `<div class="mt5-empty-row">No scalp trades recorded yet</div>`;
+      }
+
       const sbWrap = document.getElementById("scalpStrengthBoard");
       if (sbWrap) {
         const board = data.strength_board || [];
@@ -2460,6 +2481,27 @@ async function init() {
         }
       }
     } catch (e) {
+      const slbWrap = document.getElementById("scalpLeaderboardList");
+      if (slbWrap) {
+        const rows = data.scalp_leaderboard || [];
+        slbWrap.innerHTML = rows.length
+          ? rows.map(r => {
+            const net = Number(r.net_pnl_usd || 0);
+            const tierCls = r.tier === "SCALP_STAR" ? "long" : (r.tier === "AUTO_PAUSED" ? "short" : "status");
+            const tierLbl = r.tier === "SCALP_STAR" ? "SCALP STAR" : (r.tier === "AUTO_PAUSED" ? "AUTO-PAUSED" : (r.total > 0 ? "TESTING" : "WAITING"));
+            return `
+              <div class="risk-row">
+                <div>
+                  <strong>${escapeHtml(r.name || r.symbol)}</strong>
+                  <span class="badge ${tierCls}" style="font-size:9.5px;margin-left:6px;">${tierLbl}</span>
+                  <div class="muted" style="font-size:11px;margin-top:2px;">${escapeHtml(r.tier_reason || "")}</div>
+                </div>
+                <strong class="${net >= 0 ? "mt5-pos" : "mt5-neg"}">${net >= 0 ? "+" : "-"}$${Math.abs(net).toFixed(2)} · ${r.wins}W/${r.losses}L (${Number(r.win_rate_pct || 0).toFixed(0)}%)</strong>
+              </div>`;
+          }).join("")
+          : `<div class="mt5-empty-row">No scalp trades recorded yet</div>`;
+      }
+
       const sbWrap = document.getElementById("scalpStrengthBoard");
       if (sbWrap) sbWrap.innerHTML = `<div class="mt5-empty-row">Scalp Lab status unavailable: ${escapeHtml(e.message)}</div>`;
     }

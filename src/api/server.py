@@ -4789,6 +4789,7 @@ def get_scalp_status(request: Request) -> dict[str, Any]:
         "circuit_breaker": SCALP_BREAKER.status_dict(now_ts),
         "scalp_scorecard": LEARNER.dna_recorder.compute_mode_scorecard("scalp"),
         "day_scorecard": LEARNER.dna_recorder.compute_mode_scorecard("day"),
+        "scalp_leaderboard": _build_scalp_leaderboard(),
         "scalp_learning": SCALP_LEARNER.summary(),
         "strength_board": strength_board,
     }
@@ -5577,8 +5578,109 @@ def _build_plain_english_playbook(attribution: dict[str, Any], profiles: dict[st
     }
 
 
+def _is_scalp_contract(cid: Any, trade_obj: dict[str, Any] | None = None) -> bool:
+    """Return True if a contract belongs to isolated Scalp Lab (never counted in Day-Trading stats)."""
+    if trade_obj and str(trade_obj.get("trade_mode", "")).lower() == "scalp":
+        return True
+    clean = str(cid or "").strip().removesuffix(".0")
+    if clean.isdigit() and int(clean) in SCALP_CONTRACT_IDS:
+        return True
+    rec = LEARNER.dna_recorder.records.get(clean) if clean else None
+    if rec and str(rec.get("trade_mode", "day")).lower() == "scalp":
+        return True
+    return False
+
+
+def _build_scalp_leaderboard() -> list[dict[str, Any]]:
+    """Build Owner-only isolated Scalp Lab leaderboard (100% separate from Day Trading)."""
+    stats: dict[str, dict[str, Any]] = {}
+    seen_cids: set[str] = set()
+
+    def _add_scalp(cid: str, sym: str, pnl: float) -> None:
+        clean_cid = str(cid or "").strip().removesuffix(".0")
+        if not sym or (clean_cid and clean_cid in seen_cids):
+            return
+        if clean_cid:
+            seen_cids.add(clean_cid)
+        row = stats.setdefault(sym, {"wins": 0, "losses": 0, "gross_win": 0.0, "gross_loss": 0.0, "net_pnl": 0.0})
+        p = float(pnl)
+        row["net_pnl"] += p
+        if p > 0.0:
+            row["wins"] += 1
+            row["gross_win"] += p
+        else:
+            row["losses"] += 1
+            row["gross_loss"] += abs(p)
+
+    # 1. Authoritative Scalp DNA records
+    for cid, rec in LEARNER.dna_recorder.records.items():
+        if rec.get("closed") and str(rec.get("trade_mode", "day")).lower() == "scalp":
+            _add_scalp(str(cid), str(rec.get("symbol") or ""), float(rec.get("pnl_usd") or 0.0))
+
+    # 2. Deriv cache fallback for any closed scalp contract not yet finalized in DNA
+    cached_book = _DERIV_TRADES_CACHE.get("data") or {}
+    for ct in cached_book.get("closed_trades", []) or []:
+        cid_s = str(ct.get("contract_id") or "")
+        if _is_scalp_contract(cid_s, ct):
+            sym = str(ct.get("symbol") or "")
+            if not sym:
+                dna_r = LEARNER.dna_recorder.records.get(cid_s.removesuffix(".0")) or {}
+                sym = str(dna_r.get("symbol") or "")
+            _add_scalp(cid_s, sym, float(ct.get("profit", 0.0) or 0.0))
+
+    all_scalp_syms = list(STATE.scalp_symbols)
+    for fs in FUNDAMENTAL_SCALP_SYMBOLS:
+        if fs not in all_scalp_syms:
+            all_scalp_syms.append(fs)
+    for s in stats.keys():
+        if s not in all_scalp_syms:
+            all_scalp_syms.append(s)
+
+    board: list[dict[str, Any]] = []
+    for sym in all_scalp_syms:
+        st = stats.get(sym, {"wins": 0, "losses": 0, "gross_win": 0.0, "gross_loss": 0.0, "net_pnl": 0.0})
+        w = int(st["wins"])
+        l = int(st["losses"])
+        tot = w + l
+        wr = round((w / tot) * 100.0, 1) if tot > 0 else 0.0
+        net = round(float(st["net_pnl"]), 2)
+        gw = float(st["gross_win"])
+        gl = float(st["gross_loss"])
+        pf = round((gw / gl) if gl > 0.0 else (9.99 if gw > 0.0 else 0.0), 2)
+        paused, pause_reason = SCALP_LEARNER.is_symbol_paused(sym)
+        if paused:
+            tier = "AUTO_PAUSED"
+            tier_reason = pause_reason or "Auto-paused by ScalpAutoLearner"
+        elif tot >= 10 and pf >= 1.15 and net > 0.0:
+            tier = "SCALP_STAR"
+            tier_reason = f"Proven Demo Scalp ({w}W/{l}L · PF {pf:.2f} · +${net:.2f})"
+        elif tot > 0:
+            tier = "SCALP_TESTING"
+            tier_reason = f"Collecting Demo sample ({tot}/10 scalps · {w}W/{l}L)"
+        else:
+            tier = "WAITING"
+            tier_reason = "No closed scalps yet"
+        board.append(
+            {
+                "symbol": sym,
+                "name": friendly_symbol(sym),
+                "wins": w,
+                "losses": l,
+                "total": tot,
+                "win_rate_pct": wr,
+                "profit_factor": pf,
+                "net_pnl_usd": net,
+                "tier": tier,
+                "tier_reason": tier_reason,
+                "paused": paused,
+            }
+        )
+    board.sort(key=lambda r: (r["total"] > 0, r["net_pnl_usd"], r["win_rate_pct"]), reverse=True)
+    return board
+
+
 def _build_market_leaderboard() -> list[dict[str, Any]]:
-    """Build Owner-only live market win-rate & profit leaderboard across all markets (strictly deduplicated)."""
+    """Build Owner-only live DAY-TRADING market win-rate & profit leaderboard (100% excludes Scalp Lab)."""
     stats: dict[str, dict[str, Any]] = {}
     seen_cids: set[str] = set()
     seen_sigs: set[tuple[str, float, int]] = set()
@@ -5602,6 +5704,8 @@ def _build_market_leaderboard() -> list[dict[str, Any]]:
     def _add_trade(cid: str, sym: str, pnl: float, sell_ep: int = 0) -> None:
         if not sym:
             return
+        if _is_scalp_contract(cid):
+            return
         clean_cid = str(cid or "").strip().removesuffix(".0")
         pnl_r = round(float(pnl), 2)
         sig_key = (sym, pnl_r, int(sell_ep or 0) // 60)
@@ -5620,20 +5724,23 @@ def _build_market_leaderboard() -> list[dict[str, Any]]:
         else:
             row["losses"] += 1
 
-    # 1. Live Deriv closed trades cache (authoritative primary source)
+    # 1. Live Deriv closed trades cache (Day Trading only — excludes Scalp Lab contracts)
     cached_book = _DERIV_TRADES_CACHE.get("data") or {}
     for ct in cached_book.get("closed_trades", []) or []:
+        cid_s = str(ct.get("contract_id") or "")
+        if _is_scalp_contract(cid_s, ct):
+            continue
         sym = _norm_sym(str(ct.get("symbol") or ""), str(ct.get("shortcode") or ""))
         _add_trade(
-            str(ct.get("contract_id") or ""),
+            cid_s,
             sym,
             float(ct.get("profit", 0.0) or 0.0),
             int(ct.get("sell_time") or ct.get("purchase_time") or 0),
         )
 
-    # 2. Trade DNA persisted closed trades (only adds trades not already in Deriv cache)
+    # 2. Trade DNA persisted closed trades (Day Trading only — excludes `trade_mode == "scalp"`)
     for cid, rec in LEARNER.dna_recorder.records.items():
-        if rec.get("closed"):
+        if rec.get("closed") and str(rec.get("trade_mode", "day")).lower() != "scalp":
             sym = _norm_sym(str(rec.get("symbol") or ""))
             _add_trade(
                 str(cid),
@@ -5642,12 +5749,15 @@ def _build_market_leaderboard() -> list[dict[str, Any]]:
                 int(rec.get("closed_epoch") or rec.get("entry_epoch") or 0),
             )
 
-    # 3. Persisted synced live trade history (only if neither Deriv cache nor DNA had it)
+    # 3. Persisted synced live trade history (Day Trading only)
     if not seen_cids:
         for tr in collect_trade_history():
+            cid_s = str(tr.get("contract_id") or "")
+            if _is_scalp_contract(cid_s, tr):
+                continue
             sym = _norm_sym(str(tr.get("symbol") or ""), str(tr.get("shortcode") or ""))
             _add_trade(
-                str(tr.get("contract_id") or ""),
+                cid_s,
                 sym,
                 float(tr.get("pnl", tr.get("profit", 0.0)) or 0.0),
                 int(tr.get("exit_epoch") or tr.get("sell_time") or 0),

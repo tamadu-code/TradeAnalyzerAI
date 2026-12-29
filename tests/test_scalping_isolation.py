@@ -360,3 +360,53 @@ def test_scalp_autolearner_all_three_features_and_day_isolation(tmp_path: Path) 
     assert learner.is_symbol_paused("R_75")[0] is False
 
 
+def test_day_leaderboard_never_includes_scalp_trades(tmp_path: Path, monkeypatch) -> None:
+    import src.api.server as srv
+
+    dna = TradeDNARecorder(store_path=tmp_path / "dna_lb.json")
+    monkeypatch.setattr(srv.LEARNER, "dna_recorder", dna)
+    monkeypatch.setattr(srv, "SCALP_CONTRACT_IDS", {990001})
+    monkeypatch.setattr(
+        srv,
+        "_DERIV_TRADES_CACHE",
+        {
+            "ts": 9999999999.0,
+            "data": {
+                "closed_trades": [
+                    {
+                        "contract_id": 990001,
+                        "symbol": "1HZ50V",
+                        "shortcode": "MULTUP_1HZ50V_5_80",
+                        "profit": 12.50,
+                        "sell_time": 1700050000,
+                        "trade_mode": "scalp",
+                    }
+                ]
+            },
+        },
+    )
+    dna.record_entry(
+        contract_id=990001,
+        symbol="1HZ50V",
+        direction="LONG",
+        stake_usd=5.0,
+        tp_usd=10.0,
+        ticket_role="SCALP_DEMO",
+        trade_mode="scalp",
+    )
+    dna.finalize_closed_trades([{"contract_id": 990001, "profit": 12.50, "buy_price": 5.0, "sell_time": 1700050000}])
+
+    day_lb = {r["symbol"]: r for r in srv._build_market_leaderboard()}
+    scalp_lb = {r["symbol"]: r for r in srv._build_scalp_leaderboard()}
+
+    # 1HZ50V scalp win MUST NOT appear in Day-Trading leaderboard
+    assert day_lb["1HZ50V"]["total"] == 0
+    assert day_lb["1HZ50V"]["net_pnl_usd"] == 0.0
+
+    # 1HZ50V scalp win MUST appear in isolated Scalp leaderboard
+    assert scalp_lb["1HZ50V"]["total"] == 1
+    assert scalp_lb["1HZ50V"]["wins"] == 1
+    assert scalp_lb["1HZ50V"]["net_pnl_usd"] == 12.50
+
+
+
