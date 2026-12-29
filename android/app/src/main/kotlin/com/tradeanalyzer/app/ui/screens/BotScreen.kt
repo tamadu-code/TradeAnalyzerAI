@@ -57,6 +57,7 @@ fun BotScreen(
     onLoadLearning: () -> Unit,
     onLoadScalp: () -> Unit,
     onToggleScalp: (enabled: Boolean, enableInvalidationCut: Boolean?, newsScalpingEnabled: Boolean?) -> Unit,
+    onUnpauseScalpSymbol: (String) -> Unit,
     onLoadJournal: () -> Unit,
     onRunCycle: () -> Unit,
     onRunSimulation: (symbol: String, strategy: String, entryMode: String, tp2R: Double, useTrend: Boolean) -> Unit,
@@ -128,6 +129,7 @@ fun BotScreen(
                     isOwner = state.user?.isOwner == true,
                     onRefresh = onLoadScalp,
                     onToggle = onToggleScalp,
+                    onUnpauseSymbol = onUnpauseScalpSymbol,
                 )
                 BotSubTab.SIMULATOR -> SimulatorScreen(
                     state = state,
@@ -149,6 +151,7 @@ private fun ScalpLabScreen(
     isOwner: Boolean,
     onRefresh: () -> Unit,
     onToggle: (enabled: Boolean, enableInvalidationCut: Boolean?, newsScalpingEnabled: Boolean?) -> Unit,
+    onUnpauseSymbol: (String) -> Unit,
 ) {
     val c = LocalBrandColors.current
     LaunchedEffect(Unit) { onRefresh() }
@@ -336,6 +339,87 @@ private fun ScalpLabScreen(
                         color = c.textMuted,
                         fontSize = 11.5.sp,
                     )
+                }
+                HorizontalDivider(color = c.border, thickness = 0.8.dp)
+            }
+        }
+
+        // Isolated Scalp Self-Learner (10+ Trade Sample)
+        item {
+            Mt5SectionBar(
+                title = "Isolated Scalp Self-Learner (${st.scalpLearningMinTrades}+ Trades)",
+                trailing = { Mt5TagPill(text = "AUTO-TUNING", color = c.mt5Blue) },
+            )
+        }
+
+        if (st.scalpLearnedRules.isEmpty()) {
+            item {
+                Text(
+                    text = "Collecting Demo scalp sample — auto-pause, ADX/Score gate tuning & MFE ratchet tuning activate per market at ${st.scalpLearningMinTrades}+ closed scalps.",
+                    color = c.textMuted,
+                    fontSize = 11.5.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+                HorizontalDivider(color = c.border, thickness = 1.dp)
+            }
+        } else {
+            items(st.scalpLearnedRules, key = { it.symbol }) { rule ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = PlainEnglish.marketName(rule.symbol),
+                                color = c.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            val pillTxt = when {
+                                rule.autoPaused -> "AUTO-PAUSED"
+                                rule.ready -> "ACTIVE"
+                                else -> "${rule.sampleSize}/${rule.minRequired}"
+                            }
+                            val pillCol = when {
+                                rule.autoPaused -> c.mt5Red
+                                rule.ready -> c.mt5Green
+                                else -> c.textMuted
+                            }
+                            Mt5TagPill(text = pillTxt, color = pillCol)
+                        }
+                        Text(
+                            text = "ADX ${rule.minAdxStrong.toInt()} · +${"%.2f".format(rule.ratchetArmR)}R",
+                            color = c.textPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    if (rule.reasons.isNotEmpty()) {
+                        Text(
+                            text = rule.reasons.joinToString(" · "),
+                            color = c.textMuted,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    if (rule.autoPaused) {
+                        OutlinedButton(
+                            onClick = { onUnpauseSymbol(rule.symbol) },
+                            enabled = !busy,
+                        ) {
+                            Text(text = "Unpause ${PlainEnglish.marketName(rule.symbol)}", fontSize = 11.5.sp)
+                        }
+                    }
                 }
                 HorizontalDivider(color = c.border, thickness = 0.8.dp)
             }

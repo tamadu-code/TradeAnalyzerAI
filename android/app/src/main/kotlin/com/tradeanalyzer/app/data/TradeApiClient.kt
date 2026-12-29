@@ -848,6 +848,38 @@ class TradeApiClient(
                 postNewsWindow = ev.optBoolean("post_news_window", false),
             )
         }
+        val slObj = j.optJSONObject("scalp_learning")
+        val slMin = slObj?.optInt("min_trades_per_symbol", 10) ?: 10
+        val srObj = slObj?.optJSONObject("symbol_rules")
+        val learnedList = mutableListOf<ScalpLearnedRule>()
+        if (srObj != null) {
+            val keys = srObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val r = srObj.optJSONObject(k) ?: continue
+                val rArr = r.optJSONArray("reasons") ?: JSONArray()
+                val reasons = (0 until rArr.length()).mapNotNull { idx ->
+                    rArr.optString(idx).takeIf { it.isNotBlank() }
+                }
+                learnedList.add(
+                    ScalpLearnedRule(
+                        symbol = r.optString("symbol", k),
+                        sampleSize = r.optInt("sample_size", 0),
+                        minRequired = r.optInt("min_required", slMin),
+                        ready = r.optBoolean("ready", false),
+                        winRatePct = r.optDouble("win_rate_pct", 0.0),
+                        profitFactor = r.optDouble("profit_factor", 0.0),
+                        netPnlUsd = r.optDouble("net_pnl_usd", 0.0),
+                        autoPaused = r.optBoolean("auto_paused", false),
+                        minAdxStrong = r.optDouble("min_adx_strong", 28.0),
+                        minScalpScore = r.optInt("min_scalp_score", 70),
+                        ratchetArmR = r.optDouble("ratchet_arm_r", 1.35),
+                        ratchetLockR = r.optDouble("ratchet_lock_r", 0.90),
+                        reasons = reasons,
+                    )
+                )
+            }
+        }
         ScalpLabStatus(
             enabled = j.optBoolean("enabled", false),
             newsScalpingEnabled = j.optBoolean("news_scalping_enabled", false),
@@ -865,7 +897,14 @@ class TradeApiClient(
             dayScorecard = parseCard(j.optJSONObject("day_scorecard")),
             strengthBoard = board,
             upcomingNews = newsList,
+            scalpLearningMinTrades = slMin,
+            scalpLearnedRules = learnedList,
         )
+    }
+
+    suspend fun unpauseScalpSymbol(symbol: String): Boolean = withContext(Dispatchers.IO) {
+        val resp = postJson("/api/scalp/learning/unpause", JSONObject().put("symbol", symbol))
+        resp.optBoolean("ok", true)
     }
 
     suspend fun toggleScalpMode(

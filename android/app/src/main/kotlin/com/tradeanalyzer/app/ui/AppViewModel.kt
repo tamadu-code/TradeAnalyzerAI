@@ -959,6 +959,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun unpauseScalpSymbol(symbol: String) {
+        if (_ui.value.user?.isOwner != true) return
+        viewModelScope.launch {
+            _ui.update { it.copy(scalpBusy = true) }
+            runCatching {
+                api.unpauseScalpSymbol(symbol)
+                api.getScalpStatus()
+            }.onSuccess { status ->
+                _ui.update {
+                    it.copy(
+                        scalpStatus = status,
+                        scalpBusy = false,
+                        bannerMessage = "Unpaused $symbol in Scalp Lab",
+                    )
+                }
+            }.onFailure { err ->
+                _ui.update { it.copy(scalpBusy = false, bannerMessage = err.message ?: "Unpause failed") }
+            }
+        }
+    }
+
     fun loadJournal() {
         viewModelScope.launch {
             val sym = _ui.value.selectedSymbol

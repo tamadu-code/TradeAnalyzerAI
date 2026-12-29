@@ -515,6 +515,22 @@ data class ScalpNewsEvent(
     val postNewsWindow: Boolean = false,
 )
 
+data class ScalpLearnedRule(
+    val symbol: String,
+    val sampleSize: Int = 0,
+    val minRequired: Int = 10,
+    val ready: Boolean = false,
+    val winRatePct: Double = 0.0,
+    val profitFactor: Double = 0.0,
+    val netPnlUsd: Double = 0.0,
+    val autoPaused: Boolean = false,
+    val minAdxStrong: Double = 28.0,
+    val minScalpScore: Int = 70,
+    val ratchetArmR: Double = 1.35,
+    val ratchetLockR: Double = 0.90,
+    val reasons: List<String> = emptyList(),
+)
+
 data class ScalpLabStatus(
     val enabled: Boolean = false,
     val newsScalpingEnabled: Boolean = false,
@@ -532,4 +548,6 @@ data class ScalpLabStatus(
     val dayScorecard: ScalpModeScorecard = ScalpModeScorecard(),
     val strengthBoard: List<ScalpStrengthRow> = emptyList(),
     val upcomingNews: List<ScalpNewsEvent> = emptyList(),
+    val scalpLearningMinTrades: Int = 10,
+    val scalpLearnedRules: List<ScalpLearnedRule> = emptyList(),
 )

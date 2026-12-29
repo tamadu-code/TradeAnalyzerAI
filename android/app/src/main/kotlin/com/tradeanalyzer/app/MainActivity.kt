@@ -507,6 +507,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                                         onLoadLearning = vm::loadLearning,
                                         onLoadScalp = vm::loadScalpStatus,
                                         onToggleScalp = vm::toggleScalpMode,
+                                        onUnpauseScalpSymbol = vm::unpauseScalpSymbol,
                                         onLoadJournal = vm::loadJournal,
                                         onRunCycle = vm::runLearningCycle,
                                         onRunSimulation = vm::runLiveSimulation,
