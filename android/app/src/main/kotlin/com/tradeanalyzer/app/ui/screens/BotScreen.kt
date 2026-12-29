@@ -293,14 +293,16 @@ private fun ScalpLabScreen(
             items(st.scalpLeaderboard, key = { "lb_${it.symbol}" }) { row ->
                 val netSign = if (row.netPnlUsd >= 0.0) "+" else "-"
                 val tierCol = when (row.tier) {
-                    "SCALP_STAR" -> c.mt5Green
-                    "AUTO_PAUSED" -> c.mt5Red
+                    "SCALP_A_LIST", "SCALP_STAR" -> c.mt5Green
+                    "AUTO_PAUSED", "SCALP_COOLDOWN" -> c.mt5Red
                     else -> c.textMuted
                 }
                 val tierLbl = when (row.tier) {
+                    "SCALP_A_LIST" -> "SCALP A-LIST"
                     "SCALP_STAR" -> "SCALP STAR"
                     "AUTO_PAUSED" -> "PAUSED"
-                    else -> if (row.total > 0) "TESTING" else "WAIT"
+                    "SCALP_COOLDOWN" -> "COOLDOWN"
+                    else -> if (row.total > 0) "PROVING" else "WAIT"
                 }
                 Column(
                     modifier = Modifier
@@ -356,7 +358,7 @@ private fun ScalpLabScreen(
                 )
             }
         } else {
-            items(st.strengthBoard, key = { it.symbol }) { row ->
+            items(st.strengthBoard, key = { "str_${it.symbol}" }) { row ->
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -420,7 +422,7 @@ private fun ScalpLabScreen(
                 HorizontalDivider(color = c.border, thickness = 1.dp)
             }
         } else {
-            items(st.scalpLearnedRules, key = { it.symbol }) { rule ->
+            items(st.scalpLearnedRules, key = { "lrn_${it.symbol}" }) { rule ->
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
