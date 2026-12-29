@@ -4195,6 +4195,58 @@ async function init() {
   if (currentView && currentView !== "quotes") {
     setView(currentView);
   }
+  // Instant 0ms cache hydration + single-round-trip /api/bootstrap prefetch
+  try {
+    const rawBoot = localStorage.getItem("tta_boot_cache");
+    if (rawBoot) {
+      const b = JSON.parse(rawBoot);
+      if (b && b.scanners && Object.keys(b.scanners).length) {
+        latestScanners = b.scanners;
+        Object.entries(b.scanners).forEach(([sym, sc]) => {
+          if (sc && sc.last_price != null) lastPrices[sym] = Number(sc.last_price);
+        });
+        syncChartSymbolDropdown();
+        renderQuotesList();
+      }
+      if (b && Array.isArray(b.open_trades)) latestOpenTrades = b.open_trades;
+      if (b && Array.isArray(b.closed_trades)) {
+        latestClosedTrades = b.closed_trades;
+        renderClosedHistoryList();
+      }
+    }
+  } catch (_) {}
+
+  (async () => {
+    try {
+      const vq = ownerViewMode ? `&view_mode=${encodeURIComponent(ownerViewMode)}` : "";
+      const boot = await api(`/api/bootstrap?symbol=${encodeURIComponent(currentSymbol)}&timeframe=${encodeURIComponent(currentTf)}${vq}`);
+      if (boot && boot.authenticated) {
+        if (boot.scanners && Object.keys(boot.scanners).length) {
+          latestScanners = boot.scanners;
+          Object.entries(boot.scanners).forEach(([sym, sc]) => {
+            if (sc && sc.last_price != null) lastPrices[sym] = Number(sc.last_price);
+          });
+          syncChartSymbolDropdown();
+          renderQuotesList();
+        }
+        if (Array.isArray(boot.open_trades)) latestOpenTrades = boot.open_trades;
+        if (Array.isArray(boot.closed_trades)) {
+          latestClosedTrades = boot.closed_trades;
+          renderClosedHistoryList();
+        }
+        if (boot.scalp_status) latestScalpStatus = boot.scalp_status;
+        try {
+          localStorage.setItem("tta_boot_cache", JSON.stringify({
+            ts: Date.now(),
+            scanners: boot.scanners || {},
+            open_trades: (boot.open_trades || []).slice(0, 20),
+            closed_trades: (boot.closed_trades || []).slice(0, 30),
+          }));
+        } catch (_) {}
+      }
+    } catch (_) {}
+  })();
+
   refreshLiveTelemetry();
   loadDerivTrades(false);
   setInterval(refreshLiveTelemetry, 10000);

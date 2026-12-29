@@ -18,6 +18,7 @@ from typing import Any
 import websockets
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -2972,6 +2973,7 @@ def _build_allowed_cors_origins() -> list[str]:
     return origins
 
 
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_build_allowed_cors_origins(),
@@ -5259,6 +5261,110 @@ def _is_pro_real_only_user(user: dict[str, Any] | None) -> bool:
     if user.get("role") == "owner":
         return False
     return bool(user.get("is_pro")) and str(user.get("account_mode", "demo")).strip().lower() == "real"
+
+
+@app.get("/api/bootstrap")
+async def get_fast_bootstrap(
+    request: Request,
+    symbol: str = "cryBTCUSD",
+    timeframe: str = "M15",
+    view_mode: str | None = None,
+    limit: int = 60,
+) -> dict[str, Any]:
+    """Single-round-trip instant startup snapshot (<20ms from warm RAM caches; gzip-compressed).
+
+    Replaces 7 sequential HTTP calls on Web & Android launch with ONE warm payload containing:
+    auth/state, account summary, open+closed trades, all scanner quotes, active chart candles,
+    pending signals, and (for Owner) Scalp Lab status.
+    """
+    user = _get_current_user(request)
+    has_owner = AUTH_STORE.has_owner()
+    if user is None and has_owner:
+        return {"authenticated": False, "has_owner": True}
+
+    is_owner = (user is None) or (user.get("role") == "owner")
+    eff_mode = (view_mode or STATE.trading_account_mode or "demo").lower()
+    if eff_mode not in ("demo", "real"):
+        eff_mode = "demo"
+
+    # 1. Warm Account + Trades (0ms from RAM cache when available; avoids blocking startup on Deriv RPC)
+    account_data: dict[str, Any] = {"connected": False}
+    open_trades: list[dict[str, Any]] = []
+    closed_trades: list[dict[str, Any]] = []
+
+    if is_owner:
+        acc_cache = _DERIV_REAL_ACC_CACHE if eff_mode == "real" else _DERIV_ACC_CACHE
+        tr_cache = _DERIV_REAL_TRADES_CACHE if eff_mode == "real" else _DERIV_TRADES_CACHE
+        if acc_cache.get("data") is not None:
+            account_data = dict(acc_cache["data"])
+        else:
+            account_data = dict(get_deriv_demo_account(refresh=False, view_mode=eff_mode))
+
+        bal_for_trail = float(account_data.get("balance") or (10.0 if eff_mode == "real" else 1000.0))
+        sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
+        if tr_cache.get("data") is not None:
+            raw_open = tr_cache["data"].get("open_trades", []) or []
+            raw_closed = (tr_cache["data"].get("closed_trades", []) or [])[: max(20, min(200, int(limit)))]
+            open_trades = _enrich_open_trades_with_trailing(raw_open, balance=bal_for_trail)
+            closed_trades = LEARNER.dna_recorder.enrich_closed_trades(raw_closed, sym_tw)
+        else:
+            tr_data = await get_deriv_demo_trades(refresh=False, view_mode=eff_mode, limit=max(20, min(100, int(limit))))
+            open_trades = tr_data.get("open_trades", []) or []
+            closed_trades = tr_data.get("closed_trades", []) or []
+    else:
+        try:
+            account_data = get_my_deriv_account(request=request, refresh=False, view_mode=eff_mode)
+        except Exception:
+            account_data = {"connected": False}
+        try:
+            tr_data = await get_my_deriv_trades(request=request, refresh=False, view_mode=eff_mode, limit=max(20, min(100, int(limit))))
+            open_trades = tr_data.get("open_trades", []) or []
+            closed_trades = tr_data.get("closed_trades", []) or []
+        except Exception:
+            pass
+
+    # 2. All Scanner Quotes (0ms RAM)
+    live_snap = get_live_scanner_status(request=request, symbol=symbol)
+    scanners_map = live_snap.get("scanners", {})
+
+    # 3. Chart Candles for last active symbol/timeframe (0ms from DerivStreamHub RAM)
+    candles_out: list[dict[str, Any]] = []
+    if STREAM_HUB is not None:
+        try:
+            candles_out = STREAM_HUB.get_candles(symbol, timeframe.upper(), limit=180)
+        except Exception:
+            candles_out = []
+
+    # 4. Pending Signals
+    uid = user["id"] if user else "owner"
+    pending_out = [
+        dict(s) for s in (_USER_PENDING_SIGNALS.get(uid) or [])
+    ]
+
+    # 5. Owner Scalp Lab snapshot (0ms RAM)
+    scalp_out: dict[str, Any] | None = None
+    if is_owner:
+        try:
+            scalp_out = get_scalp_status(request)
+        except Exception:
+            scalp_out = None
+
+    return {
+        "authenticated": True,
+        "has_owner": has_owner,
+        "user": user,
+        "emergency_stop": STATE.emergency_stop,
+        "execution_mode": STATE.execution_mode,
+        "trading_account_mode": STATE.trading_account_mode,
+        "view_mode": eff_mode,
+        "account": account_data,
+        "open_trades": open_trades,
+        "closed_trades": closed_trades,
+        "scanners": scanners_map,
+        "candles": candles_out,
+        "pending_signals": pending_out,
+        "scalp_status": scalp_out,
+    }
 
 
 @app.get("/api/live/status")

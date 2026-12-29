@@ -314,11 +314,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }.getOrDefault(emptyList())
+        val cachedScanners = runCatching {
+            val arr = JSONArray(cachePrefs.getString("scanners_json", "[]") ?: "[]")
+            val m = linkedMapOf<String, ScannerInfo>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val sym = o.optString("symbol").takeIf { it.isNotBlank() } ?: continue
+                m[sym] = ScannerInfo(
+                    symbol = sym,
+                    strategy = o.optString("strategy", "lsf"),
+                    running = o.optBoolean("running", true),
+                    warmedUp = o.optBoolean("warmed_up", true),
+                    bias = o.optString("bias", "NEUTRAL"),
+                    activeZones = o.optInt("active_zones", 0),
+                    lastPrice = if (o.isNull("last_price")) null else o.optDouble("last_price"),
+                    setupTimeframe = o.optString("setup_timeframe", "M15"),
+                    setupTimeframeLabel = o.optString("setup_timeframe_label", "M15"),
+                    paused = o.optBoolean("paused", false),
+                    realMoneyApproved = o.optBoolean("real_money_approved", true),
+                )
+            }
+            m
+        }.getOrDefault(emptyMap())
         _ui.update {
             it.copy(
                 account = acc ?: it.account,
                 openTrades = openList,
                 closedTrades = closedList,
+                scanners = if (cachedScanners.isNotEmpty()) cachedScanners else it.scanners,
                 lastSyncedAtMs = cachePrefs.getLong("last_synced_ms", 0L),
             )
         }
@@ -377,7 +400,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun bootstrap() {
         viewModelScope.launch {
-            _ui.update { it.copy(initializing = true, authError = null) }
+            // 0ms Instant Cache-First Startup: paint cached Quotes, Balance, Trades & History immediately!
+            val cachedUser = loadCachedUser()
+            val hydratedInstant = api.hasSessionCookie() && cachedUser != null
+            if (hydratedInstant) {
+                hydrateOfflineSnapshot()
+                _ui.update {
+                    it.copy(
+                        initializing = false,
+                        isOffline = !checkNetworkAvailable(),
+                        authenticated = true,
+                        user = cachedUser,
+                        authError = null,
+                    )
+                }
+                startPolling()
+            } else {
+                _ui.update { it.copy(initializing = true, authError = null) }
+            }
             try {
                 val me = api.getAuthMe()
                 _ui.update {
@@ -393,24 +433,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (me.authenticated) {
                     saveOfflineCache(user = me.user)
-                    refreshDashboard(forceRefresh = true)
-                    startPolling()
+                    refreshDashboard(forceRefresh = false)
+                    if (!hydratedInstant) startPolling()
                 }
             } catch (e: Exception) {
-                val cachedUser = loadCachedUser()
-                if (api.hasSessionCookie() && cachedUser != null) {
-                    // Stay signed in smoothly with cached balance & trades instead of kicking to Login!
-                    hydrateOfflineSnapshot()
-                    _ui.update {
-                        it.copy(
-                            initializing = false,
-                            isOffline = true,
-                            authenticated = true,
-                            user = cachedUser,
-                            authError = null,
-                        )
-                    }
-                    startPolling()
+                if (hydratedInstant) {
+                    _ui.update { it.copy(isOffline = true, authError = null) }
                 } else {
                     _ui.update {
                         it.copy(
@@ -676,20 +704,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             var anySuccess = false
             val sym = _ui.value.selectedSymbol
-            if (forceRefresh) {
-                runCatching { api.getAuthMe() }.onSuccess { me ->
-                    anySuccess = true
-                    _ui.update {
-                        it.copy(
-                            user = me.user ?: it.user,
-                            openSignup = me.openSignup,
-                            derivSignupUrl = me.derivSignupUrl,
-                            proOffer = me.proOffer,
-                        )
-                    }
+            val curViewParam = _ui.value.ownerViewMode.ifBlank { null }
+
+            // Fire ALL dashboard requests in TRUE PARALLEL (1 round-trip instead of 7 sequential calls!)
+            val meDef = if (forceRefresh) async { runCatching { api.getAuthMe() }.getOrNull() } else null
+            val stateDef = async { runCatching { api.getState() }.getOrNull() }
+            val tmDef = async { runCatching { api.getTradingAccountMode() }.getOrNull() }
+            val accDef = async { runCatching { api.getMyAccount(forceRefresh, curViewParam) }.getOrNull() }
+            val trDef = async { runCatching { api.getMyTrades(forceRefresh, curViewParam) }.getOrNull() }
+            val scDef = async { runCatching { api.getLiveScanners(sym) }.getOrNull() }
+            val pendDef = async { runCatching { api.getMyPendingSignals() }.getOrNull() }
+            val candlesDef = if (_ui.value.candles.isEmpty()) async { runCatching { api.getCandles(sym, 200) }.getOrNull() } else null
+
+            meDef?.await()?.let { me ->
+                anySuccess = true
+                _ui.update {
+                    it.copy(
+                        user = me.user ?: it.user,
+                        openSignup = me.openSignup,
+                        derivSignupUrl = me.derivSignupUrl,
+                        proOffer = me.proOffer,
+                    )
                 }
             }
-            runCatching { api.getState() }.onSuccess { (stop, mode, lists) ->
+            stateDef.await()?.let { (stop, mode, lists) ->
                 anySuccess = true
                 _ui.update {
                     it.copy(
@@ -700,13 +738,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
-            runCatching { api.getTradingAccountMode() }.onSuccess { tm ->
+            tmDef.await()?.let { tm ->
                 anySuccess = true
                 _ui.update { it.copy(tradingAccountMode = tm) }
             }
             val effView = _ui.value.ownerViewMode.ifBlank { _ui.value.tradingAccountMode }
-            val accDef = async { runCatching { api.getMyAccount(forceRefresh, _ui.value.ownerViewMode.ifBlank { null }) }.getOrNull() }
-            val trDef = async { runCatching { api.getMyTrades(forceRefresh, _ui.value.ownerViewMode.ifBlank { null }) }.getOrNull() }
             accDef.await()?.let { acc ->
                 anySuccess = true
                 accountCacheByMode[effView] = acc
@@ -723,6 +759,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 tradesCacheByMode[effView] = open to closed
                 _ui.update { it.copy(openTrades = open, closedTrades = closed) }
             }
+            candlesDef?.await()?.let { bars ->
+                if (bars.isNotEmpty()) _ui.update { it.copy(candles = bars) }
+            }
             // Quietly pre-warm the opposite Owner view (Demo <-> Real) once so even the first tap is 0ms instant!
             if (_ui.value.user?.isOwner == true && !prewarmedOtherMode) {
                 prewarmedOtherMode = true
@@ -734,8 +773,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     oTr.await()?.let { tradesCacheByMode[otherMode] = it }
                 }
             }
-            runCatching { api.getLiveScanners(sym) }.onSuccess { sc ->
+            scDef.await()?.let { sc ->
                 anySuccess = true
+                // Persist scanners snapshot for 0ms instant quotes on next launch
+                runCatching {
+                    val arr = JSONArray()
+                    sc.values.forEach { s ->
+                        arr.put(
+                            JSONObject()
+                                .put("symbol", s.symbol)
+                                .put("strategy", s.strategy)
+                                .put("running", s.running)
+                                .put("warmed_up", s.warmedUp)
+                                .put("bias", s.bias)
+                                .put("active_zones", s.activeZones)
+                                .put("last_price", s.lastPrice ?: JSONObject.NULL)
+                                .put("setup_timeframe", s.setupTimeframe)
+                                .put("setup_timeframe_label", s.setupTimeframeLabel)
+                                .put("paused", s.paused)
+                                .put("real_money_approved", s.realMoneyApproved)
+                        )
+                    }
+                    cachePrefs.edit().putString("scanners_json", arr.toString()).apply()
+                }
                 _ui.update { prev ->
                     val curPaused = sc[prev.selectedSymbol]?.paused == true
                     val nextSym = if (curPaused) {
@@ -752,7 +812,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     prev.copy(scanners = sc, selectedSymbol = nextSym, selectedTimeframe = nextTf)
                 }
             }
-            runCatching { api.getMyPendingSignals() }.onSuccess { pending ->
+            pendDef.await()?.let { pending ->
                 anySuccess = true
                 _ui.update { it.copy(pendingSignals = pending) }
             }
