@@ -91,6 +91,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             themeMode = ThemeMode.AUTO,
             isOffline = !checkNetworkAvailable(),
             lastSyncedAtMs = cachePrefs.getLong("last_synced_ms", 0L),
+            ownerViewMode = prefs.getString("owner_view_mode", "") ?: "",
+            selectedSymbol = prefs.getString("last_symbol", "cryBTCUSD") ?: "cryBTCUSD",
+            selectedTimeframe = prefs.getString("last_tf", "M15") ?: "M15",
         )
     )
     val ui: StateFlow<AppUiState> = _ui.asStateFlow()
@@ -100,7 +103,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var quotesWs: WebSocket? = null
     private var quotesReconnectJob: Job? = null
     private var networkCallbackRegistered = false
-    private var tfManualOverride = false
+    private var tfManualOverride = prefs.contains("last_tf")
     private val accountCacheByMode = mutableMapOf<String, AccountSummary>()
     private val tradesCacheByMode = mutableMapOf<String, Pair<List<OpenTrade>, List<ClosedTrade>>>()
     private var prewarmedOtherMode = false
@@ -336,6 +339,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setOwnerViewMode(mode: String) {
         val clean = if (mode.equals("real", ignoreCase = true)) "real" else "demo"
+        prefs.edit().putString("owner_view_mode", clean).apply()
         val cachedAcc = accountCacheByMode[clean]
         val cachedTrades = tradesCacheByMode[clean]
         // 0ms instant UI swap from warm phone cache
@@ -649,6 +653,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         tfManualOverride = false
         val targetTf = _ui.value.scanners[symbol]?.setupTimeframe
             ?: if (symbol == "cryETHUSD") "H1" else "M15"
+        prefs.edit().putString("last_symbol", symbol).remove("last_tf").apply()
         _ui.update { it.copy(selectedSymbol = symbol, selectedTimeframe = targetTf) }
         viewModelScope.launch {
             runCatching { api.getCandles(symbol, 200) }.onSuccess { bars ->
@@ -659,6 +664,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTimeframe(tf: String) {
         tfManualOverride = true
+        prefs.edit().putString("last_tf", tf).apply()
         _ui.update { it.copy(selectedTimeframe = tf) }
     }
 

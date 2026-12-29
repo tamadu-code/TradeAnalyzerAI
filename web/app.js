@@ -7,11 +7,21 @@ function escapeHtml(val) {
     .replace(/'/g, "&#39;");
 }
 
+function _lsGet(key, fallback = "") {
+  try { return localStorage.getItem(key) || fallback; } catch (_) { return fallback; }
+}
+function _lsSet(key, val) {
+  try { localStorage.setItem(key, String(val)); } catch (_) {}
+}
+function _lsRemove(key) {
+  try { localStorage.removeItem(key); } catch (_) {}
+}
+
 let allReports = [];
-let currentSymbol = "R_10";
-let currentTf = "M15";
-let tfManualOverride = false;
-let currentView = "quotes";
+let currentSymbol = _lsGet("tta_last_symbol", "R_10");
+let currentTf = _lsGet("tta_last_tf", "M15");
+let tfManualOverride = Boolean(_lsGet("tta_last_tf", ""));
+let currentView = _lsGet("tta_last_view", "quotes");
 let tvChart = null;
 let oscChart = null;
 let candleSeries = null;
@@ -41,7 +51,7 @@ let webIndManualOverride = false;
 let lastWebAutoStratKey = "";
 let currentUser = null;
 let currentThemePref = "auto";
-let ownerViewMode = ""; // Defaults to the account set in Accounts & Safety; toggled in Trades per session
+let ownerViewMode = _lsGet("tta_owner_view_mode", ""); // Persisted per device (Demo / Real) until manually switched
 let openModeFilter = "all"; // "all" | "day" | "scalp"
 let histModeFilter = "all"; // "all" | "day" | "scalp"
 let newsImpactFilter = "all"; // "all" | "high" | "medium" | "low"
@@ -280,6 +290,7 @@ function updateTopbarContext() {
 
 function setView(viewName) {
   currentView = viewName;
+  _lsSet("tta_last_view", viewName);
   const isChart = viewName === "chart";
   document.documentElement.classList.toggle("chart-mode", isChart);
   document.body.classList.toggle("chart-mode", isChart);
@@ -560,6 +571,8 @@ function syncChartTimeframeToBot(setupTf, setupLabel, forceAuto = false) {
 
 function selectChartSymbol(sym) {
   currentSymbol = sym;
+  _lsSet("tta_last_symbol", sym);
+  _lsRemove("tta_last_tf");
   webIndManualOverride = false;
   tfManualOverride = false;
   lastWebAutoStratKey = "";
@@ -2660,6 +2673,7 @@ async function init() {
     tfSel.addEventListener("change", () => {
       tfManualOverride = true;
       currentTf = tfSel.value || "M15";
+      _lsSet("tta_last_tf", currentTf);
       connectLiveChart(currentSymbol, currentTf);
     });
   }
@@ -3786,7 +3800,8 @@ async function init() {
         fb.textContent = `Switched to ${mode.toUpperCase()} account ${res.account.account_id} ($${Number(res.account.balance).toFixed(2)} ${res.account.currency}).`;
       }
       if (currentUser && currentUser.role === "owner") {
-        ownerViewMode = "";
+        ownerViewMode = mode;
+        _lsSet("tta_owner_view_mode", mode);
         updateOwnerViewButtons();
       }
       renderState(await api("/api/state"));
@@ -4103,6 +4118,7 @@ async function init() {
     ownerToggleBtn.addEventListener("click", async () => {
       const eff = ownerViewMode || ((latestState && latestState.trading_account_mode) || "demo");
       ownerViewMode = eff === "real" ? "demo" : "real";
+      _lsSet("tta_owner_view_mode", ownerViewMode);
       updateOwnerViewButtons();
       syncChartSymbolDropdown();
       renderQuotesList();
@@ -4164,6 +4180,9 @@ async function init() {
     });
   });
 
+  if (currentView && currentView !== "quotes") {
+    setView(currentView);
+  }
   refreshLiveTelemetry();
   loadDerivTrades(false);
   setInterval(refreshLiveTelemetry, 10000);

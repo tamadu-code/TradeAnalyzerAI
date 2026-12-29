@@ -282,6 +282,63 @@ private fun ScalpLabScreen(
             HorizontalDivider(color = c.border, thickness = 1.dp)
         }
 
+        // Isolated Scalp Leaderboard (100% separate from Day Trading)
+        if (st.scalpLeaderboard.isNotEmpty()) {
+            item {
+                Mt5SectionBar(
+                    title = "Scalp Leaderboard (Isolated)",
+                    trailing = { Mt5TagPill(text = "SCALP ONLY", color = c.mt5Green) },
+                )
+            }
+            items(st.scalpLeaderboard, key = { "lb_${it.symbol}" }) { row ->
+                val netSign = if (row.netPnlUsd >= 0.0) "+" else "-"
+                val tierCol = when (row.tier) {
+                    "SCALP_STAR" -> c.mt5Green
+                    "AUTO_PAUSED" -> c.mt5Red
+                    else -> c.textMuted
+                }
+                val tierLbl = when (row.tier) {
+                    "SCALP_STAR" -> "SCALP STAR"
+                    "AUTO_PAUSED" -> "PAUSED"
+                    else -> if (row.total > 0) "TESTING" else "WAIT"
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = row.name,
+                                color = c.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Mt5TagPill(text = tierLbl, color = tierCol)
+                        }
+                        Text(
+                            text = "$netSign$${"%.2f".format(abs(row.netPnlUsd))} · ${row.wins}W/${row.losses}L",
+                            color = if (row.netPnlUsd >= 0.0) c.mt5Green else c.mt5Red,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Text(text = row.tierReason, color = c.textMuted, fontSize = 11.sp)
+                }
+                HorizontalDivider(color = c.border, thickness = 0.8.dp)
+            }
+        }
+
         item {
             Mt5SectionBar(
                 title = "Instrument Strength Board (5 Synthetics)",

@@ -880,6 +880,22 @@ class TradeApiClient(
                 )
             }
         }
+        val lbArr = j.optJSONArray("scalp_leaderboard") ?: JSONArray()
+        val scalpLb = (0 until lbArr.length()).mapNotNull { i ->
+            val r = lbArr.optJSONObject(i) ?: return@mapNotNull null
+            ScalpLeaderboardRow(
+                symbol = r.optString("symbol"),
+                name = r.optString("name", r.optString("symbol")),
+                wins = r.optInt("wins", 0),
+                losses = r.optInt("losses", 0),
+                total = r.optInt("total", 0),
+                winRatePct = r.optDouble("win_rate_pct", 0.0),
+                profitFactor = r.optDouble("profit_factor", 0.0),
+                netPnlUsd = r.optDouble("net_pnl_usd", 0.0),
+                tier = r.optString("tier", "WAITING"),
+                tierReason = r.optString("tier_reason", ""),
+            )
+        }
         ScalpLabStatus(
             enabled = j.optBoolean("enabled", false),
             newsScalpingEnabled = j.optBoolean("news_scalping_enabled", false),
@@ -895,6 +911,7 @@ class TradeApiClient(
             globalPauseRemainingSec = cb?.optInt("global_pause_remaining_sec", 0) ?: 0,
             scalpScorecard = parseCard(j.optJSONObject("scalp_scorecard")),
             dayScorecard = parseCard(j.optJSONObject("day_scorecard")),
+            scalpLeaderboard = scalpLb,
             strengthBoard = board,
             upcomingNews = newsList,
             scalpLearningMinTrades = slMin,

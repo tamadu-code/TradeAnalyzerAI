@@ -531,6 +531,19 @@ data class ScalpLearnedRule(
     val reasons: List<String> = emptyList(),
 )
 
+data class ScalpLeaderboardRow(
+    val symbol: String,
+    val name: String,
+    val wins: Int = 0,
+    val losses: Int = 0,
+    val total: Int = 0,
+    val winRatePct: Double = 0.0,
+    val profitFactor: Double = 0.0,
+    val netPnlUsd: Double = 0.0,
+    val tier: String = "WAITING",
+    val tierReason: String = "",
+)
+
 data class ScalpLabStatus(
     val enabled: Boolean = false,
     val newsScalpingEnabled: Boolean = false,
@@ -546,6 +559,7 @@ data class ScalpLabStatus(
     val globalPauseRemainingSec: Int = 0,
     val scalpScorecard: ScalpModeScorecard = ScalpModeScorecard(),
     val dayScorecard: ScalpModeScorecard = ScalpModeScorecard(),
+    val scalpLeaderboard: List<ScalpLeaderboardRow> = emptyList(),
     val strengthBoard: List<ScalpStrengthRow> = emptyList(),
     val upcomingNews: List<ScalpNewsEvent> = emptyList(),
     val scalpLearningMinTrades: Int = 10,

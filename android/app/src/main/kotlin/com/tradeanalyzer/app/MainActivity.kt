@@ -129,7 +129,15 @@ class MainActivity : ComponentActivity() {
 private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
     val state by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var currentTab by rememberSaveable { mutableStateOf(Mt5Tab.QUOTES) }
+    val navPrefs = remember(context) { context.getSharedPreferences("tta_prefs", android.content.Context.MODE_PRIVATE) }
+    var currentTab by rememberSaveable {
+        val savedName = navPrefs.getString("last_tab", null)
+        val restored = Mt5Tab.entries.firstOrNull { it.name == savedName } ?: Mt5Tab.QUOTES
+        mutableStateOf(restored)
+    }
+    LaunchedEffect(currentTab) {
+        navPrefs.edit().putString("last_tab", currentTab.name).apply()
+    }
     val tabHistory = remember { mutableStateListOf<Mt5Tab>() }
     var showSafetyScreen by rememberSaveable { mutableStateOf(false) }
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
