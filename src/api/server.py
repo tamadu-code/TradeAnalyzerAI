@@ -5591,6 +5591,66 @@ def _is_scalp_contract(cid: Any, trade_obj: dict[str, Any] | None = None) -> boo
     return False
 
 
+def is_scalp_real_money_ready(symbol: str) -> tuple[bool, str]:
+    """Isolated Scalp A-List Proving Ground Gate (display-only; Real-Money scalping remains locked OFF).
+
+    Stricter than Day Trading's 4-5 trade rule to prevent short-term scalp variance from false promotions:
+      - Promotion (20+ closed Demo scalps, rolling last 30): PF >= 1.30, net > 0, last 2 not both losses.
+      - Fast Auto-Demotion (rolling last 15): 3 consecutive losses OR (15+ scalps with PF < 1.05 or net <= 0).
+    """
+    is_paused, pause_reason = SCALP_LEARNER.is_symbol_paused(symbol)
+    if is_paused:
+        return (False, f"AUTO_PAUSED ({pause_reason})")
+
+    recs = [
+        r
+        for r in LEARNER.dna_recorder.records.values()
+        if r.get("closed")
+        and str(r.get("symbol", "")) == symbol
+        and str(r.get("trade_mode", "day")).lower() == "scalp"
+    ]
+    recs.sort(key=lambda r: float(r.get("closed_epoch") or r.get("entry_epoch") or 0.0))
+    if not recs:
+        return (False, "WAITING (0/20 Demo scalps · needs 20+ @ PF>=1.30)")
+
+    recent30 = recs[-30:]
+    recent15 = recs[-15:]
+    n30 = len(recent30)
+    pnls30 = [float(r.get("pnl_usd", 0.0) or 0.0) for r in recent30]
+    wins30 = sum(1 for p in pnls30 if p > 0.0)
+    gw30 = sum(p for p in pnls30 if p > 0.0)
+    gl30 = sum(abs(p) for p in pnls30 if p < 0.0)
+    net30 = sum(pnls30)
+    wr30 = wins30 / n30
+    pf30 = (gw30 / gl30) if gl30 > 0.0 else (9.99 if gw30 > 0.0 else 0.0)
+
+    pnls15 = [float(r.get("pnl_usd", 0.0) or 0.0) for r in recent15]
+    last3_losses = len(pnls15) >= 3 and all(p <= 0.0 for p in pnls15[-3:])
+    last2_losses = len(pnls15) >= 2 and all(p <= 0.0 for p in pnls15[-2:])
+
+    if last3_losses:
+        return (False, f"SCALP_COOLDOWN (3 consecutive losses · {wins30}W/{n30 - wins30}L)")
+
+    if len(pnls15) >= 15:
+        gw15 = sum(p for p in pnls15 if p > 0.0)
+        gl15 = sum(abs(p) for p in pnls15 if p < 0.0)
+        pf15 = (gw15 / gl15) if gl15 > 0.0 else (9.99 if gw15 > 0.0 else 0.0)
+        net15 = sum(pnls15)
+        if pf15 < 1.05 or net15 <= 0.0:
+            return (False, f"DEMO_ONLY (rolling 15: PF {pf15:.2f}, ${net15:+.2f} < 1.05)")
+
+    if n30 >= 20 and pf30 >= 1.30 and net30 > 0.0 and not last2_losses:
+        return (
+            True,
+            f"SCALP A-LIST READY ({wins30}W/{n30 - wins30}L, {wr30 * 100:.0f}% WR, PF {pf30:.2f}, +${net30:.2f})",
+        )
+
+    return (
+        False,
+        f"PROVING ({n30}/20 scalps · {wins30}W/{n30 - wins30}L · PF {pf30:.2f} · needs 20+ @ PF>=1.30)",
+    )
+
+
 def _build_scalp_leaderboard() -> list[dict[str, Any]]:
     """Build Owner-only isolated Scalp Lab leaderboard (100% separate from Day Trading)."""
     stats: dict[str, dict[str, Any]] = {}
@@ -5648,18 +5708,22 @@ def _build_scalp_leaderboard() -> list[dict[str, Any]]:
         gl = float(st["gross_loss"])
         pf = round((gw / gl) if gl > 0.0 else (9.99 if gw > 0.0 else 0.0), 2)
         paused, pause_reason = SCALP_LEARNER.is_symbol_paused(sym)
+        alist_ready, alist_reason = is_scalp_real_money_ready(sym)
         if paused:
             tier = "AUTO_PAUSED"
             tier_reason = pause_reason or "Auto-paused by ScalpAutoLearner"
-        elif tot >= 10 and pf >= 1.15 and net > 0.0:
-            tier = "SCALP_STAR"
-            tier_reason = f"Proven Demo Scalp ({w}W/{l}L · PF {pf:.2f} · +${net:.2f})"
+        elif alist_ready:
+            tier = "SCALP_A_LIST"
+            tier_reason = alist_reason
+        elif alist_reason.startswith("SCALP_COOLDOWN"):
+            tier = "SCALP_COOLDOWN"
+            tier_reason = alist_reason
         elif tot > 0:
             tier = "SCALP_TESTING"
-            tier_reason = f"Collecting Demo sample ({tot}/10 scalps · {w}W/{l}L)"
+            tier_reason = alist_reason
         else:
             tier = "WAITING"
-            tier_reason = "No closed scalps yet"
+            tier_reason = alist_reason
         board.append(
             {
                 "symbol": sym,
@@ -5670,12 +5734,13 @@ def _build_scalp_leaderboard() -> list[dict[str, Any]]:
                 "win_rate_pct": wr,
                 "profit_factor": pf,
                 "net_pnl_usd": net,
+                "scalp_alist_ready": alist_ready,
                 "tier": tier,
                 "tier_reason": tier_reason,
                 "paused": paused,
             }
         )
-    board.sort(key=lambda r: (r["total"] > 0, r["net_pnl_usd"], r["win_rate_pct"]), reverse=True)
+    board.sort(key=lambda r: (r["scalp_alist_ready"], r["total"] > 0, r["net_pnl_usd"], r["win_rate_pct"]), reverse=True)
     return board
 
 

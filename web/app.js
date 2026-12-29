@@ -2412,8 +2412,14 @@ async function init() {
         slbWrap.innerHTML = rows.length
           ? rows.map(r => {
             const net = Number(r.net_pnl_usd || 0);
-            const tierCls = r.tier === "SCALP_STAR" ? "long" : (r.tier === "AUTO_PAUSED" ? "short" : "status");
-            const tierLbl = r.tier === "SCALP_STAR" ? "SCALP STAR" : (r.tier === "AUTO_PAUSED" ? "AUTO-PAUSED" : (r.total > 0 ? "TESTING" : "WAITING"));
+            const tierCls = (r.tier === "SCALP_A_LIST" || r.tier === "SCALP_STAR")
+              ? "long"
+              : ((r.tier === "AUTO_PAUSED" || r.tier === "SCALP_COOLDOWN") ? "short" : "status");
+            const tierLbl = r.tier === "SCALP_A_LIST"
+              ? "🏆 SCALP A-LIST"
+              : (r.tier === "AUTO_PAUSED"
+                ? "AUTO-PAUSED"
+                : (r.tier === "SCALP_COOLDOWN" ? "COOLDOWN" : (r.total > 0 ? "PROVING" : "WAITING")));
             return `
               <div class="risk-row">
                 <div>
@@ -2500,8 +2506,14 @@ async function init() {
         slbWrap.innerHTML = rows.length
           ? rows.map(r => {
             const net = Number(r.net_pnl_usd || 0);
-            const tierCls = r.tier === "SCALP_STAR" ? "long" : (r.tier === "AUTO_PAUSED" ? "short" : "status");
-            const tierLbl = r.tier === "SCALP_STAR" ? "SCALP STAR" : (r.tier === "AUTO_PAUSED" ? "AUTO-PAUSED" : (r.total > 0 ? "TESTING" : "WAITING"));
+            const tierCls = (r.tier === "SCALP_A_LIST" || r.tier === "SCALP_STAR")
+              ? "long"
+              : ((r.tier === "AUTO_PAUSED" || r.tier === "SCALP_COOLDOWN") ? "short" : "status");
+            const tierLbl = r.tier === "SCALP_A_LIST"
+              ? "🏆 SCALP A-LIST"
+              : (r.tier === "AUTO_PAUSED"
+                ? "AUTO-PAUSED"
+                : (r.tier === "SCALP_COOLDOWN" ? "COOLDOWN" : (r.total > 0 ? "PROVING" : "WAITING")));
             return `
               <div class="risk-row">
                 <div>

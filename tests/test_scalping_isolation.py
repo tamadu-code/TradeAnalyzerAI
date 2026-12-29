@@ -409,4 +409,43 @@ def test_day_leaderboard_never_includes_scalp_trades(tmp_path: Path, monkeypatch
     assert scalp_lb["1HZ50V"]["net_pnl_usd"] == 12.50
 
 
+def test_scalp_alist_promotion_requires_20_trades_and_auto_demotes_on_3_losses(tmp_path: Path, monkeypatch) -> None:
+    import src.api.server as srv
+    from src.learning.scalp_autolearn import ScalpAutoLearner
+
+    dna = TradeDNARecorder(store_path=tmp_path / "dna_alist.json")
+    sl = ScalpAutoLearner(store_path=tmp_path / "sl_alist.json", min_trades_per_symbol=10)
+    monkeypatch.setattr(srv.LEARNER, "dna_recorder", dna)
+    monkeypatch.setattr(srv, "SCALP_LEARNER", sl)
+
+    # 1. Only 4 winning scalps must NOT promote (stricter than Day Trading's 4-trade fast-track)
+    for i in range(4):
+        cid = 410000 + i
+        dna.record_entry(cid, "1HZ100V", "LONG", 5.0, 10.0, ticket_role="SCALP_DEMO", trade_mode="scalp")
+        dna.finalize_closed_trades([{"contract_id": cid, "profit": 9.0, "buy_price": 5.0, "sell_time": 1700060000 + i}])
+    ok4, r4 = srv.is_scalp_real_money_ready("1HZ100V")
+    assert ok4 is False
+    assert "4/20" in r4
+
+    # 2. Reach 20 scalps (12W/8L -> PF = (12*9)/(8*5) = 2.70 >= 1.30, ending on win) -> PROMOTED
+    for i in range(4, 20):
+        cid = 410000 + i
+        is_win = (i % 2 == 1)  # ends on i=19 (win), total 12W/8L
+        dna.record_entry(cid, "1HZ100V", "LONG", 5.0, 10.0, ticket_role="SCALP_DEMO", trade_mode="scalp")
+        dna.finalize_closed_trades([{"contract_id": cid, "profit": 9.0 if is_win else -5.0, "buy_price": 5.0, "sell_time": 1700060000 + i}])
+    ok20, r20 = srv.is_scalp_real_money_ready("1HZ100V")
+    assert ok20 is True
+    assert "SCALP A-LIST READY" in r20
+
+    # 3. 3 consecutive scalp losses immediately auto-demote back to Demo
+    for i in range(20, 23):
+        cid = 410000 + i
+        dna.record_entry(cid, "1HZ100V", "LONG", 5.0, 10.0, ticket_role="SCALP_DEMO", trade_mode="scalp")
+        dna.finalize_closed_trades([{"contract_id": cid, "profit": -5.0, "buy_price": 5.0, "sell_time": 1700060000 + i}])
+    ok_cd, r_cd = srv.is_scalp_real_money_ready("1HZ100V")
+    assert ok_cd is False
+    assert "SCALP_COOLDOWN" in r_cd
+
+
+
 
