@@ -25,8 +25,9 @@ class ScalpConfig:
     symbols: tuple[str, ...] = SCALP_DEFAULT_SYMBOLS
     risk_per_trade_pct: float = 0.50
     max_open_per_symbol: int = 1
-    max_total_open: int = 0  # 0 = no total cap (1 open scalp per instrument allowed simultaneously)
-    symbol_cooldown_sec: float = 300.0
+    max_total_open: int = 2
+    max_daily_trades: int = 8
+    symbol_cooldown_sec: float = 1800.0  # 30-minute per-symbol cooldown (prevents rapid overtrading)
     daily_loss_lock_pct: float = 1.50
     max_consecutive_losses_symbol: int = 2
     max_consecutive_losses_global: int = 3
@@ -159,6 +160,7 @@ class ScalpCircuitBreaker:
         self.cfg = cfg or ScalpConfig()
         self._utc_day: str | None = None
         self.daily_realized_pnl_usd: float = 0.0
+        self.daily_trades_opened: int = 0
         self.daily_start_balance: float | None = None
         self.daily_locked: bool = False
         self.global_loss_streak: int = 0
@@ -172,6 +174,7 @@ class ScalpCircuitBreaker:
         if self._utc_day != day:
             self._utc_day = day
             self.daily_realized_pnl_usd = 0.0
+            self.daily_trades_opened = 0
             self.daily_locked = False
             self.global_loss_streak = 0
             self.symbol_loss_streak.clear()
@@ -181,7 +184,9 @@ class ScalpCircuitBreaker:
             self.daily_start_balance = float(balance)
 
     def record_trade_opened(self, symbol: str, now_ts: float) -> None:
+        self._roll_utc_day(now_ts)
         self.symbol_last_exec_ts[symbol] = float(now_ts)
+        self.daily_trades_opened += 1
 
     def record_trade_closed(
         self,
@@ -224,6 +229,8 @@ class ScalpCircuitBreaker:
             return (False, f"SYMBOL_NOT_IN_SCALP_WHITELIST ({symbol})")
         if self.daily_locked:
             return (False, f"SCALP_DAILY_LOSS_LOCK (${self.daily_realized_pnl_usd:+.2f})")
+        if self.cfg.max_daily_trades > 0 and self.daily_trades_opened >= self.cfg.max_daily_trades:
+            return (False, f"SCALP_DAILY_TRADE_CAP ({self.daily_trades_opened}/{self.cfg.max_daily_trades})")
         if now_ts < self.global_pause_until:
             rem = int((self.global_pause_until - now_ts) // 60) + 1
             return (False, f"SCALP_STREAK_COOLDOWN ({rem}m left)")
@@ -246,6 +253,8 @@ class ScalpCircuitBreaker:
         return {
             "enabled": self.cfg.enabled,
             "daily_realized_pnl_usd": round(self.daily_realized_pnl_usd, 2),
+            "daily_trades_opened": self.daily_trades_opened,
+            "max_daily_trades": self.cfg.max_daily_trades,
             "daily_locked": self.daily_locked,
             "global_loss_streak": self.global_loss_streak,
             "global_pause_remaining_sec": max(0, int(self.global_pause_until - now_ts)),

@@ -75,6 +75,7 @@ from src.live.executor import DerivDemoExecutor, select_multiplier_for_sl
 from src.live.news_shield import EconomicNewsShield
 from src.live.notifier import AlertNotifier, format_wat_timestamp, friendly_direction, friendly_symbol
 from src.live.scanner import LiveLSFScanner
+from src.engine.fx_strength import check_fx_strength_alignment, compute_fx_currency_strength
 from src.engine.news_scalping import FUNDAMENTAL_SCALP_SYMBOLS
 from src.engine.scalping import (
     SCALP_DEFAULT_SYMBOLS,
@@ -108,7 +109,7 @@ _PROFIT_LOCK_TASK: asyncio.Task[None] | None = None
 _LEARNING_LOCK = asyncio.Lock()
 _EXEC_SYMBOL_LOCKS: dict[str, asyncio.Lock] = {}
 _LAST_EXEC_TS: dict[str, float] = {}
-_EXEC_SYMBOL_COOLDOWN_SEC: float = 300.0
+_EXEC_SYMBOL_COOLDOWN_SEC: float = 3600.0  # 60-minute per-symbol Day-Trading cooldown (prevents overtrading)
 _LIVE_GUARDIANS: dict[str, RiskGuardian] = {}
 _LAST_ACCOUNT_BALANCES: dict[str, float] = {}
 _PROFIT_LOCK_PEAKS: dict[int, float] = {}
@@ -1126,6 +1127,15 @@ async def _auto_execute_demo_locked(
             if STATE.pending_signal:
                 STATE.pending_signal["status"] = f"SKIPPED ({news_reason})"
             logger.info("Signal skipped by Fundamental News Shield on %s: %s", sig.symbol, news_reason)
+            return
+
+        # BabyPips MarketMilk FX Currency Strength Gate (blocks choppy/counter-strength FX entries)
+        fx_strength_snap = compute_fx_currency_strength(SCANNERS)
+        fx_ok, fx_reason = check_fx_strength_alignment(sig.symbol, sig.direction, fx_strength_snap)
+        if not fx_ok:
+            if STATE.pending_signal:
+                STATE.pending_signal["status"] = f"SKIPPED ({fx_reason})"
+            logger.info("Signal skipped by FX Currency Strength Matrix on %s: %s", sig.symbol, fx_reason)
             return
 
         # Record cooldown timestamp before placing any trades so a second simultaneous signal cannot slip through
@@ -4793,6 +4803,7 @@ def get_scalp_status(request: Request) -> dict[str, Any]:
         "day_scorecard": LEARNER.dna_recorder.compute_mode_scorecard("day"),
         "scalp_leaderboard": _build_scalp_leaderboard(),
         "scalp_learning": SCALP_LEARNER.summary(),
+        "fx_currency_strength": compute_fx_currency_strength(SCANNERS),
         "strength_board": strength_board,
     }
 

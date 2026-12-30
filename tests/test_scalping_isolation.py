@@ -447,5 +447,57 @@ def test_scalp_alist_promotion_requires_20_trades_and_auto_demotes_on_3_losses(t
     assert "SCALP_COOLDOWN" in r_cd
 
 
+def test_candlestick_confirmation_fx_strength_and_daily_scalp_cap() -> None:
+    from types import SimpleNamespace
+    from src.engine.candlesticks import has_price_action_confirmation
+    from src.engine.fx_strength import check_fx_strength_alignment, compute_fx_currency_strength
+
+    # 1. Candlestick confirmation (Marubozu, Engulfing, Pinbar vs weak Doji)
+    prev_bear = Candle(epoch=100, open=102.0, high=102.5, low=99.8, close=100.0)
+    bull_eng = Candle(epoch=400, open=99.9, high=103.2, low=99.8, close=103.0)
+    ok_eng, name_eng = has_price_action_confirmation(prev_bear, bull_eng, Direction.LONG)
+    assert ok_eng is True
+    assert name_eng in ("BULLISH_MARUBOZU", "BULLISH_ENGULFING")
+
+    hammer = Candle(epoch=700, open=100.2, high=100.5, low=96.0, close=100.4)
+    ok_pin, name_pin = has_price_action_confirmation(prev_bear, hammer, Direction.LONG)
+    assert ok_pin is True
+    assert name_pin == "BULLISH_PINBAR"
+
+    weak_doji = Candle(epoch=1000, open=100.0, high=101.0, low=99.0, close=100.1)
+    ok_doji, _ = has_price_action_confirmation(prev_bear, weak_doji, Direction.LONG)
+    assert ok_doji is False
+
+    # 2. BabyPips MarketMilk FX Currency Strength Matrix (Strong USD vs Weak JPY)
+    def _mk_sc(h4: str, h1: str, rsi: float):
+        return SimpleNamespace(status=SimpleNamespace(warmed_up=True, h4_bias=h4, h1_bias=h1, m15_rsi=rsi))
+
+    fake_scanners = {
+        "frxEURUSD": _mk_sc("SHORT", "SHORT", 35.0),
+        "frxGBPUSD": _mk_sc("SHORT", "SHORT", 38.0),
+        "frxUSDJPY": _mk_sc("LONG", "LONG", 68.0),
+        "frxEURJPY": _mk_sc("LONG", "LONG", 60.0),
+    }
+    fx_snap = compute_fx_currency_strength(fake_scanners)
+    assert fx_snap["ready"] is True
+    assert fx_snap["strongest"] == "USD"
+    assert fx_snap["weakest"] == "JPY"
+    assert check_fx_strength_alignment("frxUSDJPY", Direction.LONG, fx_snap)[0] is True
+    assert check_fx_strength_alignment("frxUSDJPY", Direction.SHORT, fx_snap)[0] is False
+
+    # 3. Anti-Overtrading: Daily Max 8 Scalps & Max 2 Concurrent Scalps
+    cb = ScalpCircuitBreaker(cfg=ScalpConfig(enabled=True, symbols=SCALP_DEFAULT_SYMBOLS, max_total_open=2, max_daily_trades=8))
+    now = 1700100000.0
+    ok_cap, r_cap = cb.can_open("1HZ100V", [{"symbol": "R_50"}, {"symbol": "R_75"}], now, 1000.0)
+    assert ok_cap is False
+    assert "MAX_TOTAL_OPEN" in str(r_cap)
+    for i in range(8):
+        cb.record_trade_opened("1HZ100V", now + i * 2000)
+    ok_daily, r_daily = cb.can_open("R_50", [], now + 20000, 1000.0)
+    assert ok_daily is False
+    assert "DAILY_TRADE_CAP" in str(r_daily)
+
+
+
 
 

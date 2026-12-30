@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from src.config import TradeManagementConfig
+from src.engine.candlesticks import has_price_action_confirmation
 from src.engine.forex_strategies import H4CandleAggregator, IncrementalADX
 from src.engine.indicators import IncrementalATR, IncrementalEMA
 from src.models import Candle, Direction, TradeSignal
@@ -513,6 +514,7 @@ class MT5MeanReversionEngine:
         self._cur_day: str | None = None
         self._trades_today = 0
         self._pending_signal: TradeSignal | None = None
+        self._prev_retest_bar: Candle | None = None
 
     @property
     def h4_adx(self) -> float | None:
@@ -714,6 +716,7 @@ class MT5SuperTrendEngine:
         self._cur_day: str | None = None
         self._trades_today = 0
         self._pending_signal: TradeSignal | None = None
+        self._prev_retest_bar: Candle | None = None
 
     @property
     def h1_trend(self) -> Direction:
@@ -880,6 +883,7 @@ class MT5SqueezeMACDEngine:
         self._cur_day: str | None = None
         self._trades_today = 0
         self._pending_signal: TradeSignal | None = None
+        self._prev_retest_bar: Candle | None = None
 
     @property
     def h1_trend(self) -> Direction:
@@ -1110,6 +1114,7 @@ class MT5SuperTrendEngine:
         self._cur_day: str | None = None
         self._trades_today = 0
         self._pending_signal: TradeSignal | None = None
+        self._prev_retest_bar: Candle | None = None
 
     @property
     def h1_trend(self) -> Direction:
@@ -1283,6 +1288,7 @@ class MT5H4BreakoutRetestConfig:
     min_sl_atr: float = 0.50
     max_sl_atr: float = 4.50
     max_trades_per_day: int = 2
+    require_candle_confirm: bool = True  # Engulfing / Pinbar / Marubozu confirmation at retest zone
 
 
 class MT5H4BreakoutRetestEngine:
@@ -1325,6 +1331,7 @@ class MT5H4BreakoutRetestEngine:
         self._cur_day: str | None = None
         self._trades_today = 0
         self._pending_signal: TradeSignal | None = None
+        self._prev_retest_bar: Candle | None = None
 
     @property
     def h4_trend(self) -> Direction:
@@ -1379,6 +1386,8 @@ class MT5H4BreakoutRetestEngine:
         return False
 
     def _check_retest_candle(self, bar: Candle, bar_close_ep: int, local_atr: float, tf_name: str) -> None:
+        prev_bar = self._prev_retest_bar
+        self._prev_retest_bar = bar
         if not self.pending_retests or local_atr <= 0.0:
             return
         dt = datetime.fromtimestamp(bar_close_ep, tz=timezone.utc)
@@ -1426,7 +1435,12 @@ class MT5H4BreakoutRetestEngine:
                 touched = bar.low <= lvl + tol and bar.low >= lvl - max_pierce
                 lower_wick = min(bar.open, bar.close) - bar.low
                 rejected = bar.close > lvl and (bar.is_bullish or lower_wick >= max(bar.body, 1e-9))
-                if touched and rejected:
+                pa_ok, pa_name = (
+                    has_price_action_confirmation(prev_bar, bar, Direction.LONG)
+                    if self.cfg.require_candle_confirm
+                    else (True, None)
+                )
+                if touched and rejected and pa_ok:
                     entry = bar.close
                     sl = min(bar.low, lvl) - self.cfg.sl_buffer_atr * local_atr
                     sl_dist = entry - sl
@@ -1452,7 +1466,12 @@ class MT5H4BreakoutRetestEngine:
                 touched = bar.high >= lvl - tol and bar.high <= lvl + max_pierce
                 upper_wick = bar.high - max(bar.open, bar.close)
                 rejected = bar.close < lvl and (bar.is_bearish or upper_wick >= max(bar.body, 1e-9))
-                if touched and rejected:
+                pa_ok, pa_name = (
+                    has_price_action_confirmation(prev_bar, bar, Direction.SHORT)
+                    if self.cfg.require_candle_confirm
+                    else (True, None)
+                )
+                if touched and rejected and pa_ok:
                     entry = bar.close
                     sl = max(bar.high, lvl) + self.cfg.sl_buffer_atr * local_atr
                     sl_dist = sl - entry
@@ -1700,7 +1719,12 @@ class MT5H4BreakoutRetestEngine:
                 touched = bar.low <= lvl + tol and bar.low >= lvl - max_pierce
                 lower_wick = min(bar.open, bar.close) - bar.low
                 rejected = bar.close > lvl and (bar.is_bullish or lower_wick >= max(bar.body, 1e-9))
-                if touched and rejected:
+                pa_ok, pa_name = (
+                    has_price_action_confirmation(prev_bar, bar, Direction.LONG)
+                    if self.cfg.require_candle_confirm
+                    else (True, None)
+                )
+                if touched and rejected and pa_ok:
                     entry = bar.close
                     sl = min(bar.low, lvl) - self.cfg.sl_buffer_atr * local_atr
                     sl_dist = entry - sl
@@ -1727,7 +1751,12 @@ class MT5H4BreakoutRetestEngine:
                 touched = bar.high >= lvl - tol and bar.high <= lvl + max_pierce
                 upper_wick = bar.high - max(bar.open, bar.close)
                 rejected = bar.close < lvl and (bar.is_bearish or upper_wick >= max(bar.body, 1e-9))
-                if touched and rejected:
+                pa_ok, pa_name = (
+                    has_price_action_confirmation(prev_bar, bar, Direction.SHORT)
+                    if self.cfg.require_candle_confirm
+                    else (True, None)
+                )
+                if touched and rejected and pa_ok:
                     entry = bar.close
                     sl = max(bar.high, lvl) + self.cfg.sl_buffer_atr * local_atr
                     sl_dist = sl - entry
