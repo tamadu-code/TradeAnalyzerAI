@@ -59,17 +59,23 @@ def compute_scalp_trailing_floor_r(
     arm_r: float = 1.35,
     lock_r: float = 0.90,
 ) -> float | None:
-    """Backtest-validated Late-Stage Peak-Trailing Ratchet for M5 synthetic scalps.
+    """Multi-tier Peak-Trailing Ratchet for M5 synthetic scalps.
 
     Supports per-symbol auto-learned `(arm_r, lock_r)` from `ScalpAutoLearner`:
     - Peak >= arm_r + 0.30R -> Tight trail at peak - 0.25R (lets strong bursts run!)
-    - Peak >= arm_r -> Lock `lock_r` (captures high profit even if price reverses short of 2.0R TP)
+    - Peak >= arm_r         -> Lock `lock_r` (default +0.90R after +1.35R peak)
+    - Peak >= 0.85R         -> Lock +0.40R (banks solid green win on near-100% reversals)
+    - Peak >= 0.50R         -> Lock +0.10R (early Break-Even+ so +50% trades never flip to losses)
     """
     runner_r = round(float(arm_r) + 0.30, 3)
     if peak_r >= runner_r:
         return round(peak_r - 0.25, 3)
     if peak_r >= float(arm_r):
         return round(float(lock_r), 3)
+    if peak_r >= 0.85:
+        return 0.40
+    if peak_r >= 0.50:
+        return 0.10
     return None
 
 
@@ -244,6 +250,15 @@ class ScalpCircuitBreaker:
         same_sym = sum(1 for t in open_scalp_trades if str(t.get("symbol", "")) == symbol)
         if same_sym >= self.cfg.max_open_per_symbol:
             return (False, f"SCALP_MAX_OPEN_PER_SYMBOL ({symbol})")
+        # FX currency correlation guard: never open two correlated Forex scalps sharing a currency (e.g. USD)
+        if symbol.startswith("frx") and len(symbol) >= 9:
+            sym_ccys = {symbol[3:6].upper(), symbol[6:9].upper()}
+            for t in open_scalp_trades:
+                osym = str(t.get("symbol", ""))
+                if osym.startswith("frx") and len(osym) >= 9:
+                    overlap = sym_ccys & {osym[3:6].upper(), osym[6:9].upper()}
+                    if overlap:
+                        return (False, f"SCALP_FX_CORRELATION_CAP ({'/'.join(sorted(overlap))} already open)")
         if self.cfg.max_total_open > 0 and len(open_scalp_trades) >= self.cfg.max_total_open:
             return (False, f"SCALP_MAX_TOTAL_OPEN ({self.cfg.max_total_open})")
         return (True, None)

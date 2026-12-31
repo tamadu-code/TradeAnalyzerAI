@@ -1952,6 +1952,14 @@ function _watYmd(ep) {
 
 function renderClosedHistoryList() {
   const allClosed = latestClosedTrades || [];
+  const dayTotal = allClosed.filter(t => String(t.trade_mode || "day").toLowerCase() !== "scalp").length;
+  const scalpTotal = allClosed.length - dayTotal;
+  document.querySelectorAll("#histModeFilterBar [data-hmode]").forEach(btn => {
+    const m = btn.dataset.hmode;
+    if (m === "all") btn.textContent = `All (${allClosed.length})`;
+    else if (m === "day") btn.textContent = `Day Trades (${dayTotal})`;
+    else if (m === "scalp") btn.textContent = `⚡ Scalp Lab (${scalpTotal})`;
+  });
   const nowSec = Math.floor(Date.now() / 1000);
   const curMonthWat = _watYmd(nowSec).slice(0, 7);
 

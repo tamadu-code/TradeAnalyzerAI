@@ -62,9 +62,13 @@ fun HistoryScreen(
 ) {
     val c = LocalBrandColors.current
     val allDeals = state.closedTrades
+    var modeFilter by remember { mutableStateOf("all") }
     var rangeFilter by remember { mutableStateOf("recent20") }
     var outcomeFilter by remember { mutableStateOf("all") }
     var selectedMonth by remember { mutableStateOf<String?>(null) }
+
+    val dayCount = remember(allDeals) { allDeals.count { !it.tradeMode.equals("scalp", ignoreCase = true) } }
+    val scalpCount = remember(allDeals) { allDeals.count { it.tradeMode.equals("scalp", ignoreCase = true) } }
 
     val watTz = remember { java.util.TimeZone.getTimeZone("Africa/Lagos") }
     val monthFmt = remember {
@@ -82,8 +86,11 @@ fun HistoryScreen(
     }
 
     val nowSec = System.currentTimeMillis() / 1000L
-    val deals = remember(allDeals, rangeFilter, outcomeFilter, selectedMonth) {
+    val deals = remember(allDeals, modeFilter, rangeFilter, outcomeFilter, selectedMonth) {
         val base = allDeals.filter { d ->
+            val isScalp = d.tradeMode.equals("scalp", ignoreCase = true)
+            if (modeFilter == "day" && isScalp) return@filter false
+            if (modeFilter == "scalp" && !isScalp) return@filter false
             val outcomeOk = when (outcomeFilter) {
                 "win" -> d.profit >= 0.0
                 "loss" -> d.profit < 0.0
@@ -159,7 +166,7 @@ fun HistoryScreen(
                 HorizontalDivider(color = c.border, thickness = 1.dp)
             }
 
-            // 1b. Clean 3-Month / Date / Month / Win-Loss Filter Bar
+            // 1b. Clean Engine (All / Day / Scalp) + 3-Month / Date / Month / Win-Loss Filter Bar
             item {
                 Column(
                     modifier = Modifier
@@ -168,6 +175,32 @@ fun HistoryScreen(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            "all" to "All (${allDeals.size})",
+                            "day" to "Day ($dayCount)",
+                            "scalp" to "⚡ Scalp ($scalpCount)",
+                        ).forEach { (key, lbl) ->
+                            val active = modeFilter == key
+                            Surface(
+                                color = if (active) c.mt5Blue else c.bg,
+                                shape = RoundedCornerShape(4.dp),
+                                border = BorderStroke(1.dp, if (active) c.mt5Blue else c.border),
+                                modifier = Modifier.clickable { modeFilter = key },
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    color = if (active) Color.White else c.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),

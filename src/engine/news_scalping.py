@@ -154,15 +154,20 @@ class FundamentalNewsScalpEngine:
         ev_ep = int(ev.get("epoch") or 0)
         if ev_ep <= 0:
             return None
+        # Cap to at most 1 scalp entry per high-impact news release
+        if self._last_signal_event_epoch == ev_ep:
+            return None
 
         # Locate pre-news anchor candle (last M5 bar closing at or before release epoch)
         anchor: Candle | None = None
-        for b in reversed(self._recent_m5):
+        post_bars: list[Candle] = []
+        for b in self._recent_m5:
             b_ce = b.close_epoch if b.close_epoch is not None else b.epoch + 300
             if b_ce <= ev_ep:
                 anchor = b
-                break
-        if anchor is None:
+            else:
+                post_bars.append(b)
+        if anchor is None or not post_bars:
             return None
 
         displacement = candle.close - anchor.close
@@ -170,6 +175,24 @@ class FundamentalNewsScalpEngine:
         impulse_dir = Direction.LONG if displacement > 0 else (Direction.SHORT if displacement < 0 else Direction.NEUTRAL)
         if impulse_dir == Direction.NEUTRAL:
             return None
+
+        # Anti-fading-spike guard: reject entries when price has already reversed >45% off the post-news extreme
+        # or when the trigger candle itself shows a 60%+ rejection wick against the impulse.
+        c_rng = float(candle.high) - float(candle.low)
+        if impulse_dir == Direction.LONG:
+            peak_high = max(float(b.high) for b in post_bars)
+            spike_rng = peak_high - float(anchor.close)
+            if spike_rng > 0.0 and (peak_high - float(candle.close)) > 0.45 * spike_rng:
+                return None
+            if c_rng > 0.0 and (float(candle.high) - max(float(candle.open), float(candle.close))) / c_rng >= 0.60:
+                return None
+        else:
+            trough_low = min(float(b.low) for b in post_bars)
+            spike_rng = float(anchor.close) - trough_low
+            if spike_rng > 0.0 and (float(candle.close) - trough_low) > 0.45 * spike_rng:
+                return None
+            if c_rng > 0.0 and (min(float(candle.open), float(candle.close)) - float(candle.low)) / c_rng >= 0.60:
+                return None
 
         ev_title = str(ev.get("title") or "High-Impact News")
         ev_ccy = str(ev.get("currency") or "")
@@ -219,6 +242,7 @@ class FundamentalNewsScalpEngine:
             tp1 = candle.close - sl_dist
             tp2 = candle.close - (self.cfg.tp_r * sl_dist)
 
+        self._last_signal_event_epoch = ev_ep
         ts = candle.close_epoch if candle.close_epoch is not None else candle.epoch + 300
         return TradeSignal(
             symbol=self.symbol,

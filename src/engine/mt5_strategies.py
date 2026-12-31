@@ -1674,6 +1674,8 @@ class MT5H4BreakoutRetestEngine:
             self._fast_pending = self._fast_pending[-4:]
 
     def _check_fast_retest(self, bar: Candle, bar_close_ep: int, local_atr: float, tf_name: str) -> None:
+        prev_bar = self._prev_retest_bar
+        self._prev_retest_bar = bar
         if not self._fast_pending or local_atr <= 0.0:
             return
         dt = datetime.fromtimestamp(bar_close_ep, tz=timezone.utc)

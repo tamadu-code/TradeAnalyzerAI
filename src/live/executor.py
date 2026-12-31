@@ -496,11 +496,21 @@ class DerivDemoExecutor:
                             logger.warning("Deriv `proposal_open_contract` rate-limited for #%s", cid)
                             still_open_stubs.append(c)
                             continue
+                        # Non-rate-limit error (e.g. contract no longer exists / already settled) -> drop ghost
+                        logger.warning("Deriv `proposal_open_contract` error for #%s: %s", cid, err_msg)
+                        detected_close = True
+                        continue
                     detail = poc.get("proposal_open_contract", {}) or {}
 
-                # Detect immediately if Deriv closed the trade via SL/TP since last `portfolio` sync
+                # Detect immediately if Deriv closed, expired, or settled the trade via SL/TP since last `portfolio` sync
                 status_str = str(detail.get("status", "")).lower()
-                if bool(detail.get("is_sold")) or status_str in ("won", "lost", "sold"):
+                if (
+                    bool(detail.get("is_sold"))
+                    or bool(detail.get("is_expired"))
+                    or bool(detail.get("is_settleable"))
+                    or int(detail.get("sell_time") or 0) > 0
+                    or status_str in ("won", "lost", "sold", "cancelled")
+                ):
                     detected_close = True
                     continue
 
@@ -540,8 +550,9 @@ class DerivDemoExecutor:
                 or (now - self._last_profit_table_ts) >= min_pt_ttl
             )
             if need_pt and now >= self._profit_table_backoff_until:
+                fetch_limit = max(200, min(500, int(limit or 200)))
                 pt_resp = await self._rpc(
-                    {"profit_table": 1, "description": 1, "limit": limit, "sort": "DESC"}
+                    {"profit_table": 1, "description": 1, "limit": fetch_limit, "sort": "DESC"}
                 )
                 if "error" in pt_resp:
                     msg = str(pt_resp["error"].get("message", "Unknown profit_table error"))

@@ -413,8 +413,35 @@ class LiveLSFScanner:
         score_pct = int(round((agree / total) * 100)) if total > 0 else 50
         rsi = ind.get("rsi")
 
-        # Mean-reversion intentionally buys oversold / sells overbought -> record score, never block
+        # Mean-reversion intentionally buys oversold / sells overbought -> skip trend/RSI gates,
+        # but STILL guard against extreme 65%+ rejection/exhaustion wicks right against entry.
         if self.strategy == "mt5_mean_reversion":
+            if self._recent_m5:
+                last_c = self._recent_m5[-1]
+                c_rng = float(last_c.high) - float(last_c.low)
+                if c_rng > 0.0:
+                    upper_wick_pct = (float(last_c.high) - max(float(last_c.open), float(last_c.close))) / c_rng
+                    lower_wick_pct = (min(float(last_c.open), float(last_c.close)) - float(last_c.low)) / c_rng
+                    if dir_u == "LONG" and upper_wick_pct >= 0.65:
+                        return {
+                            "allow_trade": False,
+                            "score_pct": score_pct,
+                            "agree_count": agree,
+                            "total_checks": total,
+                            "verdict": ind["verdict"],
+                            "block_reason": f"EXHAUSTION_UPPER_WICK ({upper_wick_pct * 100:.0f}% rejection wick)",
+                            "details": ind["signals"],
+                        }
+                    if dir_u == "SHORT" and lower_wick_pct >= 0.65:
+                        return {
+                            "allow_trade": False,
+                            "score_pct": score_pct,
+                            "agree_count": agree,
+                            "total_checks": total,
+                            "verdict": ind["verdict"],
+                            "block_reason": f"EXHAUSTION_LOWER_WICK ({lower_wick_pct * 100:.0f}% rejection wick)",
+                            "details": ind["signals"],
+                        }
             return {
                 "allow_trade": True,
                 "score_pct": score_pct,
@@ -550,7 +577,8 @@ class LiveLSFScanner:
                         "details": ind["signals"],
                     }
 
-        # 2. Hard counter-indicator filter: block whenever a majority (3+ of 5) of live chart indicators oppose the trade
+        # 2. Hard counter-indicator & majority-agreement filter:
+        # Block whenever 3+ indicators oppose OR fewer than 3 of 4+ indicators agree (cuts choppy/weak entries)
         if total >= 4 and oppose >= 3:
             return {
                 "allow_trade": False,
@@ -559,6 +587,16 @@ class LiveLSFScanner:
                 "total_checks": total,
                 "verdict": ind["verdict"],
                 "block_reason": f"INDICATOR_CONFLUENCE_OPPOSED ({oppose}/{total} opposed · {ind['verdict']})",
+                "details": ind["signals"],
+            }
+        if total >= 4 and agree < 3:
+            return {
+                "allow_trade": False,
+                "score_pct": score_pct,
+                "agree_count": agree,
+                "total_checks": total,
+                "verdict": ind["verdict"],
+                "block_reason": f"INDICATOR_CONFLUENCE_WEAK ({agree}/{total} agree · {ind['verdict']})",
                 "details": ind["signals"],
             }
 

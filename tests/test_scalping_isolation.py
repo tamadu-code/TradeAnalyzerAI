@@ -59,7 +59,9 @@ def test_strength_evaluator_identifies_strong_trend_and_excludes_boom_crash() ->
 
 
 def test_scalp_late_stage_ratchet_and_optional_invalidation_cut() -> None:
-    assert compute_scalp_trailing_floor_r(1.10) is None
+    assert compute_scalp_trailing_floor_r(0.45) is None
+    assert compute_scalp_trailing_floor_r(0.55) == 0.10
+    assert compute_scalp_trailing_floor_r(1.10) == 0.40
     assert compute_scalp_trailing_floor_r(1.35) == 0.90
     assert compute_scalp_trailing_floor_r(1.75) == 1.50
 
@@ -496,6 +498,57 @@ def test_candlestick_confirmation_fx_strength_and_daily_scalp_cap() -> None:
     ok_daily, r_daily = cb.can_open("R_50", [], now + 20000, 1000.0)
     assert ok_daily is False
     assert "DAILY_TRADE_CAP" in str(r_daily)
+
+
+def test_fx_scalp_correlation_guard_and_day_late_ratchet() -> None:
+    from src.api.server import (
+        _has_correlated_fx_scalp,
+        compute_trailing_floor_r,
+        evaluate_time_decay_harvest,
+        should_close_failing_momentum,
+    )
+
+    # 1. FX Scalp USD-Correlation Guard blocks simultaneous EURUSD LONG + GBPUSD LONG
+    open_eur_long = [{"symbol": "frxEURUSD", "contract_type": "MULTUP"}]
+    blocked, reason = _has_correlated_fx_scalp("frxGBPUSD", "LONG", open_eur_long)
+    assert blocked is True
+    assert "USD_SHORT" in str(reason)
+
+    # USDJPY SHORT is also USD_SHORT -> blocked while EURUSD LONG is open
+    blocked_jpy, _ = _has_correlated_fx_scalp("frxUSDJPY", "SHORT", open_eur_long)
+    assert blocked_jpy is True
+
+    # Opposite USD direction (GBPUSD SHORT = USD_LONG) is NOT correlated -> allowed
+    blocked_opp, _ = _has_correlated_fx_scalp("frxGBPUSD", "SHORT", open_eur_long)
+    assert blocked_opp is False
+
+    # Recent in-memory open (before Deriv portfolio cache refreshes) ALSO blocks simultaneous correlated entry
+    blocked_recent, _ = _has_correlated_fx_scalp(
+        "frxGBPUSD", "LONG", [], recent_opens={"frxEURUSD": ("LONG", 1000.0)}, now_ts=1005.0
+    )
+    assert blocked_recent is True
+
+    # Pure synthetics are never blocked by FX correlation guard
+    blocked_syn, _ = _has_correlated_fx_scalp("R_50", "LONG", open_eur_long)
+    assert blocked_syn is False
+
+    # 2. Day-Trading Late-Stage Ratchet lets swing-day trades breathe until +1.35R
+    assert compute_trailing_floor_r(0.55, target_rr=2.0) is None
+    assert compute_trailing_floor_r(1.10, target_rr=2.0) is None
+    assert compute_trailing_floor_r(1.35, target_rr=2.0) == 0.85
+    assert compute_trailing_floor_r(1.75, target_rr=2.0) == 1.45
+
+    # 3. Ultra-Stale Harvester no longer chops 5h/8h/10h H4 swing-day winners
+    assert evaluate_time_decay_harvest(5.2 * 3600, 0.55, 0.75) == (False, None, "")
+    assert evaluate_time_decay_harvest(10.0 * 3600, 0.49, 0.60) == (False, None, "")
+    assert evaluate_time_decay_harvest(25.0 * 3600, 0.85, 0.90)[0] is True
+    assert evaluate_time_decay_harvest(37.0 * 3600, 0.30, 0.40)[0] is True
+
+    # 4. Momentum Guard waits until +1.20R+ peak (no +0.20R crumb exits)
+    bear_ind = {"total_votes": 5, "bear_votes": 4, "bull_votes": 1, "supertrend": "DOWN"}
+    assert should_close_failing_momentum(0.45, 0.75, "LONG", bear_ind)[0] is False
+    assert should_close_failing_momentum(0.85, 1.30, "LONG", bear_ind)[0] is True
+
 
 
 
