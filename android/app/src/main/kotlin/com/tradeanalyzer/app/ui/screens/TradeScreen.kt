@@ -85,12 +85,18 @@ fun TradeScreen(
         isOwner = isOwner,
         targetRr = user?.targetRr ?: 2.0,
     )
-    val openPnl = state.openTrades.sumOf { it.profit }
+    val isScalpWs = isOwner && state.workspaceMode.equals("scalp", ignoreCase = true)
+    val wsOpenTrades = state.openTrades.filter {
+        val m = it.tradeMode.equals("scalp", ignoreCase = true)
+        if (isScalpWs) m else !m
+    }
+    val totalOpenPnl = state.openTrades.sumOf { it.profit }
+    val openPnl = wsOpenTrades.sumOf { it.profit }
     // Deriv Multiplier accounts deduct open stakes (`buyPrice`) from cash Balance upfront,
     // so true total account Equity = Cash Balance + Locked Open Stakes + Floating P/L.
     val isPracticeWallet = acc.accountId == "PRACTICE-10K"
     val lockedStake = if (isPracticeWallet) 0.0 else state.openTrades.sumOf { it.buyPrice }
-    val liveEquity = acc.balance + lockedStake + openPnl
+    val liveEquity = acc.balance + lockedStake + totalOpenPnl
     val pnlColor = if (openPnl >= 0) c.mt5Blue else c.mt5Red
 
     Column(
@@ -405,7 +411,7 @@ fun TradeScreen(
             // 5. Positions Section Header
             item {
                 Mt5SectionBar(
-                    title = "Positions (${state.openTrades.size})",
+                    title = "Positions (${wsOpenTrades.size})",
                     trailing = {
                         Mt5TagPill(
                             text = if (isPaused) "PAUSED" else "SCANNING",
@@ -416,7 +422,7 @@ fun TradeScreen(
             }
 
             // 6. Edge-to-Edge MT5 Open Position Rows
-            if (state.openTrades.isEmpty()) {
+            if (wsOpenTrades.isEmpty()) {
                 item {
                     Column(
                         modifier = Modifier
@@ -445,7 +451,7 @@ fun TradeScreen(
                     HorizontalDivider(color = c.border, thickness = 1.dp)
                 }
             } else {
-                items(state.openTrades, key = { it.contractId }) { trade ->
+                items(wsOpenTrades, key = { it.contractId }) { trade ->
                     Mt5OpenPositionRow(
                         trade = trade,
                         isOwner = isOwner,

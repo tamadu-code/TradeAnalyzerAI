@@ -52,8 +52,16 @@ let lastWebAutoStratKey = "";
 let currentUser = null;
 let currentThemePref = "auto";
 let ownerViewMode = _lsGet("tta_owner_view_mode", ""); // Persisted per device (Demo / Real) until manually switched
-let openModeFilter = "all"; // "all" | "day" | "scalp"
-let histModeFilter = "all"; // "all" | "day" | "scalp"
+let activeWorkspace = _lsGet("tta_workspace_mode", "day") === "scalp" ? "scalp" : "day"; // "day" | "scalp"
+let histSubFilter = "all"; // Day: "all" | "synthetic" | "forex"; Scalp: "all" | "synthetic" | "fx_tech" | "fx_news"
+const SCALP_WORKSPACE_SYMBOLS = new Set([
+  "1HZ100V", "1HZ75V", "1HZ50V", "1HZ25V", "R_100", "R_75", "R_50", "R_25", "R_10",
+  "frxXAUUSD", "frxEURUSD", "frxGBPUSD", "frxUSDJPY",
+]);
+const workspaceChartState = {
+  day: { symbol: null, tf: null },
+  scalp: { symbol: "R_50", tf: "M5" },
+};
 let newsImpactFilter = "all"; // "all" | "high" | "medium" | "low"
 let latestScalpStatus = null;
 let histRangeFilter = "recent20";
@@ -70,7 +78,12 @@ function updateOwnerViewButtons() {
   const bar = document.getElementById("ownerViewSwitchBar");
   const isOwner = Boolean(currentUser && currentUser.role === "owner");
   if (bar) bar.style.display = isOwner ? "flex" : "none";
-  if (!isOwner) return;
+  const wsSwitch = document.getElementById("workspaceModeSwitch");
+  if (wsSwitch) wsSwitch.style.display = isOwner ? "inline-flex" : "none";
+  if (!isOwner) {
+    if (activeWorkspace !== "day") setWorkspaceMode("day", { persist: false, silent: true });
+    return;
+  }
   const eff = ownerViewMode || ((latestState && latestState.trading_account_mode) || "demo");
   const isRealView = eff === "real";
   const dot = document.getElementById("ownerViewDot");
@@ -79,7 +92,9 @@ function updateOwnerViewButtons() {
   const btn = document.getElementById("btnToggleOwnerView");
   if (dot) dot.className = `active-acc-dot ${isRealView ? "real" : "demo"}`;
   if (lbl) lbl.textContent = isRealView ? "Viewing: Real Money Account" : "Viewing: Demo Lab Account";
-  if (sub) sub.textContent = isRealView ? "Live account · A-List winners (55%+ WR)" : "Practice account · All 18 markets";
+  if (sub) sub.textContent = isRealView
+    ? (activeWorkspace === "scalp" ? "Live account · Real Scalp A-List" : "Live account · Day A-List winners (55%+ WR)")
+    : (activeWorkspace === "scalp" ? "Practice account · 9 Synthetics + 4 Always-On FX" : "Practice account · All active Day markets");
   if (btn) {
     btn.textContent = isRealView ? "Switch View to Demo Lab \u21C4" : "Switch View to Real Money \u21C4";
     btn.className = `pill active-acc-toggle${isRealView ? "" : " danger"}`;
@@ -395,7 +410,11 @@ function renderQuotesList() {
   const container = document.getElementById("quotesList");
   if (!container) return;
 
-  const activeCatalog = QUOTES_CATALOG.filter(item => !isSymbolHiddenForView(item.symbol));
+  const isScalpWs = activeWorkspace === "scalp";
+  const activeCatalog = QUOTES_CATALOG.filter(item => {
+    if (isScalpWs) return SCALP_WORKSPACE_SYMBOLS.has(item.symbol);
+    return !isSymbolHiddenForView(item.symbol);
+  });
   const fxWeekend = isForexWeekendNow();
   const isPaused = currentUser && currentUser.role === "friend"
     ? !currentUser.active
@@ -404,28 +423,50 @@ function renderQuotesList() {
   const statusLine = document.getElementById("quotesBotLine");
   if (dot) dot.classList.toggle("paused", isPaused);
   if (statusLine) {
-    const modeLabel = (latestState && latestState.execution_mode === "1-Tap Approval")
-      ? "Ask Me First"
-      : "Auto-Trade ON";
-    const isAList = isRealMoneyAListView();
-    statusLine.textContent = isPaused
-      ? "PAUSED — No new trades will be placed"
-      : (isAList
-        ? `${modeLabel} · Real Money A-List (${activeCatalog.length} proven markets)`
-        : `${modeLabel} · Scanning ${activeCatalog.length} active markets 24/7`);
+    if (isScalpWs) {
+      const scOn = Boolean(latestScalpStatus && latestScalpStatus.enabled);
+      const fxOn = latestScalpStatus ? Boolean(latestScalpStatus.fx_scalping_enabled) : true;
+      statusLine.textContent = isPaused
+        ? "PAUSED — Emergency stop active"
+        : (scOn
+          ? `Scalp ON · ${activeCatalog.length} markets (9 Synthetics${fxOn ? " + 4 Always-On FX" : ""})`
+          : `Scalp OFF · Watching ${activeCatalog.length} scalp markets`);
+    } else {
+      const modeLabel = (latestState && latestState.execution_mode === "1-Tap Approval")
+        ? "Ask Me First"
+        : "Auto-Trade ON";
+      const isAList = isRealMoneyAListView();
+      statusLine.textContent = isPaused
+        ? "PAUSED — No new trades will be placed"
+        : (isAList
+          ? `${modeLabel} · Real Money A-List (${activeCatalog.length} proven markets)`
+          : `${modeLabel} · Scanning ${activeCatalog.length} Day markets 24/7`);
+    }
+  }
+
+  const strengthBySym = {};
+  if (isScalpWs && latestScalpStatus && Array.isArray(latestScalpStatus.strength_board)) {
+    latestScalpStatus.strength_board.forEach(s => { strengthBySym[s.symbol] = s; });
   }
 
   container.innerHTML = activeCatalog.map(item => {
     const sc = latestScanners[item.symbol];
+    const sb = strengthBySym[item.symbol];
     const price = sc && sc.last_price != null ? Number(sc.last_price) : lastPrices[item.symbol];
     const isFxClosed = item.symbol.startsWith("frx") && fxWeekend && price == null;
     const halfSpread = item.spread / 2;
     const bid = price != null ? price - halfSpread : null;
     const ask = price != null ? price + halfSpread : null;
-    const bias = (sc && sc.h1_bias) ? sc.h1_bias : "NEUTRAL";
+    const bias = isScalpWs && sb && sb.direction
+      ? sb.direction
+      : ((sc && sc.h1_bias) ? sc.h1_bias : "NEUTRAL");
     const colorCls = bias === "SHORT" ? "mt5-neg" : "mt5-pos";
     const biasText = isFxClosed ? "Weekend" : (bias === "LONG" ? "Up Trend" : (bias === "SHORT" ? "Down Trend" : "Sideways"));
-    const zones = isFxClosed ? "Closed" : (sc && sc.active_m15_pools != null ? `${sc.active_m15_pools} zones` : "Live");
+    const zones = isFxClosed
+      ? "Closed"
+      : (isScalpWs
+        ? (sb ? `Score ${sb.score ?? 0}${sb.scalp_ready ? " · READY" : ""}` : "M5 Scalp")
+        : (sc && sc.active_m15_pools != null ? `${sc.active_m15_pools} zones` : "Live"));
     const activeCls = item.symbol === currentSymbol ? " selected" : "";
 
     const priceCols = isFxClosed
@@ -1871,20 +1912,24 @@ async function loadDerivTrades(forceRefresh = false) {
       }
     }
 
-    document.getElementById("openCount").textContent = open.length;
-    document.getElementById("closedCount").textContent = closed.length;
-    const navBadge = document.getElementById("navOpenBadge");
-    if (navBadge) navBadge.textContent = open.length;
-
     const openList = document.getElementById("openTradesList");
     const isOwnerUser = !currentUser || currentUser.role === "owner";
     const isProUser = isOwnerUser || Boolean(currentUser && currentUser.is_pro);
     const filteredOpen = open.filter(t => {
       const m = String(t.trade_mode || "day").toLowerCase();
-      if (openModeFilter === "day" && m === "scalp") return false;
-      if (openModeFilter === "scalp" && m !== "scalp") return false;
-      return true;
+      if (activeWorkspace === "scalp") return m === "scalp";
+      return m !== "scalp";
     });
+    const wsClosedCount = closed.filter(t => {
+      const m = String(t.trade_mode || "day").toLowerCase();
+      return activeWorkspace === "scalp" ? m === "scalp" : m !== "scalp";
+    }).length;
+    document.getElementById("openCount").textContent = filteredOpen.length;
+    document.getElementById("closedCount").textContent = wsClosedCount;
+    const navBadge = document.getElementById("navOpenBadge");
+    if (navBadge) navBadge.textContent = filteredOpen.length;
+    const openWsTag = document.getElementById("openWsTag");
+    if (openWsTag) openWsTag.textContent = activeWorkspace === "scalp" ? "Scalp" : "Day";
     openList.innerHTML = filteredOpen.length
       ? filteredOpen.map(t => {
         const pnlCls = t.profit >= 0 ? "mt5-pos" : "mt5-neg";
@@ -1964,23 +2009,74 @@ function _watYmd(ep) {
   return `${y}-${m}-${day}`;
 }
 
+function _tradeScalpKind(t) {
+  if (t.scalp_kind) return String(t.scalp_kind).toLowerCase();
+  const sym = String(t.symbol || "");
+  return sym.startsWith("frx") ? "fx_tech" : "synthetic";
+}
+
+function renderHistorySubFilterBar(wsClosed) {
+  const bar = document.getElementById("histSubFilterBar");
+  if (!bar) return;
+  const isScalp = activeWorkspace === "scalp";
+  let buttons;
+  if (isScalp) {
+    const synN = wsClosed.filter(t => _tradeScalpKind(t) === "synthetic").length;
+    const fxTechN = wsClosed.filter(t => _tradeScalpKind(t) === "fx_tech").length;
+    const fxNewsN = wsClosed.filter(t => _tradeScalpKind(t) === "fx_news").length;
+    buttons = [
+      { key: "all", label: `All (${wsClosed.length})` },
+      { key: "synthetic", label: `Synthetics (${synN})` },
+      { key: "fx_tech", label: `FX Technical (${fxTechN})` },
+      { key: "fx_news", label: `FX News (${fxNewsN})` },
+    ];
+  } else {
+    const synN = wsClosed.filter(t => !String(t.symbol || "").startsWith("frx")).length;
+    const fxN = wsClosed.length - synN;
+    buttons = [
+      { key: "all", label: `All (${wsClosed.length})` },
+      { key: "synthetic", label: `Synthetics (${synN})` },
+      { key: "forex", label: `Forex (${fxN})` },
+    ];
+  }
+  if (!buttons.some(b => b.key === histSubFilter)) histSubFilter = "all";
+  bar.innerHTML =
+    `<span class="muted" style="font-size:11.5px;font-weight:600;margin-right:2px;">Filter:</span>` +
+    buttons.map(b => {
+      const act = b.key === histSubFilter;
+      return `<button type="button" class="pill sm${act ? " active" : ""}" data-hsub="${b.key}"${act ? ' style="font-weight:700;"' : ""}>${b.label}</button>`;
+    }).join("");
+  bar.querySelectorAll("[data-hsub]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      histSubFilter = btn.dataset.hsub || "all";
+      renderClosedHistoryList();
+    });
+  });
+}
+
 function renderClosedHistoryList() {
   const allClosed = latestClosedTrades || [];
-  const dayTotal = allClosed.filter(t => String(t.trade_mode || "day").toLowerCase() !== "scalp").length;
-  const scalpTotal = allClosed.length - dayTotal;
-  document.querySelectorAll("#histModeFilterBar [data-hmode]").forEach(btn => {
-    const m = btn.dataset.hmode;
-    if (m === "all") btn.textContent = `All (${allClosed.length})`;
-    else if (m === "day") btn.textContent = `Day Trades (${dayTotal})`;
-    else if (m === "scalp") btn.textContent = `⚡ Scalp Lab (${scalpTotal})`;
+  const wsClosed = allClosed.filter(t => {
+    const tMode = String(t.trade_mode || "day").toLowerCase();
+    return activeWorkspace === "scalp" ? tMode === "scalp" : tMode !== "scalp";
   });
+  const closedCountEl = document.getElementById("closedCount");
+  if (closedCountEl) closedCountEl.textContent = wsClosed.length;
+  renderHistorySubFilterBar(wsClosed);
+
   const nowSec = Math.floor(Date.now() / 1000);
   const curMonthWat = _watYmd(nowSec).slice(0, 7);
 
-  let filtered = allClosed.filter(t => {
-    const tMode = String(t.trade_mode || "day").toLowerCase();
-    if (histModeFilter === "day" && tMode === "scalp") return false;
-    if (histModeFilter === "scalp" && tMode !== "scalp") return false;
+  let filtered = wsClosed.filter(t => {
+    if (histSubFilter !== "all") {
+      if (activeWorkspace === "scalp") {
+        if (_tradeScalpKind(t) !== histSubFilter) return false;
+      } else {
+        const isFx = String(t.symbol || "").startsWith("frx");
+        if (histSubFilter === "forex" && !isFx) return false;
+        if (histSubFilter === "synthetic" && isFx) return false;
+      }
+    }
     const pnl = Number(t.profit || 0);
     if (histOutcomeFilter === "win" && pnl < 0) return false;
     if (histOutcomeFilter === "loss" && pnl >= 0) return false;
@@ -2011,7 +2107,7 @@ function renderClosedHistoryList() {
     histProfitEl.className = `mt5-kv-val ${totalProfit >= 0 ? "mt5-pos" : "mt5-neg"}`;
   }
   const histCountEl = document.getElementById("histCount");
-  if (histCountEl) histCountEl.textContent = `${filtered.length}${allClosed.length > filtered.length ? ` of ${allClosed.length}` : ""}`;
+  if (histCountEl) histCountEl.textContent = `${filtered.length}${wsClosed.length > filtered.length ? ` of ${wsClosed.length}` : ""}`;
   const histWrEl = document.getElementById("histWinRate");
   if (histWrEl) histWrEl.textContent = `${wr.toFixed(1)}% (${wins}W / ${filtered.length - wins}L)`;
 
@@ -2349,31 +2445,67 @@ async function init() {
     });
   });
 
-  // Open Positions mode filter (All | Day | Scalp)
-  document.querySelectorAll("#openModeFilterBar [data-omode]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      openModeFilter = btn.dataset.omode || "all";
-      document.querySelectorAll("#openModeFilterBar [data-omode]").forEach(b => {
-        const active = b === btn;
-        b.classList.toggle("active", active);
-        b.style.fontWeight = active ? "700" : "";
-      });
-      refreshDerivTrades(false);
-    });
-  });
+  function setWorkspaceMode(mode, opts = {}) {
+    const next = mode === "scalp" ? "scalp" : "day";
+    const changed = next !== activeWorkspace;
+    // Save current workspace's chart symbol/timeframe before switching
+    if (changed) {
+      workspaceChartState[activeWorkspace] = { symbol: currentSymbol, tf: currentTimeframe };
+    }
+    activeWorkspace = next;
+    histSubFilter = "all";
+    document.documentElement.setAttribute("data-workspace", activeWorkspace);
+    if (opts.persist !== false) _lsSet("tta_workspace_mode", activeWorkspace);
 
-  // Closed Deals mode filter (All | Day Trades | Scalp Lab)
-  document.querySelectorAll("#histModeFilterBar [data-hmode]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      histModeFilter = btn.dataset.hmode || "all";
-      document.querySelectorAll("#histModeFilterBar [data-hmode]").forEach(b => {
-        const active = b === btn;
-        b.classList.toggle("active", active);
-        b.style.fontWeight = active ? "700" : "";
-      });
-      renderClosedHistoryList();
+    document.querySelectorAll("#workspaceModeSwitch .ws-mode-btn").forEach(btn => {
+      const act = btn.dataset.ws === activeWorkspace;
+      btn.classList.toggle("active", act);
+      btn.setAttribute("aria-selected", act ? "true" : "false");
     });
+
+    // Isolate Bot view directly to Day Lab vs Scalp Lab (browser-tab behavior)
+    const dayPane = document.getElementById("bpane-learning");
+    const scalpPane = document.getElementById("bpane-scalp");
+    if (dayPane && scalpPane) {
+      dayPane.classList.toggle("active", activeWorkspace === "day");
+      scalpPane.classList.toggle("active", activeWorkspace === "scalp");
+    }
+
+    updateOwnerViewButtons();
+    renderQuotesList();
+    renderClosedHistoryList();
+    if (!opts.silent) {
+      refreshDerivTrades(false);
+      if (activeWorkspace === "scalp") refreshScalpLab();
+    }
+
+    // Restore per-workspace chart symbol & timeframe cleanly
+    if (changed) {
+      const saved = workspaceChartState[activeWorkspace] || {};
+      const targetSym = saved.symbol && (activeWorkspace !== "scalp" || SCALP_WORKSPACE_SYMBOLS.has(saved.symbol))
+        ? saved.symbol
+        : (activeWorkspace === "scalp" ? "R_50" : currentSymbol);
+      const targetTf = saved.tf || (activeWorkspace === "scalp" ? "M5" : currentTimeframe);
+      if (targetSym && targetSym !== currentSymbol) {
+        currentSymbol = targetSym;
+        const sel = document.getElementById("chartSymbolSelect");
+        if (sel) sel.value = targetSym;
+      }
+      if (targetTf && targetTf !== currentTimeframe) {
+        currentTimeframe = targetTf;
+        document.querySelectorAll("#chartTfBar .tf-btn").forEach(b => {
+          b.classList.toggle("active", b.dataset.tf === targetTf);
+        });
+      }
+      if (typeof loadChartData === "function") loadChartData();
+    }
+  }
+  window.setWorkspaceMode = setWorkspaceMode;
+
+  document.querySelectorAll("#workspaceModeSwitch .ws-mode-btn").forEach(btn => {
+    btn.addEventListener("click", () => setWorkspaceMode(btn.dataset.ws || "day"));
   });
+  setWorkspaceMode(activeWorkspace, { persist: false, silent: true });
 
   async function refreshScalpLab() {
     if (currentUser && currentUser.role !== "owner") return;
@@ -2394,6 +2526,12 @@ async function init() {
       }
       if (invBtn) {
         invBtn.textContent = data.enable_invalidation_cut ? "M5 Cut: ON" : "M5 Cut: OFF (Hard SL)";
+      }
+      const fxOn = data.fx_scalping_enabled !== false;
+      const fxBtn = document.getElementById("btnToggleFxScalp");
+      if (fxBtn) {
+        fxBtn.textContent = fxOn ? "Always-On FX: ON" : "Always-On FX: OFF";
+        fxBtn.className = fxOn ? "pill sm active" : "pill sm";
       }
       const newsOn = Boolean(data.news_scalping_enabled);
       const newsBadge = document.getElementById("newsScalpBadge");
@@ -2423,6 +2561,16 @@ async function init() {
       if (rpBtn) {
         rpBtn.textContent = realPilotOn ? "Disable Real Pilot" : `Enable Real Pilot ($${realStake.toFixed(2)})`;
         rpBtn.className = realPilotOn ? "pill sm danger" : "btn-primary sm";
+      }
+      const safetyRpBadge = document.getElementById("safetyScalpRealBadge");
+      const safetyRpBtn = document.getElementById("btnSafetyToggleScalpReal");
+      if (safetyRpBadge) {
+        safetyRpBadge.textContent = realPilotOn ? `LIVE ($${realStake.toFixed(2)})` : "OFF";
+        safetyRpBadge.className = `badge ${realPilotOn ? "long" : "status"}`;
+      }
+      if (safetyRpBtn) {
+        safetyRpBtn.textContent = realPilotOn ? "Disable" : "Enable";
+        safetyRpBtn.className = realPilotOn ? "pill sm danger" : "pill sm";
       }
       if (rpEarlyBtn) {
         rpEarlyBtn.textContent = realEarlyOn ? "🟢 Early Trail: ON (+0.50R)" : "⚪ Early Trail: OFF (+1.35R)";
@@ -2583,6 +2731,35 @@ async function init() {
       const sbWrap = document.getElementById("scalpStrengthBoard");
       if (sbWrap) sbWrap.innerHTML = `<div class="mt5-empty-row">Scalp Lab status unavailable: ${escapeHtml(e.message)}</div>`;
     }
+  }
+
+  const toggleFxScalpBtn = document.getElementById("btnToggleFxScalp");
+  if (toggleFxScalpBtn) {
+    toggleFxScalpBtn.addEventListener("click", async () => {
+      const curEn = Boolean(latestScalpStatus && latestScalpStatus.enabled);
+      const nextFx = !(latestScalpStatus ? latestScalpStatus.fx_scalping_enabled !== false : true);
+      toggleFxScalpBtn.disabled = true;
+      try {
+        await api("/api/scalp/toggle", {
+          method: "POST",
+          body: JSON.stringify({ enabled: curEn, fx_scalping_enabled: nextFx }),
+        });
+        await refreshScalpLab();
+        renderQuotesList();
+      } catch (e) {
+        alert(`Could not toggle Always-On FX Scalp: ${e.message}`);
+      } finally {
+        toggleFxScalpBtn.disabled = false;
+      }
+    });
+  }
+
+  const safetyScalpRealBtn = document.getElementById("btnSafetyToggleScalpReal");
+  if (safetyScalpRealBtn) {
+    safetyScalpRealBtn.addEventListener("click", () => {
+      const rp = document.getElementById("btnToggleScalpRealPilot");
+      if (rp) rp.click();
+    });
   }
 
   const toggleScalpBtn = document.getElementById("btnToggleScalpMode");

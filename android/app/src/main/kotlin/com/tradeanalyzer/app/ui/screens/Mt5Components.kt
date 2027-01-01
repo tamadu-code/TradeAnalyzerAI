@@ -25,6 +25,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,6 +102,61 @@ fun resampleCandles(m5Candles: List<CandlePoint>, timeframe: String): List<Candl
     }
 }
 
+val SCALP_WORKSPACE_SYMBOLS: Set<String> = setOf(
+    "1HZ100V", "1HZ75V", "1HZ50V", "1HZ25V",
+    "R_100", "R_75", "R_50", "R_25", "R_10",
+    "frxXAUUSD", "frxEURUSD", "frxGBPUSD", "frxUSDJPY",
+)
+
+data class WorkspaceSwitcherState(
+    val mode: String = "day",
+    val visible: Boolean = false,
+    val onSelect: (String) -> Unit = {},
+)
+
+val LocalWorkspaceSwitcher = compositionLocalOf { WorkspaceSwitcherState() }
+
+@Composable
+fun Mt5WorkspaceSwitchPill(
+    current: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalBrandColors.current
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(c.bg)
+            .border(1.dp, c.border, RoundedCornerShape(6.dp))
+            .padding(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        listOf("day" to "Day", "scalp" to "Scalp").forEach { (key, lbl) ->
+            val active = current.equals(key, ignoreCase = true)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (active) c.surface else Color.Transparent)
+                    .then(
+                        if (active) Modifier.border(1.dp, c.border, RoundedCornerShape(4.dp)) else Modifier
+                    )
+                    .clickable { onSelect(key) }
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = lbl,
+                    color = if (active) c.textPrimary else c.textMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun Mt5TopBar(
     title: String,
@@ -155,11 +211,20 @@ fun Mt5TopBar(
                     }
                 }
             }
+            val wsState = LocalWorkspaceSwitcher.current
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                content = actions,
-            )
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(end = 6.dp),
+            ) {
+                if (wsState.visible) {
+                    Mt5WorkspaceSwitchPill(
+                        current = wsState.mode,
+                        onSelect = wsState.onSelect,
+                    )
+                }
+                actions()
+            }
         }
         HorizontalDivider(color = c.border, thickness = 1.dp)
     }

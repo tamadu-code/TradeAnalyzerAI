@@ -94,6 +94,7 @@ data class OpenTrade(
     val trailingPeakUsd: Double? = null,
     val purchaseTime: Long = 0L,
     val tradeMode: String = "day",
+    val scalpKind: String? = null,
 )
 
 data class TradeDiagnosisFact(
@@ -121,6 +122,7 @@ data class ClosedTrade(
     val diagnosis: TradeDiagnosis? = null,
     val purchaseTime: Long = 0L,
     val tradeMode: String = "day",
+    val scalpKind: String? = null,
 )
 
 data class CandlePoint(
@@ -546,6 +548,7 @@ data class ScalpLeaderboardRow(
 
 data class ScalpLabStatus(
     val enabled: Boolean = false,
+    val fxScalpingEnabled: Boolean = true,
     val newsScalpingEnabled: Boolean = false,
     val scalpRealEnabled: Boolean = false,
     val scalpRealEarlyTrail: Boolean = true,

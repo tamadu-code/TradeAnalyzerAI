@@ -79,6 +79,7 @@ from src.engine.fx_strength import check_fx_strength_alignment, compute_fx_curre
 from src.engine.news_scalping import FUNDAMENTAL_SCALP_SYMBOLS
 from src.engine.scalping import (
     SCALP_DEFAULT_SYMBOLS,
+    SCALP_FX_SYMBOLS,
     ScalpCircuitBreaker,
     ScalpConfig,
     compute_scalp_trailing_floor_r,
@@ -1522,6 +1523,10 @@ def _hot_apply_scalp_learned_rules() -> None:
 def _sync_scalp_breaker_from_state() -> None:
     """Keep `SCALP_BREAKER.cfg` and `REAL_SCALP_BREAKER.cfg` synchronized with persisted `_RuntimeState`."""
     active_syms = list(STATE.scalp_symbols)
+    if STATE.scalping_enabled and STATE.fx_scalping_enabled:
+        for fs in SCALP_FX_SYMBOLS:
+            if fs not in active_syms:
+                active_syms.append(fs)
     if STATE.news_scalping_enabled:
         for fs in FUNDAMENTAL_SCALP_SYMBOLS:
             if fs not in active_syms:
@@ -1534,7 +1539,12 @@ def _sync_scalp_breaker_from_state() -> None:
     real_syms = list(STATE.scalp_real_symbols)
     a_list_fn = globals().get("is_scalp_real_money_ready")
     if callable(a_list_fn):
-        for sym in STATE.scalp_symbols:
+        promo_pool = list(STATE.scalp_symbols)
+        if STATE.fx_scalping_enabled:
+            for fs in SCALP_FX_SYMBOLS:
+                if fs not in promo_pool:
+                    promo_pool.append(fs)
+        for sym in promo_pool:
             if sym not in real_syms and a_list_fn(sym)[0]:
                 real_syms.append(sym)
     real_acc_cache = globals().get("_DERIV_REAL_ACC_CACHE") or {}
@@ -1571,6 +1581,9 @@ def _on_scalp_signal(sig: TradeSignal) -> None:
     is_news_scalp = str(sig.metadata.get("strategy") or "") == "fundamental_news_scalp"
     if is_news_scalp:
         if not STATE.news_scalping_enabled or sig.symbol not in FUNDAMENTAL_SCALP_SYMBOLS:
+            return
+    elif sig.symbol in SCALP_FX_SYMBOLS:
+        if not (STATE.scalping_enabled and STATE.fx_scalping_enabled):
             return
     else:
         if not STATE.scalping_enabled or sig.symbol not in STATE.scalp_symbols:
@@ -1654,8 +1667,22 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
             logger.info("Scalp Lab auto-paused on %s: %s", sig.symbol, sc_pause_reason)
             return
 
-        # Forex / Gold scalp quality gates: enforce H4/H1 trend + live indicator confluence + FX currency strength
+        # Forex / Gold scalp quality gates: news handoff + H4/H1 trend + live indicator confluence + FX currency strength
         if sig.symbol.startswith("frx"):
+            if not is_news_scalp:
+                if not STATE.fx_scalping_enabled:
+                    return
+                NEWS_SHIELD.refresh_if_stale(force=False)
+                now_ep = int(time.time())
+                news_blocked, news_reason = NEWS_SHIELD.check_symbol(sig.symbol, now_epoch=now_ep)
+                if news_blocked:
+                    logger.info("Always-On FX Scalp paused for news blackout on %s: %s", sig.symbol, news_reason)
+                    return
+                if STATE.news_scalping_enabled and NEWS_SHIELD.get_post_news_events(
+                    sig.symbol, now_epoch=now_ep, min_after_min=0, max_after_min=90
+                ):
+                    logger.info("Always-On FX Scalp deferred to Post-News Engine on %s", sig.symbol)
+                    return
             sc_obj = SCANNERS.get(sig.symbol)
             if sc_obj is not None:
                 ind_check = sc_obj.evaluate_indicator_confluence(sig.direction.value)
@@ -1705,7 +1732,8 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
                         logger.info("Scalp Lab skipped on %s: %s", sig.symbol, reject_reason)
                     else:
                         stake_usd = round(max(1.0, demo_bal * (SCALP_BREAKER.cfg.risk_per_trade_pct / 100.0)), 2)
-                        tp_r = float(SCALP_BREAKER.cfg.tp_r)
+                        is_fx_tech_scalp = (not is_news_scalp) and sig.symbol.startswith("frx")
+                        tp_r = float(SCALP_BREAKER.cfg.fx_tp_r if is_fx_tech_scalp else SCALP_BREAKER.cfg.tp_r)
                         recs = await EXECUTOR.execute_split_trade(
                             symbol=sig.symbol,
                             direction=sig.direction.value,
@@ -1719,7 +1747,11 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
                         if recs:
                             _RECENT_SCALP_OPENS[sig.symbol] = (sig.direction.value, now_ts)
                         dna_ctx = {
-                            "strategy": "fundamental_news_scalp" if is_news_scalp else "m5_strength_scalp",
+                            "strategy": (
+                                "fundamental_news_scalp"
+                                if is_news_scalp
+                                else ("m5_fx_tech_scalp" if is_fx_tech_scalp else "m5_strength_scalp")
+                            ),
                             "h4_bias": sig.metadata.get("h1_bias", "NEUTRAL"),
                             "h1_bias": sig.metadata.get("h1_bias", "NEUTRAL"),
                             "h4_h1_aligned": True,
@@ -1840,7 +1872,11 @@ async def _execute_real_scalp_pilot(sig: TradeSignal) -> dict[str, Any] | None:
         if not allowed:
             logger.info("Real Scalp Pilot skipped on %s: %s", sig.symbol, reject_reason)
             return None
-        tp_r = float(REAL_SCALP_BREAKER.cfg.tp_r)
+        tp_r = float(
+            REAL_SCALP_BREAKER.cfg.fx_tp_r
+            if sig.symbol.startswith("frx")
+            else REAL_SCALP_BREAKER.cfg.tp_r
+        )
         recs = await REAL_EXECUTOR.execute_split_trade(
             symbol=sig.symbol,
             direction=sig.direction.value,
@@ -2524,6 +2560,18 @@ def _enrich_open_trades_with_trailing(
         is_real_scalp = cid_int is not None and cid_int in REAL_SCALP_CONTRACT_IDS
         is_scalp = (cid_int is not None and cid_int in SCALP_CONTRACT_IDS) or is_real_scalp
         item["trade_mode"] = "scalp" if is_scalp else "day"
+        if is_scalp:
+            rec_dna = LEARNER.dna_recorder.records.get(str(cid_int)) if cid_int is not None else None
+            strat_dna = str((rec_dna or {}).get("strategy") or "")
+            role_dna = str((rec_dna or {}).get("ticket_role") or "")
+            if strat_dna == "fundamental_news_scalp" or role_dna == "SCALP_NEWS_DEMO":
+                item["scalp_kind"] = "fx_news"
+            elif sym_str.startswith("frx"):
+                item["scalp_kind"] = "fx_tech"
+            else:
+                item["scalp_kind"] = "synthetic"
+        else:
+            item["scalp_kind"] = None
         stake = max(0.01, float(item.get("buy_price", 1.0) or 1.0))
         profit = float(item.get("profit", 0.0) or 0.0)
         cur_r = profit / stake
@@ -3508,6 +3556,7 @@ class _RuntimeState:
         self.execution_mode: str = "Demo Autonomous"  # "Demo Autonomous" | "1-Tap Approval"
         self.trading_account_mode: str = "demo"       # "demo" (safe default) | "real" (explicitly gated)
         self.scalping_enabled: bool = False           # Demo-only isolated Scalp Lab master switch
+        self.fx_scalping_enabled: bool = True         # Always-On FX Technical Scalping (London/NY overlap, follows promotion logic)
         self.news_scalping_enabled: bool = False      # Demo-only Post-News Fundamental FX Scalp switch
         self.scalp_invalidation_cut: bool = False     # A/B-tested stop-gap toggle (False = Hard SL wins)
         self.scalp_symbols: list[str] = list(SCALP_DEFAULT_SYMBOLS)
@@ -3529,6 +3578,7 @@ class _RuntimeState:
                 self.member_secrets = dict(raw.get("member_secrets", {}))
                 self.invite_codes = list(raw.get("invite_codes", []))
                 self.scalping_enabled = bool(raw.get("scalping_enabled", False))
+                self.fx_scalping_enabled = bool(raw.get("fx_scalping_enabled", True))
                 self.news_scalping_enabled = bool(raw.get("news_scalping_enabled", False))
                 self.scalp_invalidation_cut = bool(raw.get("scalp_invalidation_cut", False))
                 saved_syms = raw.get("scalp_symbols")
@@ -3580,6 +3630,7 @@ class _RuntimeState:
                     "members": self.members,
                     "invite_codes": self.invite_codes,
                     "scalping_enabled": self.scalping_enabled,
+                    "fx_scalping_enabled": self.fx_scalping_enabled,
                     "news_scalping_enabled": self.news_scalping_enabled,
                     "scalp_invalidation_cut": self.scalp_invalidation_cut,
                     "scalp_symbols": self.scalp_symbols,
@@ -3587,7 +3638,7 @@ class _RuntimeState:
                     "scalp_real_early_trail": self.scalp_real_early_trail,
                     "scalp_real_symbols": self.scalp_real_symbols,
                     "scalp_real_stake_usd": self.scalp_real_stake_usd,
-                    "real_scalp_contract_ids": sorted(REAL_SCALP_CONTRACT_IDS)[-200:],
+                    "real_scalp_contract_ids": sorted(REAL_SCALP_CONTRACT_IDS)[-2000:],
                     "real_profit_lock_peaks": {
                         str(k): round(float(v), 4)
                         for k, v in _PROFIT_LOCK_PEAKS.items()
@@ -5223,6 +5274,7 @@ _DERIV_REAL_TRADES_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 
 class ScalpToggleRequest(BaseModel):
     enabled: bool
+    fx_scalping_enabled: bool | None = None
     news_scalping_enabled: bool | None = None
     enable_invalidation_cut: bool | None = None
     scalp_real_enabled: bool | None = None
@@ -5239,7 +5291,11 @@ def get_scalp_status(request: Request) -> dict[str, Any]:
     NEWS_SHIELD.refresh_if_stale(force=False)
     now_ts = time.time()
     strength_board: list[dict[str, Any]] = []
-    for sym in STATE.scalp_symbols:
+    board_syms = list(STATE.scalp_symbols)
+    for fs in SCALP_FX_SYMBOLS:
+        if fs not in board_syms:
+            board_syms.append(fs)
+    for sym in board_syms:
         sc = SCANNERS.get(sym)
         if sc is not None:
             snap = sc.get_strength_snapshot()
@@ -5270,6 +5326,8 @@ def get_scalp_status(request: Request) -> dict[str, Any]:
     ]
     return {
         "enabled": bool(STATE.scalping_enabled),
+        "fx_scalping_enabled": bool(STATE.fx_scalping_enabled),
+        "fx_scalp_symbols": list(SCALP_FX_SYMBOLS),
         "news_scalping_enabled": bool(STATE.news_scalping_enabled),
         "news_scalp_symbols": list(FUNDAMENTAL_SCALP_SYMBOLS),
         "upcoming_news": NEWS_SHIELD.get_calendar_summary(now_epoch=int(now_ts), limit=30),
@@ -5317,6 +5375,8 @@ def toggle_scalp_mode(req: ScalpToggleRequest, request: Request) -> dict[str, An
     """Toggle isolated Scalp Lab (Demo, FX News & Option B Real-Money Pilot) without affecting Day Trading."""
     _require_owner(request)
     STATE.scalping_enabled = bool(req.enabled)
+    if req.fx_scalping_enabled is not None:
+        STATE.fx_scalping_enabled = bool(req.fx_scalping_enabled)
     if req.news_scalping_enabled is not None:
         STATE.news_scalping_enabled = bool(req.news_scalping_enabled)
     if req.enable_invalidation_cut is not None:
@@ -5328,14 +5388,16 @@ def toggle_scalp_mode(req: ScalpToggleRequest, request: Request) -> dict[str, An
     if req.scalp_real_stake_usd is not None:
         STATE.scalp_real_stake_usd = round(max(1.0, min(5.0, float(req.scalp_real_stake_usd))), 2)
     if req.scalp_real_symbols is not None:
-        valid = [str(s) for s in req.scalp_real_symbols if str(s) in STATE.scalp_symbols]
+        allowed_pool = set(STATE.scalp_symbols) | set(SCALP_FX_SYMBOLS)
+        valid = [str(s) for s in req.scalp_real_symbols if str(s) in allowed_pool]
         if valid:
             STATE.scalp_real_symbols = valid
     _sync_scalp_breaker_from_state()
     STATE.save_vault()
     logger.info(
-        "Owner toggled Scalp Lab: synthetics=%s, news_fx=%s, real_pilot=%s ($%.2f on %s)",
+        "Owner toggled Scalp Lab: synthetics=%s, fx_tech=%s, news_fx=%s, real_pilot=%s ($%.2f on %s)",
         STATE.scalping_enabled,
+        STATE.fx_scalping_enabled,
         STATE.news_scalping_enabled,
         STATE.scalp_real_enabled,
         STATE.scalp_real_stake_usd,
@@ -5344,6 +5406,7 @@ def toggle_scalp_mode(req: ScalpToggleRequest, request: Request) -> dict[str, An
     return {
         "ok": True,
         "enabled": STATE.scalping_enabled,
+        "fx_scalping_enabled": STATE.fx_scalping_enabled,
         "news_scalping_enabled": STATE.news_scalping_enabled,
         "enable_invalidation_cut": STATE.scalp_invalidation_cut,
         "scalp_real_enabled": STATE.scalp_real_enabled,
@@ -5379,7 +5442,12 @@ async def get_deriv_demo_trades(
     if not refresh and cache["data"] is not None and (now - cache["ts"]) < 15.0:
         cached = dict(cache["data"])
         cached["open_trades"] = _enrich_open_trades_with_trailing(cached.get("open_trades", []), balance=bal_for_trail)
-        cached["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(cached.get("closed_trades", []), sym_tw)
+        cached["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(
+            cached.get("closed_trades", []),
+            sym_tw,
+            scalp_contract_ids=SCALP_CONTRACT_IDS,
+            real_scalp_contract_ids=REAL_SCALP_CONTRACT_IDS,
+        )
         cached["view_mode"] = eff_mode
         return cached
 
@@ -5402,7 +5470,12 @@ async def get_deriv_demo_trades(
                 LEARNER.refresh_dna_tweaks()
                 sym_tw = (LEARNER.dna_tweaks or {}).get("symbol_tweaks", {})
         data["open_trades"] = _enrich_open_trades_with_trailing(data.get("open_trades", []), balance=bal_for_trail)
-        data["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(closed_raw, sym_tw)
+        data["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(
+            closed_raw,
+            sym_tw,
+            scalp_contract_ids=SCALP_CONTRACT_IDS,
+            real_scalp_contract_ids=REAL_SCALP_CONTRACT_IDS,
+        )
         data["view_mode"] = eff_mode
         cache["ts"] = now
         cache["data"] = data
@@ -5411,7 +5484,12 @@ async def get_deriv_demo_trades(
         if cache["data"] is not None:
             cached = dict(cache["data"])
             cached["open_trades"] = _enrich_open_trades_with_trailing(cached.get("open_trades", []), balance=bal_for_trail)
-            cached["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(cached.get("closed_trades", []), sym_tw)
+            cached["closed_trades"] = LEARNER.dna_recorder.enrich_closed_trades(
+                cached.get("closed_trades", []),
+                sym_tw,
+                scalp_contract_ids=SCALP_CONTRACT_IDS,
+                real_scalp_contract_ids=REAL_SCALP_CONTRACT_IDS,
+            )
             cached["stale"] = True
             cached["view_mode"] = eff_mode
             return cached
@@ -6327,6 +6405,7 @@ def is_scalp_real_money_ready(symbol: str) -> tuple[bool, str]:
         if r.get("closed")
         and str(r.get("symbol", "")) == symbol
         and str(r.get("trade_mode", "day")).lower() == "scalp"
+        and str(r.get("strategy", "")) != "fundamental_news_scalp"
     ]
     recs.sort(key=lambda r: float(r.get("closed_epoch") or r.get("entry_epoch") or 0.0))
     if not recs:

@@ -54,14 +54,14 @@ fun BotScreen(
     onOpenDrawer: () -> Unit,
     onLoadLearning: () -> Unit,
     onLoadScalp: () -> Unit,
-    onToggleScalp: (enabled: Boolean, enableInvalidationCut: Boolean?, newsScalpingEnabled: Boolean?, scalpRealEnabled: Boolean?, scalpRealEarlyTrail: Boolean?) -> Unit,
+    onToggleScalp: (enabled: Boolean, enableInvalidationCut: Boolean?, newsScalpingEnabled: Boolean?, scalpRealEnabled: Boolean?, scalpRealEarlyTrail: Boolean?, fxScalpingEnabled: Boolean?) -> Unit,
     onUnpauseScalpSymbol: (String) -> Unit,
     onLoadJournal: () -> Unit,
     onRunCycle: () -> Unit,
     onRunSimulation: (symbol: String, strategy: String, entryMode: String, tp2R: Double, useTrend: Boolean) -> Unit,
 ) {
     val c = LocalBrandColors.current
-    var subTab by rememberSaveable { mutableStateOf(BotSubTab.DAY_LAB) }
+    val isScalpWs = state.workspaceMode.equals("scalp", ignoreCase = true)
 
     Column(
         modifier = Modifier
@@ -69,63 +69,26 @@ fun BotScreen(
             .background(c.bg),
     ) {
         Mt5TopBar(
-            title = when (subTab) {
-                BotSubTab.DAY_LAB -> "Bot · Day Lab"
-                BotSubTab.SCALP -> "Bot · Scalp Lab"
-            },
+            title = if (isScalpWs) "Scalp Lab" else "Day Lab",
             onOpenDrawer = onOpenDrawer,
-            actions = {
-            },
+            actions = {},
         )
 
-        // MT5 Flat Underline 2-Tab Sub-Navigation (matches Web: Day Lab | Scalp Lab)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(c.surface),
-        ) {
-            BotSubTab.entries.forEach { tab ->
-                val active = subTab == tab
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { subTab = tab },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = tab.label,
-                        color = if (active) c.mt5Blue else c.textMuted,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.5.sp,
-                        maxLines = 1,
-                        modifier = Modifier.padding(vertical = 11.dp),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp)
-                            .background(if (active) c.mt5Blue else Color.Transparent),
-                    )
-                }
-            }
-        }
-        HorizontalDivider(color = c.border, thickness = 1.dp)
-
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when (subTab) {
-                BotSubTab.DAY_LAB -> LearningScreen(
-                    state = state,
-                    onLoadLearning = onLoadLearning,
-                    onRunCycle = onRunCycle,
-                )
-                BotSubTab.SCALP -> ScalpLabScreen(
+            if (isScalpWs) {
+                ScalpLabScreen(
                     status = state.scalpStatus,
                     busy = state.scalpBusy,
                     isOwner = state.user?.isOwner == true,
                     onRefresh = onLoadScalp,
                     onToggle = onToggleScalp,
                     onUnpauseSymbol = onUnpauseScalpSymbol,
+                )
+            } else {
+                LearningScreen(
+                    state = state,
+                    onLoadLearning = onLoadLearning,
+                    onRunCycle = onRunCycle,
                 )
             }
         }
@@ -138,7 +101,7 @@ private fun ScalpLabScreen(
     busy: Boolean,
     isOwner: Boolean,
     onRefresh: () -> Unit,
-    onToggle: (enabled: Boolean, enableInvalidationCut: Boolean?, newsScalpingEnabled: Boolean?, scalpRealEnabled: Boolean?, scalpRealEarlyTrail: Boolean?) -> Unit,
+    onToggle: (enabled: Boolean, enableInvalidationCut: Boolean?, newsScalpingEnabled: Boolean?, scalpRealEnabled: Boolean?, scalpRealEarlyTrail: Boolean?, fxScalpingEnabled: Boolean?) -> Unit,
     onUnpauseSymbol: (String) -> Unit,
 ) {
     val c = LocalBrandColors.current
@@ -180,13 +143,13 @@ private fun ScalpLabScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Scalp Lab (Demo-Only · 5 Synthetics)",
+                            text = "Scalp Lab · 9 Synthetics + 4 Always-On FX",
                             color = c.textPrimary,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "M5 Pullback-Continuation · Day Trading stays 100% isolated & uninterrupted.",
+                            text = "M5 Pullback-Continuation · Always-On FX follows 20-trade Scalp A-List promotion.",
                             color = c.textMuted,
                             fontSize = 11.5.sp,
                         )
@@ -201,7 +164,7 @@ private fun ScalpLabScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
-                        onClick = { onToggle(!on, null, null, null, null) },
+                        onClick = { onToggle(!on, null, null, null, null, null) },
                         enabled = !busy,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (on) c.mt5Red else c.mt5Blue,
@@ -215,7 +178,17 @@ private fun ScalpLabScreen(
                         )
                     }
                     OutlinedButton(
-                        onClick = { onToggle(on, !st.enableInvalidationCut, null, null, null) },
+                        onClick = { onToggle(on, null, null, null, null, !st.fxScalpingEnabled) },
+                        enabled = !busy,
+                    ) {
+                        Text(
+                            text = if (st.fxScalpingEnabled) "FX Tech: ON" else "FX Tech: OFF",
+                            fontSize = 11.5.sp,
+                            color = c.textPrimary,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { onToggle(on, !st.enableInvalidationCut, null, null, null, null) },
                         enabled = !busy,
                     ) {
                         Text(
@@ -288,7 +261,7 @@ private fun ScalpLabScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
-                        onClick = { onToggle(if (!realOn) true else on, null, null, !realOn, null) },
+                        onClick = { onToggle(if (!realOn) true else on, null, null, !realOn, null, null) },
                         enabled = !busy,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (realOn) c.mt5Red else c.mt5Green,
@@ -302,7 +275,7 @@ private fun ScalpLabScreen(
                         )
                     }
                     Button(
-                        onClick = { onToggle(on, null, null, null, !realEarly) },
+                        onClick = { onToggle(on, null, null, null, !realEarly, null) },
                         enabled = !busy,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (realEarly) c.mt5Green else c.border,
@@ -639,7 +612,7 @@ private fun ScalpLabScreen(
                         fontSize = 11.5.sp,
                     )
                     Button(
-                        onClick = { onToggle(on, null, !newsOn, null, null) },
+                        onClick = { onToggle(on, null, !newsOn, null, null, null) },
                         enabled = !busy,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (newsOn) c.mt5Red else c.mt5Blue,

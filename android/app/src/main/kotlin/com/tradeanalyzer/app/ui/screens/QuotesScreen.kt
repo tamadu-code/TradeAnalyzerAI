@@ -56,22 +56,25 @@ fun QuotesScreen(
         user?.isPro == true && user.accountMode.equals("real", ignoreCase = true)
     }
 
-    val openTradeSymbols = state.openTrades.map { it.symbol }.toSet()
+    val isScalpWs = user?.isOwner == true && state.workspaceMode.equals("scalp", ignoreCase = true)
+    val openTradeSymbols = state.openTrades.filter {
+        val m = it.tradeMode.equals("scalp", ignoreCase = true)
+        if (isScalpWs) m else !m
+    }.map { it.symbol }.toSet()
     val scalpSt = state.scalpStatus
-    val activeScalpSyms = if (isRealAListView) {
-        if (scalpSt?.scalpRealEnabled == true) scalpSt.scalpRealSymbols.toSet() else emptySet()
+    val visibleSymbols = if (isScalpWs) {
+        MT5_SYMBOLS.filter { it.symbol in SCALP_WORKSPACE_SYMBOLS }
     } else {
-        if (scalpSt?.enabled == true) scalpSt.strengthBoard.map { it.symbol }.toSet() else emptySet()
-    }
-    val visibleSymbols = MT5_SYMBOLS.filter { item ->
-        if (item.symbol in openTradeSymbols || item.symbol in activeScalpSyms) {
-            true
-        } else {
-            val sc = state.scanners[item.symbol]
-            if (sc != null) {
-                !sc.paused && (!isRealAListView || sc.realMoneyApproved)
+        MT5_SYMBOLS.filter { item ->
+            if (item.symbol in openTradeSymbols) {
+                true
             } else {
-                item.symbol != "frxEURJPY" && item.symbol != "frxGBPJPY"
+                val sc = state.scanners[item.symbol]
+                if (sc != null) {
+                    !sc.paused && (!isRealAListView || sc.realMoneyApproved)
+                } else {
+                    item.symbol != "frxEURJPY" && item.symbol != "frxGBPJPY"
+                }
             }
         }
     }
@@ -115,12 +118,20 @@ fun QuotesScreen(
                 Text(
                     text = if (isPaused) {
                         "Bot Paused — Tap Trade tab to resume"
+                    } else if (isScalpWs) {
+                        val scOn = scalpSt?.enabled == true
+                        val fxOn = scalpSt?.fxScalpingEnabled != false
+                        if (scOn) {
+                            "Scalp ON · ${visibleSymbols.size} markets (9 Synthetics${if (fxOn) " + 4 FX" else ""})"
+                        } else {
+                            "Scalp OFF · Watching ${visibleSymbols.size} scalp markets"
+                        }
                     } else {
                         val modeTxt = if (state.executionMode == "1-Tap Approval") "Ask Me First" else "Auto-Trade ON"
                         if (isRealAListView) {
                             "$modeTxt · Real Money A-List (${visibleSymbols.size} proven markets)"
                         } else {
-                            "$modeTxt · Watching ${visibleSymbols.size} active markets"
+                            "$modeTxt · Watching ${visibleSymbols.size} Day markets"
                         }
                     },
                     color = c.textMuted,

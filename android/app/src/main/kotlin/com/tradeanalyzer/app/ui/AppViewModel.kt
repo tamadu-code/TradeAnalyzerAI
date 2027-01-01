@@ -76,6 +76,7 @@ data class AppUiState(
     val invites: List<InviteItem> = emptyList(),
     val protectionStyle: ProtectionStyleConfig = ProtectionStyleConfig(),
     val ownerViewMode: String = "",
+    val workspaceMode: String = "day", // "day" | "scalp"
     val bannerMessage: String? = null,
 )
 
@@ -92,6 +93,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             isOffline = !checkNetworkAvailable(),
             lastSyncedAtMs = cachePrefs.getLong("last_synced_ms", 0L),
             ownerViewMode = prefs.getString("owner_view_mode", "") ?: "",
+            workspaceMode = if (prefs.getString("workspace_mode", "day") == "scalp") "scalp" else "day",
             selectedSymbol = prefs.getString("last_symbol", "cryBTCUSD") ?: "cryBTCUSD",
             selectedTimeframe = prefs.getString("last_tf", "M15") ?: "M15",
         )
@@ -991,6 +993,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setWorkspaceMode(mode: String) {
+        val next = if (mode.equals("scalp", ignoreCase = true)) "scalp" else "day"
+        if (_ui.value.workspaceMode == next) return
+        prefs.edit().putString("workspace_mode", next).apply()
+        val scalpSyms = setOf(
+            "1HZ100V", "1HZ75V", "1HZ50V", "1HZ25V",
+            "R_100", "R_75", "R_50", "R_25", "R_10",
+            "frxXAUUSD", "frxEURUSD", "frxGBPUSD", "frxUSDJPY",
+        )
+        val curSym = _ui.value.selectedSymbol
+        val nextSym = if (next == "scalp" && curSym !in scalpSyms) "R_50" else curSym
+        val nextTf = if (next == "scalp") "M5" else _ui.value.selectedTimeframe
+        _ui.update {
+            it.copy(
+                workspaceMode = next,
+                selectedSymbol = nextSym,
+                selectedTimeframe = nextTf,
+            )
+        }
+        if (next == "scalp") {
+            loadScalpStatus()
+        }
+        if (nextSym != curSym) {
+            selectSymbol(nextSym)
+        }
+    }
+
     fun loadScalpStatus() {
         if (_ui.value.user?.isOwner != true) return
         viewModelScope.launch {
@@ -1006,12 +1035,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         newsScalpingEnabled: Boolean? = null,
         scalpRealEnabled: Boolean? = null,
         scalpRealEarlyTrail: Boolean? = null,
+        fxScalpingEnabled: Boolean? = null,
     ) {
         if (_ui.value.user?.isOwner != true) return
         viewModelScope.launch {
             _ui.update { it.copy(scalpBusy = true) }
             runCatching {
-                api.toggleScalpMode(enabled, enableInvalidationCut, newsScalpingEnabled, scalpRealEnabled, scalpRealEarlyTrail)
+                api.toggleScalpMode(
+                    enabled,
+                    enableInvalidationCut,
+                    newsScalpingEnabled,
+                    scalpRealEnabled,
+                    scalpRealEarlyTrail,
+                    fxScalpingEnabled,
+                )
                 api.getScalpStatus()
             }.onSuccess { status ->
                 _ui.update {

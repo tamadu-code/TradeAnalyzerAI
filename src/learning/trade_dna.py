@@ -831,14 +831,43 @@ class TradeDNARecorder:
         self,
         closed_trades: list[dict[str, Any]],
         symbol_tweaks: dict[str, Any] | None = None,
+        scalp_contract_ids: set[int] | None = None,
+        real_scalp_contract_ids: set[int] | None = None,
     ) -> list[dict[str, Any]]:
-        """Return copies of closed Deriv trades with plain-English `diagnosis` & `trade_mode` attached."""
+        """Return copies of closed Deriv trades with plain-English `diagnosis`, `trade_mode`, & `scalp_kind` attached."""
         out: list[dict[str, Any]] = []
+        s_ids = scalp_contract_ids or set()
+        rs_ids = real_scalp_contract_ids or set()
         for t in closed_trades:
             item = dict(t)
-            cid = str(t.get("contract_id", ""))
+            cid = str(t.get("contract_id", "")).strip()
+            cid_int: int | None = None
+            if cid:
+                try:
+                    cid_int = int(cid.removesuffix(".0"))
+                except ValueError:
+                    cid_int = None
             rec = self.records.get(cid) if cid else None
-            item["trade_mode"] = str(rec.get("trade_mode", "day")).lower() if rec else "day"
+            if rec is None and cid_int is not None:
+                rec = self.records.get(str(cid_int))
+
+            is_scalp = (
+                (cid_int is not None and (cid_int in s_ids or cid_int in rs_ids))
+                or (rec is not None and str(rec.get("trade_mode", "day")).lower() == "scalp")
+            )
+            item["trade_mode"] = "scalp" if is_scalp else "day"
+            sym = str(t.get("symbol") or (rec.get("symbol") if rec else "") or "")
+            if is_scalp:
+                strat = str((rec or {}).get("strategy") or "")
+                role = str((rec or {}).get("ticket_role") or "")
+                if strat == "fundamental_news_scalp" or role == "SCALP_NEWS_DEMO":
+                    item["scalp_kind"] = "fx_news"
+                elif sym.startswith("frx"):
+                    item["scalp_kind"] = "fx_tech"
+                else:
+                    item["scalp_kind"] = "synthetic"
+            else:
+                item["scalp_kind"] = None
             item["diagnosis"] = build_plain_english_diagnosis(
                 record=rec, closed_trade=t, symbol_tweaks=symbol_tweaks
             )

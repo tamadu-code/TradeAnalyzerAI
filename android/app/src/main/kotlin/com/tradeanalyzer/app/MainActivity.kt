@@ -53,6 +53,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -78,12 +79,14 @@ import com.tradeanalyzer.app.ui.screens.AuthScreen
 import com.tradeanalyzer.app.ui.screens.BotScreen
 import com.tradeanalyzer.app.ui.screens.ChartScreen
 import com.tradeanalyzer.app.ui.screens.HistoryScreen
+import com.tradeanalyzer.app.ui.screens.LocalWorkspaceSwitcher
 import com.tradeanalyzer.app.ui.screens.Mt5LogoBadge
 import com.tradeanalyzer.app.ui.screens.Mt5TagPill
 import com.tradeanalyzer.app.ui.screens.QuotesScreen
 import com.tradeanalyzer.app.ui.screens.SafetyScreen
 import com.tradeanalyzer.app.ui.screens.ThemeModePillGroup
 import com.tradeanalyzer.app.ui.screens.TradeScreen
+import com.tradeanalyzer.app.ui.screens.WorkspaceSwitcherState
 import com.tradeanalyzer.app.ui.theme.LocalBrandColors
 import com.tradeanalyzer.app.ui.theme.ThemeMode
 import com.tradeanalyzer.app.ui.theme.TradeAnalyzerTheme
@@ -223,6 +226,13 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
             val isReal = state.account.accountType.equals("live", ignoreCase = true) ||
                 state.account.accountType.equals("real", ignoreCase = true)
 
+            CompositionLocalProvider(
+                LocalWorkspaceSwitcher provides WorkspaceSwitcherState(
+                    mode = state.workspaceMode,
+                    visible = isOwner,
+                    onSelect = vm::setWorkspaceMode,
+                )
+            ) {
             ModalNavigationDrawer(
                 drawerState = drawerState,
                 gesturesEnabled = (currentTab != Mt5Tab.CHART) || drawerState.isOpen,
@@ -525,6 +535,7 @@ private fun TradeAnalyzerAppRoot(vm: AppViewModel) {
                         }
                     }
                 }
+            }
             }
         }
     }

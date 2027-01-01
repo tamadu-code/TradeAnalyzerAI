@@ -61,14 +61,47 @@ fun HistoryScreen(
     onRefresh: () -> Unit,
 ) {
     val c = LocalBrandColors.current
-    val allDeals = state.closedTrades
-    var modeFilter by remember { mutableStateOf("all") }
+    val isOwner = state.user?.isOwner == true
+    val isScalpWs = isOwner && state.workspaceMode.equals("scalp", ignoreCase = true)
+    val allDeals = remember(state.closedTrades, isScalpWs) {
+        state.closedTrades.filter { d ->
+            val isScalp = d.tradeMode.equals("scalp", ignoreCase = true)
+            if (isScalpWs) isScalp else !isScalp
+        }
+    }
+    var subFilter by remember(isScalpWs) { mutableStateOf("all") }
     var rangeFilter by remember { mutableStateOf("recent20") }
     var outcomeFilter by remember { mutableStateOf("all") }
     var selectedMonth by remember { mutableStateOf<String?>(null) }
 
-    val dayCount = remember(allDeals) { allDeals.count { !it.tradeMode.equals("scalp", ignoreCase = true) } }
-    val scalpCount = remember(allDeals) { allDeals.count { it.tradeMode.equals("scalp", ignoreCase = true) } }
+    fun scalpKindOf(d: ClosedTrade): String {
+        val k = d.scalpKind?.lowercase(Locale.US)
+        if (!k.isNullOrBlank()) return k
+        val up = d.shortcode.uppercase(Locale.US)
+        return if (up.contains("FRX")) "fx_tech" else "synthetic"
+    }
+
+    val subFilterOptions = remember(allDeals, isScalpWs) {
+        if (isScalpWs) {
+            val synN = allDeals.count { scalpKindOf(it) == "synthetic" }
+            val fxTechN = allDeals.count { scalpKindOf(it) == "fx_tech" }
+            val fxNewsN = allDeals.count { scalpKindOf(it) == "fx_news" }
+            listOf(
+                "all" to "All (${allDeals.size})",
+                "synthetic" to "Synthetics ($synN)",
+                "fx_tech" to "FX Tech ($fxTechN)",
+                "fx_news" to "FX News ($fxNewsN)",
+            )
+        } else {
+            val fxN = allDeals.count { it.shortcode.uppercase(Locale.US).contains("FRX") }
+            val synN = allDeals.size - fxN
+            listOf(
+                "all" to "All (${allDeals.size})",
+                "synthetic" to "Synthetics ($synN)",
+                "forex" to "Forex ($fxN)",
+            )
+        }
+    }
 
     val watTz = remember { java.util.TimeZone.getTimeZone("Africa/Lagos") }
     val monthFmt = remember {
@@ -86,11 +119,17 @@ fun HistoryScreen(
     }
 
     val nowSec = System.currentTimeMillis() / 1000L
-    val deals = remember(allDeals, modeFilter, rangeFilter, outcomeFilter, selectedMonth) {
+    val deals = remember(allDeals, subFilter, rangeFilter, outcomeFilter, selectedMonth, isScalpWs) {
         val base = allDeals.filter { d ->
-            val isScalp = d.tradeMode.equals("scalp", ignoreCase = true)
-            if (modeFilter == "day" && isScalp) return@filter false
-            if (modeFilter == "scalp" && !isScalp) return@filter false
+            if (subFilter != "all") {
+                if (isScalpWs) {
+                    if (scalpKindOf(d) != subFilter) return@filter false
+                } else {
+                    val isFx = d.shortcode.uppercase(Locale.US).contains("FRX")
+                    if (subFilter == "forex" && !isFx) return@filter false
+                    if (subFilter == "synthetic" && isFx) return@filter false
+                }
+            }
             val outcomeOk = when (outcomeFilter) {
                 "win" -> d.profit >= 0.0
                 "loss" -> d.profit < 0.0
@@ -179,17 +218,13 @@ fun HistoryScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        listOf(
-                            "all" to "All (${allDeals.size})",
-                            "day" to "Day ($dayCount)",
-                            "scalp" to "⚡ Scalp ($scalpCount)",
-                        ).forEach { (key, lbl) ->
-                            val active = modeFilter == key
+                        subFilterOptions.forEach { (key, lbl) ->
+                            val active = subFilter == key
                             Surface(
                                 color = if (active) c.mt5Blue else c.bg,
                                 shape = RoundedCornerShape(4.dp),
                                 border = BorderStroke(1.dp, if (active) c.mt5Blue else c.border),
-                                modifier = Modifier.clickable { modeFilter = key },
+                                modifier = Modifier.clickable { subFilter = key },
                             ) {
                                 Text(
                                     text = lbl,

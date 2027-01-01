@@ -269,6 +269,38 @@ body.chart-mode .sidebar {
   color: #fff;
 }
 
+/* Subtle 1-tap Day | Scalp workspace toggle in topbar (modeled after .theme-switch) */
+.ws-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg);
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  gap: 2px;
+}
+.ws-mode-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  padding: 4px 10px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  line-height: 1.2;
+}
+.ws-mode-btn:hover {
+  color: var(--text);
+}
+.ws-mode-btn.active {
+  background: var(--surface-2, var(--surface));
+  color: var(--text);
+  border-color: var(--border);
+}
+
 .btn-logout {
   width: 100%;
   background: transparent;

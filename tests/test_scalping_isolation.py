@@ -563,6 +563,120 @@ def test_fx_scalp_correlation_guard_and_day_late_ratchet() -> None:
     assert compute_scalp_trailing_floor_r(0.55, early_trail=False) is None
 
 
+def test_real_scalp_closed_history_tagging_and_scalp_kind(tmp_path: Path) -> None:
+    """Real scalp contract IDs not in DNA recorder must still be tagged trade_mode='scalp' in closed history."""
+    rec = TradeDNARecorder(store_path=tmp_path / "dna_real_hist.jsonl")
+    # Demo synthetic scalp + Demo FX news scalp in DNA recorder
+    rec.record_entry(
+        contract_id=2001,
+        symbol="R_50",
+        direction="LONG",
+        stake_usd=5.0,
+        tp_usd=10.0,
+        ticket_role="SCALP_DEMO",
+        dna_context={"strategy": "m5_strength_scalp"},
+        trade_mode="scalp",
+    )
+    rec.record_entry(
+        contract_id=2002,
+        symbol="frxEURUSD",
+        direction="LONG",
+        stake_usd=5.0,
+        tp_usd=10.0,
+        ticket_role="SCALP_NEWS_DEMO",
+        dna_context={"strategy": "fundamental_news_scalp"},
+        trade_mode="scalp",
+    )
+    # Real scalp contract IDs live ONLY in REAL_SCALP_CONTRACT_IDS (never in Demo DNA)
+    real_scalp_ids = {9001, 9002}
+    closed = [
+        {"contract_id": 9001, "symbol": "R_50", "profit": 1.25, "buy_price": 1.0},
+        {"contract_id": 9002, "symbol": "frxEURUSD", "profit": 0.90, "buy_price": 1.0},
+        {"contract_id": 9003, "symbol": "R_50", "profit": 2.00, "buy_price": 1.0},  # Real Day trade
+        {"contract_id": 2001, "symbol": "R_50", "profit": 5.00, "buy_price": 5.0},
+        {"contract_id": 2002, "symbol": "frxEURUSD", "profit": 4.00, "buy_price": 5.0},
+    ]
+    enriched = rec.enrich_closed_trades(
+        closed,
+        scalp_contract_ids={2001, 2002},
+        real_scalp_contract_ids=real_scalp_ids,
+    )
+    by_cid = {int(t["contract_id"]): t for t in enriched}
+    assert by_cid[9001]["trade_mode"] == "scalp"
+    assert by_cid[9001]["scalp_kind"] == "synthetic"
+    assert by_cid[9002]["trade_mode"] == "scalp"
+    assert by_cid[9002]["scalp_kind"] == "fx_tech"
+    assert by_cid[9003]["trade_mode"] == "day"
+    assert by_cid[9003]["scalp_kind"] is None
+    assert by_cid[2001]["trade_mode"] == "scalp"
+    assert by_cid[2001]["scalp_kind"] == "synthetic"
+    assert by_cid[2002]["trade_mode"] == "scalp"
+    assert by_cid[2002]["scalp_kind"] == "fx_news"
+
+
+def test_always_on_fx_scalp_session_and_promotion_logic(monkeypatch, tmp_path: Path) -> None:
+    """Always-On FX Technical Scalper respects London/NY sessions and follows 20-trade Scalp A-List promotion."""
+    from datetime import datetime, timezone
+    from src.engine.scalping import SCALP_FX_SYMBOLS, is_fx_scalp_session_open
+    import src.api.server as srv
+
+    # Wednesday 08:30 UTC (London) -> OPEN
+    assert is_fx_scalp_session_open(int(datetime(2027, 1, 6, 8, 30, tzinfo=timezone.utc).timestamp())) is True
+    # Wednesday 14:15 UTC (London-NY overlap) -> OPEN
+    assert is_fx_scalp_session_open(int(datetime(2027, 1, 6, 14, 15, tzinfo=timezone.utc).timestamp())) is True
+    # Wednesday 21:00 UTC (Late NY / Asian rollover) -> CLOSED
+    assert is_fx_scalp_session_open(int(datetime(2027, 1, 6, 21, 0, tzinfo=timezone.utc).timestamp())) is False
+    # Saturday 10:00 UTC -> CLOSED
+    assert is_fx_scalp_session_open(int(datetime(2027, 1, 9, 10, 0, tzinfo=timezone.utc).timestamp())) is False
+    assert "frxEURUSD" in SCALP_FX_SYMBOLS
+
+    # Promotion logic: News scalps do NOT count toward always-on technical promotion; 20 winning fx_tech scalps DO
+    dna = TradeDNARecorder(store_path=tmp_path / "dna_fx_promo.jsonl")
+    monkeypatch.setattr(srv.LEARNER, "dna_recorder", dna)
+    monkeypatch.setattr(srv.SCALP_LEARNER, "is_symbol_paused", lambda _s: (False, None))
+
+    # 20 News scalps should NOT promote frxEURUSD for always-on technical Real scalping
+    for i in range(20):
+        cid = 5000 + i
+        dna.record_entry(
+            contract_id=cid,
+            symbol="frxEURUSD",
+            direction="LONG",
+            stake_usd=5.0,
+            tp_usd=10.0,
+            ticket_role="SCALP_NEWS_DEMO",
+            dna_context={"strategy": "fundamental_news_scalp"},
+            trade_mode="scalp",
+        )
+        dna.records[str(cid)]["closed"] = True
+        dna.records[str(cid)]["pnl_usd"] = 6.0
+        dna.records[str(cid)]["won"] = True
+        dna.records[str(cid)]["closed_epoch"] = 1700000000 + i * 600
+    ready_news, _ = srv.is_scalp_real_money_ready("frxEURUSD")
+    assert ready_news is False
+
+    # 20 Technical FX scalps with PF >= 1.30 DO promote frxEURUSD
+    for i in range(20):
+        cid = 6000 + i
+        dna.record_entry(
+            contract_id=cid,
+            symbol="frxEURUSD",
+            direction="LONG",
+            stake_usd=5.0,
+            tp_usd=8.0,
+            ticket_role="SCALP_DEMO",
+            dna_context={"strategy": "m5_fx_tech_scalp"},
+            trade_mode="scalp",
+        )
+        dna.records[str(cid)]["closed"] = True
+        dna.records[str(cid)]["pnl_usd"] = 5.0 if i % 4 != 0 else -3.0
+        dna.records[str(cid)]["won"] = i % 4 != 0
+        dna.records[str(cid)]["closed_epoch"] = 1700100000 + i * 600
+    ready_tech, reason_tech = srv.is_scalp_real_money_ready("frxEURUSD")
+    assert ready_tech is True, reason_tech
+
+
+
 
 
 

@@ -415,6 +415,7 @@ class TradeApiClient(
                     trailingPeakUsd = if (t.isNull("trailing_peak_usd")) null else t.optDouble("trailing_peak_usd"),
                     purchaseTime = t.optLong("purchase_time", 0L),
                     tradeMode = t.optString("trade_mode", "day"),
+                    scalpKind = if (t.isNull("scalp_kind")) null else t.optString("scalp_kind", "").ifBlank { null },
                 )
             }
             val closed = (0 until cArr.length()).mapNotNull { i ->
@@ -429,6 +430,7 @@ class TradeApiClient(
                     diagnosis = parseDiagnosis(t.optJSONObject("diagnosis")),
                     purchaseTime = t.optLong("purchase_time", 0L),
                     tradeMode = t.optString("trade_mode", "day"),
+                    scalpKind = if (t.isNull("scalp_kind")) null else t.optString("scalp_kind", "").ifBlank { null },
                 )
             }
             open to closed
@@ -907,6 +909,7 @@ class TradeApiClient(
         }
         ScalpLabStatus(
             enabled = j.optBoolean("enabled", false),
+            fxScalpingEnabled = j.optBoolean("fx_scalping_enabled", true),
             newsScalpingEnabled = j.optBoolean("news_scalping_enabled", false),
             scalpRealEnabled = j.optBoolean("scalp_real_enabled", false),
             scalpRealEarlyTrail = j.optBoolean("scalp_real_early_trail", true),
@@ -946,11 +949,15 @@ class TradeApiClient(
         newsScalpingEnabled: Boolean? = null,
         scalpRealEnabled: Boolean? = null,
         scalpRealEarlyTrail: Boolean? = null,
+        fxScalpingEnabled: Boolean? = null,
     ): Boolean =
         withContext(Dispatchers.IO) {
             val body = JSONObject().put("enabled", enabled)
             if (enableInvalidationCut != null) {
                 body.put("enable_invalidation_cut", enableInvalidationCut)
+            }
+            if (fxScalpingEnabled != null) {
+                body.put("fx_scalping_enabled", fxScalpingEnabled)
             }
             if (newsScalpingEnabled != null) {
                 body.put("news_scalping_enabled", newsScalpingEnabled)

@@ -20,6 +20,27 @@ SCALP_DEFAULT_SYMBOLS: tuple[str, ...] = (
     "R_10",
 )
 
+# Always-On FX & Gold Technical Scalp pairs (session-gated: London + NY overlap, spread-gated)
+SCALP_FX_SYMBOLS: tuple[str, ...] = (
+    "frxXAUUSD",
+    "frxEURUSD",
+    "frxGBPUSD",
+    "frxUSDJPY",
+)
+
+SCALP_ALL_SYMBOLS: tuple[str, ...] = SCALP_DEFAULT_SYMBOLS + SCALP_FX_SYMBOLS
+
+
+def is_fx_scalp_session_open(epoch: int) -> bool:
+    """Return True during active institutional FX sessions (London 07:00-11:00 & NY overlap 12:00-16:30 UTC)."""
+    dt = datetime.fromtimestamp(int(epoch), tz=timezone.utc)
+    if dt.weekday() >= 5:
+        return False
+    h, m = dt.hour, dt.minute
+    in_london = 7 <= h < 11
+    in_ny_overlap = (12 <= h < 16) or (h == 16 and m < 30)
+    return in_london or in_ny_overlap
+
 
 @dataclass(frozen=True, slots=True)
 class ScalpConfig:
@@ -40,6 +61,8 @@ class ScalpConfig:
     max_sl_atr: float = 2.2
     sl_wick_buffer_atr: float = 0.35
     tp_r: float = 2.00
+    fx_tp_r: float = 1.60            # Tighter target for non-news FX scalps (faster mean-reversion than synthetics)
+    fx_max_spread_to_m5_atr_pct: float = 20.0  # Strict spread gate for FX technical scalps
     max_hold_minutes: int = 0
     enable_invalidation_cut: bool = False
     invalidation_cut_min_loss_r: float = -0.55
@@ -338,6 +361,17 @@ class ScalpSignalEngine:
         if prev is None or not snap.scalp_ready:
             return None
 
+        is_fx = self.symbol.startswith("frx")
+        ts = candle.close_epoch if candle.close_epoch is not None else candle.epoch + 300
+        if is_fx:
+            if not is_fx_scalp_session_open(ts):
+                return None
+            if (
+                snap.spread_to_atr_pct is not None
+                and snap.spread_to_atr_pct > self.cfg.fx_max_spread_to_m5_atr_pct
+            ):
+                return None
+
         ema9 = self.strength.m5_ema9
         ema21 = self.strength.m5_ema21
         m5_rsi = self.strength.m5_rsi
@@ -348,6 +382,7 @@ class ScalpSignalEngine:
         if candle.body_ratio < self.cfg.min_body_ratio:
             return None
 
+        eff_tp_r = self.cfg.fx_tp_r if is_fx else self.cfg.tp_r
         direction = snap.direction
         if direction == Direction.LONG:
             if not (ema9 > ema21 and candle.is_bullish and candle.close > ema9 and candle.close > ema21):
@@ -366,7 +401,7 @@ class ScalpSignalEngine:
             sl_dist = max(self.cfg.min_sl_atr * m5_atr, min(self.cfg.max_sl_atr * m5_atr, sl_dist))
             stop_loss = candle.close - sl_dist
             tp1 = candle.close + (1.0 * sl_dist)
-            tp2 = candle.close + (self.cfg.tp_r * sl_dist)
+            tp2 = candle.close + (eff_tp_r * sl_dist)
 
         elif direction == Direction.SHORT:
             if not (ema9 < ema21 and candle.is_bearish and candle.close < ema9 and candle.close < ema21):
@@ -384,11 +419,13 @@ class ScalpSignalEngine:
             sl_dist = max(self.cfg.min_sl_atr * m5_atr, min(self.cfg.max_sl_atr * m5_atr, sl_dist))
             stop_loss = candle.close + sl_dist
             tp1 = candle.close - (1.0 * sl_dist)
-            tp2 = candle.close - (self.cfg.tp_r * sl_dist)
+            tp2 = candle.close - (eff_tp_r * sl_dist)
         else:
             return None
 
-        ts = candle.close_epoch if candle.close_epoch is not None else candle.epoch + 300
+        strat_name = "m5_fx_tech_scalp" if is_fx else "m5_strength_scalp"
+        scalp_kind = "fx_tech" if is_fx else "synthetic"
+        label_prefix = "M5 FX Tech Scalp" if is_fx else "M5 Scalp Pullback"
         return TradeSignal(
             symbol=self.symbol,
             direction=direction,
@@ -398,14 +435,15 @@ class ScalpSignalEngine:
             tp2=tp2,
             timestamp=ts,
             reason=(
-                f"M5 Scalp Pullback ({direction.value} · Strength {snap.score}/100 · "
+                f"{label_prefix} ({direction.value} · Strength {snap.score}/100 · "
                 f"M15 ADX {snap.m15_adx:.1f} · M5 RSI {m5_rsi:.1f})"
             ),
             order_type="MARKET",
             confluence_score=snap.score,
             metadata={
                 "trade_mode": "scalp",
-                "strategy": "m5_strength_scalp",
+                "scalp_kind": scalp_kind,
+                "strategy": strat_name,
                 "strength_score": snap.score,
                 "strength_regime": snap.regime,
                 "m15_adx": snap.m15_adx,
