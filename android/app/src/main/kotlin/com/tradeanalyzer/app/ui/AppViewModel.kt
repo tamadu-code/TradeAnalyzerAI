@@ -1005,12 +1005,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         enableInvalidationCut: Boolean? = null,
         newsScalpingEnabled: Boolean? = null,
         scalpRealEnabled: Boolean? = null,
+        scalpRealEarlyTrail: Boolean? = null,
     ) {
         if (_ui.value.user?.isOwner != true) return
         viewModelScope.launch {
             _ui.update { it.copy(scalpBusy = true) }
             runCatching {
-                api.toggleScalpMode(enabled, enableInvalidationCut, newsScalpingEnabled, scalpRealEnabled)
+                api.toggleScalpMode(enabled, enableInvalidationCut, newsScalpingEnabled, scalpRealEnabled, scalpRealEarlyTrail)
                 api.getScalpStatus()
             }.onSuccess { status ->
                 _ui.update {

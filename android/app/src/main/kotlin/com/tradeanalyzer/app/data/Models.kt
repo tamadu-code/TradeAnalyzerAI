@@ -548,6 +548,7 @@ data class ScalpLabStatus(
     val enabled: Boolean = false,
     val newsScalpingEnabled: Boolean = false,
     val scalpRealEnabled: Boolean = false,
+    val scalpRealEarlyTrail: Boolean = true,
     val scalpRealStakeUsd: Double = 1.0,
     val scalpRealSymbols: List<String> = listOf("R_50", "1HZ50V"),
     val scalpRealDailyTrades: Int = 0,

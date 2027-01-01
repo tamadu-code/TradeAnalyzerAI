@@ -909,9 +909,10 @@ class TradeApiClient(
             enabled = j.optBoolean("enabled", false),
             newsScalpingEnabled = j.optBoolean("news_scalping_enabled", false),
             scalpRealEnabled = j.optBoolean("scalp_real_enabled", false),
+            scalpRealEarlyTrail = j.optBoolean("scalp_real_early_trail", true),
             scalpRealStakeUsd = j.optDouble("scalp_real_stake_usd", 1.0),
             scalpRealSymbols = if (realSyms.isNotEmpty()) realSyms else listOf("R_50", "1HZ50V"),
-            scalpRealDailyTrades = realCb?.optInt("daily_trades_count", 0) ?: 0,
+            scalpRealDailyTrades = realCb?.optInt("daily_trades_opened", 0) ?: 0,
             scalpRealLossStreak = realCb?.optInt("global_loss_streak", 0) ?: 0,
             scalpRealPauseRemainingSec = realCb?.optInt("global_pause_remaining_sec", 0) ?: 0,
             enableInvalidationCut = j.optBoolean("enable_invalidation_cut", false),
@@ -944,6 +945,7 @@ class TradeApiClient(
         enableInvalidationCut: Boolean? = null,
         newsScalpingEnabled: Boolean? = null,
         scalpRealEnabled: Boolean? = null,
+        scalpRealEarlyTrail: Boolean? = null,
     ): Boolean =
         withContext(Dispatchers.IO) {
             val body = JSONObject().put("enabled", enabled)
@@ -955,6 +957,9 @@ class TradeApiClient(
             }
             if (scalpRealEnabled != null) {
                 body.put("scalp_real_enabled", scalpRealEnabled)
+            }
+            if (scalpRealEarlyTrail != null) {
+                body.put("scalp_real_early_trail", scalpRealEarlyTrail)
             }
             val resp = postJson("/api/scalp/toggle", body)
             resp.optBoolean("enabled", enabled)
