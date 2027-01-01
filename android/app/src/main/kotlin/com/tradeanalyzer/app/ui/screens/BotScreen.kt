@@ -44,10 +44,8 @@ import com.tradeanalyzer.app.ui.theme.LocalBrandColors
 import kotlin.math.abs
 
 private enum class BotSubTab(val label: String) {
-    LEARNING("LEARNING"),
-    SCALP("SCALP"),
-    SIMULATOR("SIMULATOR"),
-    JOURNAL("JOURNAL"),
+    DAY_LAB("DAY LAB"),
+    SCALP("⚡ SCALP LAB"),
 }
 
 @Composable
@@ -63,7 +61,7 @@ fun BotScreen(
     onRunSimulation: (symbol: String, strategy: String, entryMode: String, tp2R: Double, useTrend: Boolean) -> Unit,
 ) {
     val c = LocalBrandColors.current
-    var subTab by rememberSaveable { mutableStateOf(BotSubTab.LEARNING) }
+    var subTab by rememberSaveable { mutableStateOf(BotSubTab.DAY_LAB) }
 
     Column(
         modifier = Modifier
@@ -72,17 +70,15 @@ fun BotScreen(
     ) {
         Mt5TopBar(
             title = when (subTab) {
-                BotSubTab.LEARNING -> "Bot · Learning & DNA"
-                BotSubTab.SCALP -> "Bot · Scalp Lab (Demo)"
-                BotSubTab.SIMULATOR -> "Bot · Strategy Simulator"
-                BotSubTab.JOURNAL -> "Bot · Live Journal"
+                BotSubTab.DAY_LAB -> "Bot · Day Lab"
+                BotSubTab.SCALP -> "Bot · Scalp Lab"
             },
             onOpenDrawer = onOpenDrawer,
             actions = {
             },
         )
 
-        // MT5 Flat Underline 3-Tab Sub-Navigation (matches Web: Learning | Simulator | Journal)
+        // MT5 Flat Underline 2-Tab Sub-Navigation (matches Web: Day Lab | Scalp Lab)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -118,7 +114,7 @@ fun BotScreen(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (subTab) {
-                BotSubTab.LEARNING -> LearningScreen(
+                BotSubTab.DAY_LAB -> LearningScreen(
                     state = state,
                     onLoadLearning = onLoadLearning,
                     onRunCycle = onRunCycle,
@@ -130,14 +126,6 @@ fun BotScreen(
                     onRefresh = onLoadScalp,
                     onToggle = onToggleScalp,
                     onUnpauseSymbol = onUnpauseScalpSymbol,
-                )
-                BotSubTab.SIMULATOR -> SimulatorScreen(
-                    state = state,
-                    onRunSimulation = onRunSimulation,
-                )
-                BotSubTab.JOURNAL -> JournalScreen(
-                    entries = state.journal,
-                    onRefresh = onLoadJournal,
                 )
             }
         }
