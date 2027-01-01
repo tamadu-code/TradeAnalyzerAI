@@ -676,6 +676,33 @@ def test_always_on_fx_scalp_session_and_promotion_logic(monkeypatch, tmp_path: P
     assert ready_tech is True, reason_tech
 
 
+def test_real_cross_bot_one_trade_per_market_guard() -> None:
+    """Option 1: Never allow both Day and Scalp to hold open Real trades on the same symbol."""
+    import src.api.server as srv
+
+    open_real_day = [{"contract_id": 77001, "symbol": "R_50"}]
+    # Same symbol (R_50) is blocked for the other bot
+    blocked, reason = srv.has_open_real_symbol_exposure("R_50", open_real_day)
+    assert blocked is True
+    assert "REAL_CROSS_BOT_SYMBOL_LOCK" in str(reason)
+
+    # Different symbol (1HZ50V) is allowed (does not throttle growth across other markets)
+    allowed_other, _ = srv.has_open_real_symbol_exposure("1HZ50V", open_real_day)
+    assert allowed_other is False
+
+    # In-memory recent open also blocks simultaneous cache-race double-entry within 180s
+    blocked_recent, _ = srv.has_open_real_symbol_exposure(
+        "R_50", [], recent_opens={"R_50": ("day", 1000.0)}, now_ts=1045.0
+    )
+    assert blocked_recent is True
+    # After 180s window expires and trade is closed, allowed again
+    expired_recent, _ = srv.has_open_real_symbol_exposure(
+        "R_50", [], recent_opens={"R_50": ("day", 1000.0)}, now_ts=1200.0
+    )
+    assert expired_recent is False
+
+
+
 
 
 

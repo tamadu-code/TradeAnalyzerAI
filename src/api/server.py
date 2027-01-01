@@ -128,6 +128,39 @@ _SCALP_EXEC_LOCKS: dict[str, asyncio.Lock] = {}
 _SCALP_GLOBAL_EXEC_LOCK: asyncio.Lock = asyncio.Lock()
 # In-memory guard for recently opened scalps (avoids 120s portfolio cache races on simultaneous signals)
 _RECENT_SCALP_OPENS: dict[str, tuple[str, float]] = {}  # symbol -> (direction, unix_ts)
+# Cross-Bot Real-Money One-Trade-Per-Market guard (prevents Day + Scalp double exposure on same Real symbol)
+_RECENT_REAL_SYMBOL_OPENS: dict[str, tuple[str, float]] = {}  # SYMBOL_UPPER -> (mode, unix_ts)
+
+
+def has_open_real_symbol_exposure(
+    symbol: str,
+    all_open_real_trades: list[dict[str, Any]],
+    recent_opens: dict[str, tuple[str, float]] | None = None,
+    now_ts: float | None = None,
+) -> tuple[bool, str | None]:
+    """Return `(True, reason)` if ANY Real trade (Day or Scalp) is already open on `symbol`.
+
+    Enforces Option 1 (One Real Trade Per Market) across Day Trading and Scalping
+    without restricting Demo proving-ground data collection.
+    """
+    target = str(symbol or "").strip().upper()
+    if not target:
+        return False, None
+    for tr in all_open_real_trades or []:
+        t_sym = str(tr.get("symbol") or "").strip().upper()
+        if t_sym == target:
+            cid = tr.get("contract_id")
+            is_sc = cid is not None and str(cid).isdigit() and int(cid) in REAL_SCALP_CONTRACT_IDS
+            owner_lbl = "Scalp" if is_sc else "Day"
+            return True, f"REAL_CROSS_BOT_SYMBOL_LOCK ({symbol} already has an open Real {owner_lbl} trade)"
+    if recent_opens:
+        ts_now = float(now_ts if now_ts is not None else time.time())
+        entry = recent_opens.get(target)
+        if entry is not None:
+            o_mode, o_ts = entry
+            if (ts_now - o_ts) <= 180.0:
+                return True, f"REAL_CROSS_BOT_SYMBOL_LOCK ({symbol} Real {o_mode} trade opened moments ago)"
+    return False, None
 SCALP_BREAKER = ScalpCircuitBreaker(cfg=ScalpConfig(enabled=False, symbols=SCALP_DEFAULT_SYMBOLS))
 REAL_SCALP_DEFAULT_PILOT_SYMBOLS: tuple[str, ...] = ("R_50", "1HZ50V")
 REAL_SCALP_CONTRACT_IDS: set[int] = set()
@@ -1238,6 +1271,13 @@ async def _auto_execute_demo_locked(
                         if STATE.pending_signal:
                             STATE.pending_signal["status"] = f"DEMO LAB ONLY ({real_reason})"
                         return []
+                    # Option 1: Cross-Bot One Real Trade Per Market (never stack Day + Scalp on same Real symbol)
+                    dup_real, dup_reason = has_open_real_symbol_exposure(
+                        sig.symbol, leg_open_raw, _RECENT_REAL_SYMBOL_OPENS
+                    )
+                    if dup_real:
+                        logger.info("Real Day trade skipped on %s: %s", sig.symbol, dup_reason)
+                        return []
                 leg_shield = compute_auto_risk_shield(
                     balance=leg_bal,
                     risk_pct=owner_risk_pct,
@@ -1273,6 +1313,8 @@ async def _auto_execute_demo_locked(
                     entry_price=float(sig.entry_price),
                     stop_loss=float(sig.stop_loss),
                 )
+                if is_real_leg and leg_recs:
+                    _RECENT_REAL_SYMBOL_OPENS[sig.symbol.upper()] = ("day", time.time())
                 if not is_real_leg:
                     for rec in leg_recs:
                         if rec.get("contract_id") is not None:
@@ -1862,12 +1904,20 @@ async def _execute_real_scalp_pilot(sig: TradeSignal) -> dict[str, Any] | None:
             logger.info("Real Scalp Pilot skipped on %s: Real balance $%.2f < stake $%.2f", sig.symbol, real_bal, stake_usd)
             return None
         r_book = await REAL_EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=60.0, profit_table_ttl=60.0)
+        all_open_real = r_book.get("open_trades", [])
+        now_ts = time.time()
+        # Option 1: Cross-Bot One Real Trade Per Market (never stack Scalp on a symbol with an open Real Day trade)
+        dup_real, dup_reason = has_open_real_symbol_exposure(
+            sig.symbol, all_open_real, _RECENT_REAL_SYMBOL_OPENS, now_ts
+        )
+        if dup_real:
+            logger.info("Real Scalp Pilot skipped on %s: %s", sig.symbol, dup_reason)
+            return None
         open_real_scalps = [
             t
-            for t in r_book.get("open_trades", [])
+            for t in all_open_real
             if t.get("contract_id") is not None and int(t["contract_id"]) in REAL_SCALP_CONTRACT_IDS
         ]
-        now_ts = time.time()
         allowed, reject_reason = REAL_SCALP_BREAKER.can_open(sig.symbol, open_real_scalps, now_ts, real_bal)
         if not allowed:
             logger.info("Real Scalp Pilot skipped on %s: %s", sig.symbol, reject_reason)
@@ -1887,6 +1937,8 @@ async def _execute_real_scalp_pilot(sig: TradeSignal) -> dict[str, Any] | None:
             stop_loss=float(sig.stop_loss),
         )
         REAL_SCALP_BREAKER.record_trade_opened(sig.symbol, now_ts)
+        if recs:
+            _RECENT_REAL_SYMBOL_OPENS[sig.symbol.upper()] = ("scalp", now_ts)
         for rec in recs:
             cid = rec.get("contract_id")
             if cid is not None:
