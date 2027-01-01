@@ -1643,6 +1643,7 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
                 logger.info("Forex Scalp skipped by FX Currency Strength on %s: %s", sig.symbol, fx_reason)
                 return
 
+        demo_opened: dict[str, Any] | None = None
         _sync_scalp_breaker_from_state()
         try:
             EXECUTOR.client = _get_owner_deriv_client()
@@ -1655,116 +1656,140 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
             ]
             demo_acc = _get_owner_deriv_client().get_active_account(account_mode="demo", allow_real=False)
             demo_bal = float(demo_acc.get("balance", 0.0))
-            if demo_bal <= 0.0:
-                return
-            now_ts = time.time()
-            # Prune expired recent-open entries (>180s)
-            for k, (_, ts_val) in list(_RECENT_SCALP_OPENS.items()):
-                if now_ts - ts_val > 180.0:
-                    _RECENT_SCALP_OPENS.pop(k, None)
-            if sig.symbol.startswith("frx"):
-                corr_blocked, corr_reason = _has_correlated_fx_scalp(
-                    sig.symbol, sig.direction.value, open_scalps, _RECENT_SCALP_OPENS, now_ts
-                )
-                if corr_blocked:
-                    logger.info("Forex Scalp skipped by Correlation Guard on %s: %s", sig.symbol, corr_reason)
-                    return
-            allowed, reject_reason = SCALP_BREAKER.can_open(sig.symbol, open_scalps, now_ts, demo_bal)
-            if not allowed:
-                logger.info("Scalp Lab skipped on %s: %s", sig.symbol, reject_reason)
-                return
-
-            stake_usd = round(max(1.0, demo_bal * (SCALP_BREAKER.cfg.risk_per_trade_pct / 100.0)), 2)
-            tp_r = float(SCALP_BREAKER.cfg.tp_r)
-            recs = await EXECUTOR.execute_split_trade(
-                symbol=sig.symbol,
-                direction=sig.direction.value,
-                total_risk_usd=stake_usd,
-                tp1_r=1.0,
-                tp2_r=tp_r,
-                entry_price=float(sig.entry_price),
-                stop_loss=float(sig.stop_loss),
-            )
-            SCALP_BREAKER.record_trade_opened(sig.symbol, now_ts)
-            if recs:
-                _RECENT_SCALP_OPENS[sig.symbol] = (sig.direction.value, now_ts)
-            dna_ctx = {
-                "strategy": "fundamental_news_scalp" if is_news_scalp else "m5_strength_scalp",
-                "h4_bias": sig.metadata.get("h1_bias", "NEUTRAL"),
-                "h1_bias": sig.metadata.get("h1_bias", "NEUTRAL"),
-                "h4_h1_aligned": True,
-                "adx": sig.metadata.get("m15_adx"),
-                "rsi": sig.metadata.get("m5_rsi"),
-                "atr": sig.metadata.get("m5_atr"),
-                "indicator_verdict": (
-                    f"NEWS_{sig.metadata.get('news_event', 'MACRO')}"
-                    if is_news_scalp
-                    else f"STRENGTH_{sig.metadata.get('strength_score', 0)}"
-                ),
-                "indicator_score_pct": sig.metadata.get("strength_score", 0),
-            }
-            for rec in recs:
-                cid = rec.get("contract_id")
-                if cid is not None:
-                    cid_int = int(cid)
-                    SCALP_CONTRACT_IDS.add(cid_int)
-                    LEARNER.dna_recorder.record_entry(
-                        contract_id=cid_int,
-                        symbol=sig.symbol,
-                        direction=sig.direction.value,
-                        stake_usd=float(rec.get("buy_price", stake_usd)),
-                        tp_usd=float(rec.get("take_profit_usd", stake_usd * tp_r)),
-                        ticket_role="SCALP_NEWS_DEMO" if is_news_scalp else "SCALP_DEMO",
-                        dna_context=dna_ctx,
-                        trade_mode="scalp",
+            if demo_bal > 0.0:
+                now_ts = time.time()
+                # Prune expired recent-open entries (>180s)
+                for k, (_, ts_val) in list(_RECENT_SCALP_OPENS.items()):
+                    if now_ts - ts_val > 180.0:
+                        _RECENT_SCALP_OPENS.pop(k, None)
+                corr_blocked = False
+                if sig.symbol.startswith("frx"):
+                    corr_blocked, corr_reason = _has_correlated_fx_scalp(
+                        sig.symbol, sig.direction.value, open_scalps, _RECENT_SCALP_OPENS, now_ts
                     )
-            if recs:
-                _DERIV_TRADES_CACHE["ts"] = 0.0
-                _DERIV_ACC_CACHE["ts"] = 0.0
-                sym_name = friendly_symbol(sig.symbol)
-                dir_txt = friendly_direction(sig.direction.value)
-                used_mult = recs[0].get("multiplier")
-                mult_tag = f" · {used_mult}x" if used_mult else ""
+                    if corr_blocked:
+                        logger.info("Forex Scalp skipped by Correlation Guard on %s: %s", sig.symbol, corr_reason)
+                if not corr_blocked:
+                    allowed, reject_reason = SCALP_BREAKER.can_open(sig.symbol, open_scalps, now_ts, demo_bal)
+                    if not allowed:
+                        logger.info("Scalp Lab skipped on %s: %s", sig.symbol, reject_reason)
+                    else:
+                        stake_usd = round(max(1.0, demo_bal * (SCALP_BREAKER.cfg.risk_per_trade_pct / 100.0)), 2)
+                        tp_r = float(SCALP_BREAKER.cfg.tp_r)
+                        recs = await EXECUTOR.execute_split_trade(
+                            symbol=sig.symbol,
+                            direction=sig.direction.value,
+                            total_risk_usd=stake_usd,
+                            tp1_r=1.0,
+                            tp2_r=tp_r,
+                            entry_price=float(sig.entry_price),
+                            stop_loss=float(sig.stop_loss),
+                        )
+                        SCALP_BREAKER.record_trade_opened(sig.symbol, now_ts)
+                        if recs:
+                            _RECENT_SCALP_OPENS[sig.symbol] = (sig.direction.value, now_ts)
+                        dna_ctx = {
+                            "strategy": "fundamental_news_scalp" if is_news_scalp else "m5_strength_scalp",
+                            "h4_bias": sig.metadata.get("h1_bias", "NEUTRAL"),
+                            "h1_bias": sig.metadata.get("h1_bias", "NEUTRAL"),
+                            "h4_h1_aligned": True,
+                            "adx": sig.metadata.get("m15_adx"),
+                            "rsi": sig.metadata.get("m5_rsi"),
+                            "atr": sig.metadata.get("m5_atr"),
+                            "indicator_verdict": (
+                                f"NEWS_{sig.metadata.get('news_event', 'MACRO')}"
+                                if is_news_scalp
+                                else f"STRENGTH_{sig.metadata.get('strength_score', 0)}"
+                            ),
+                            "indicator_score_pct": sig.metadata.get("strength_score", 0),
+                        }
+                        for rec in recs:
+                            cid = rec.get("contract_id")
+                            if cid is not None:
+                                cid_int = int(cid)
+                                SCALP_CONTRACT_IDS.add(cid_int)
+                                LEARNER.dna_recorder.record_entry(
+                                    contract_id=cid_int,
+                                    symbol=sig.symbol,
+                                    direction=sig.direction.value,
+                                    stake_usd=float(rec.get("buy_price", stake_usd)),
+                                    tp_usd=float(rec.get("take_profit_usd", stake_usd * tp_r)),
+                                    ticket_role="SCALP_NEWS_DEMO" if is_news_scalp else "SCALP_DEMO",
+                                    dna_context=dna_ctx,
+                                    trade_mode="scalp",
+                                )
+                        if recs:
+                            _DERIV_TRADES_CACHE["ts"] = 0.0
+                            _DERIV_ACC_CACHE["ts"] = 0.0
+                            demo_opened = {
+                                "stake_usd": stake_usd,
+                                "tp_r": tp_r,
+                                "multiplier": recs[0].get("multiplier"),
+                            }
+        except Exception as exc:
+            logger.warning("Scalp Lab execution failed on %s: %s", sig.symbol, exc)
+
+        # Option B: Isolated Real-Money Scalp Pilot (explicit Owner opt-in)
+        real_opened: dict[str, Any] | None = None
+        if STATE.scalp_real_enabled and not is_news_scalp and not STATE.emergency_stop:
+            real_opened = await _execute_real_scalp_pilot(sig)
+
+        # Send ONE unified Telegram open alert (+ 1 chart) whenever Real and/or Demo opened
+        if demo_opened or real_opened:
+            sym_name = friendly_symbol(sig.symbol)
+            dir_txt = friendly_direction(sig.direction.value)
+            used_mult = (real_opened or demo_opened or {}).get("multiplier")
+            mult_tag = f" · {used_mult}x" if used_mult else ""
+            tp_r_eff = float((real_opened or demo_opened or {}).get("tp_r", SCALP_BREAKER.cfg.tp_r))
+            detail_line = (
+                f"Catalyst: <b>{sig.metadata.get('news_bias_source', sig.metadata.get('news_event', 'High-Impact News'))}</b>"
+                if is_news_scalp
+                else f"Strength: <b>{sig.metadata.get('strength_score', 0)}/100</b> (M15 ADX {sig.metadata.get('m15_adx', 0):.1f})"
+            )
+            lock_txt = (
+                "+0.10R at +0.50R · +0.40R at +0.85R · +0.90R at +1.35R"
+                if STATE.scalp_real_early_trail
+                else "+0.90R at +1.35R · Trails -0.25R at +1.65R"
+            )
+            if real_opened and demo_opened:
+                header = "💵⚡ <b>SCALP OPENED (REAL + DEMO)</b>"
+                r_st = float(real_opened["stake_usd"])
+                d_st = float(demo_opened["stake_usd"])
+                risk_lines = (
+                    f"REAL: Risking <b>${r_st:.2f}</b> · Target <b>1:{tp_r_eff:g} (+${r_st * tp_r_eff:.2f})</b>\n"
+                    f"DEMO: Risking <b>${d_st:.2f}</b> · Target <b>1:{tp_r_eff:g} (+${d_st * tp_r_eff:.2f})</b>"
+                )
+            elif real_opened:
+                header = "💵⚡ <b>[REAL MONEY] SCALP PILOT Opened</b>"
+                r_st = float(real_opened["stake_usd"])
+                risk_lines = f"Risking: <b>${r_st:.2f} REAL</b> · Target: <b>1:{tp_r_eff:g} (+${r_st * tp_r_eff:.2f})</b>"
+            else:
                 header = (
                     "📰 <b>FUNDAMENTAL NEWS SCALP (DEMO) Opened</b>"
                     if is_news_scalp
                     else "⚡ <b>SCALP LAB (DEMO) Opened</b>"
                 )
-                detail_line = (
-                    f"Catalyst: <b>{sig.metadata.get('news_bias_source', sig.metadata.get('news_event', 'High-Impact News'))}</b>"
-                    if is_news_scalp
-                    else f"Strength: <b>{sig.metadata.get('strength_score', 0)}/100</b> (M15 ADX {sig.metadata.get('m15_adx', 0):.1f})"
-                )
-                demo_lock_txt = (
-                    "+0.10R at +0.50R · +0.40R at +0.85R · +0.90R at +1.35R"
-                    if STATE.scalp_real_early_trail
-                    else "+0.90R at +1.35R · Trails -0.25R at +1.65R"
-                )
-                _notify_owner_with_chart_bg(
-                    f"{header}\n"
-                    f"<b>{dir_txt}</b> · {sym_name}{mult_tag}\n"
-                    f"{detail_line}\n"
-                    f"Risking: <b>${stake_usd:.2f}</b> · Target: <b>1:{tp_r:g} (+${stake_usd * tp_r:.2f})</b>\n"
-                    f"Profit-Lock: {demo_lock_txt}",
-                    symbol=sig.symbol,
-                    direction=sig.direction.value,
-                    entry=float(sig.entry_price),
-                    stop_loss=float(sig.stop_loss),
-                    target_rr=tp_r,
-                )
-        except Exception as exc:
-            logger.warning("Scalp Lab execution failed on %s: %s", sig.symbol, exc)
-
-        # Option B: Isolated Real-Money Scalp Pilot (explicit Owner opt-in, strict $1.00 / 1-open / 3-day / 2-loss guard)
-        if STATE.scalp_real_enabled and not is_news_scalp and not STATE.emergency_stop:
-            await _execute_real_scalp_pilot(sig)
+                d_st = float(demo_opened["stake_usd"])  # type: ignore[index]
+                risk_lines = f"Risking: <b>${d_st:.2f}</b> · Target: <b>1:{tp_r_eff:g} (+${d_st * tp_r_eff:.2f})</b>"
+            _notify_owner_with_chart_bg(
+                f"{header}\n"
+                f"<b>{dir_txt}</b> · {sym_name}{mult_tag}\n"
+                f"{detail_line}\n"
+                f"{risk_lines}\n"
+                f"Profit-Lock: {lock_txt}",
+                symbol=sig.symbol,
+                direction=sig.direction.value,
+                entry=float(sig.entry_price),
+                stop_loss=float(sig.stop_loss),
+                target_rr=tp_r_eff,
+            )
 
 
-async def _execute_real_scalp_pilot(sig: TradeSignal) -> None:
+async def _execute_real_scalp_pilot(sig: TradeSignal) -> dict[str, Any] | None:
     """Execute one isolated Owner Real-Money Scalp Pilot trade on approved pilot/A-List symbols."""
     _sync_scalp_breaker_from_state()
     if sig.symbol not in REAL_SCALP_BREAKER.cfg.symbols:
-        return
+        return None
     try:
         REAL_EXECUTOR.client = _get_owner_deriv_client()
         REAL_EXECUTOR.set_account_mode("real", allow_real=True)
@@ -1773,8 +1798,8 @@ async def _execute_real_scalp_pilot(sig: TradeSignal) -> None:
         stake_usd = round(max(1.0, min(5.0, float(STATE.scalp_real_stake_usd or 1.0))), 2)
         if real_bal < stake_usd:
             logger.info("Real Scalp Pilot skipped on %s: Real balance $%.2f < stake $%.2f", sig.symbol, real_bal, stake_usd)
-            return
-        r_book = await REAL_EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=15.0, profit_table_ttl=45.0)
+            return None
+        r_book = await REAL_EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=60.0, profit_table_ttl=60.0)
         open_real_scalps = [
             t
             for t in r_book.get("open_trades", [])
@@ -1784,7 +1809,7 @@ async def _execute_real_scalp_pilot(sig: TradeSignal) -> None:
         allowed, reject_reason = REAL_SCALP_BREAKER.can_open(sig.symbol, open_real_scalps, now_ts, real_bal)
         if not allowed:
             logger.info("Real Scalp Pilot skipped on %s: %s", sig.symbol, reject_reason)
-            return
+            return None
         tp_r = float(REAL_SCALP_BREAKER.cfg.tp_r)
         recs = await REAL_EXECUTOR.execute_split_trade(
             symbol=sig.symbol,
@@ -1804,29 +1829,15 @@ async def _execute_real_scalp_pilot(sig: TradeSignal) -> None:
             STATE.save_vault()
             _DERIV_REAL_TRADES_CACHE["ts"] = 0.0
             _DERIV_REAL_ACC_CACHE["ts"] = 0.0
-            sym_name = friendly_symbol(sig.symbol)
-            dir_txt = friendly_direction(sig.direction.value)
-            used_mult = recs[0].get("multiplier")
-            mult_tag = f" · {used_mult}x" if used_mult else ""
-            lock_txt = (
-                "+0.10R at +0.50R · +0.40R at +0.85R · +0.90R at +1.35R"
-                if STATE.scalp_real_early_trail
-                else "+0.90R at +1.35R · Trails -0.25R at +1.65R"
-            )
-            _notify_owner_with_chart_bg(
-                f"💵⚡ <b>[REAL MONEY] SCALP PILOT Opened</b>\n"
-                f"<b>{dir_txt}</b> · {sym_name}{mult_tag}\n"
-                f"Strength: <b>{sig.metadata.get('strength_score', 0)}/100</b> (M15 ADX {sig.metadata.get('m15_adx', 0):.1f})\n"
-                f"Risking: <b>${stake_usd:.2f} REAL</b> · Target: <b>1:{tp_r:g} (+${stake_usd * tp_r:.2f})</b>\n"
-                f"Profit-Lock: {lock_txt}",
-                symbol=sig.symbol,
-                direction=sig.direction.value,
-                entry=float(sig.entry_price),
-                stop_loss=float(sig.stop_loss),
-                target_rr=tp_r,
-            )
+            return {
+                "stake_usd": stake_usd,
+                "tp_r": tp_r,
+                "multiplier": recs[0].get("multiplier"),
+            }
+        return None
     except Exception as exc:
         logger.warning("Real Scalp Pilot execution failed on %s: %s", sig.symbol, exc)
+        return None
 
 
 def _build_scanner_for_symbol(
