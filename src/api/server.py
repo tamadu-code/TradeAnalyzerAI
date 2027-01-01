@@ -2385,7 +2385,7 @@ def _position_target_rr(tr: dict[str, Any], default_rr: float) -> float:
 
 
 def _effective_peak_r(cid_int: int, cur_r: float, stake: float) -> float:
-    """Return peak R for `cid_int`, restoring persisted Trade DNA MFE across container restarts."""
+    """Return monotonic peak R for `cid_int`, ratcheting upward immediately & persisting Real peaks."""
     mem_peak = _PROFIT_LOCK_PEAKS.get(cid_int, 0.0)
     dna_peak = 0.0
     rec = LEARNER.dna_recorder.records.get(str(cid_int))
@@ -2393,7 +2393,15 @@ def _effective_peak_r(cid_int: int, cur_r: float, stake: float) -> float:
         dna_mfe = float(rec.get("mfe_usd", 0.0) or 0.0)
         if dna_mfe > 0.0:
             dna_peak = dna_mfe / stake
-    return max(mem_peak, dna_peak, cur_r, 0.0)
+    peak = max(mem_peak, dna_peak, cur_r, 0.0)
+    if peak > mem_peak:
+        _PROFIT_LOCK_PEAKS[cid_int] = peak
+        if cid_int in REAL_SCALP_CONTRACT_IDS and (peak - mem_peak) >= 0.05 and "STATE" in globals():
+            try:
+                STATE.save_vault()
+            except Exception:
+                pass
+    return peak
 
 
 def _compute_trailing_stop_price(tr: dict[str, Any], floor_usd: float | None) -> float | None:
@@ -3012,7 +3020,7 @@ async def _profit_lock_watcher() -> None:
                 try:
                     REAL_EXECUTOR.client = _get_owner_deriv_client()
                     REAL_EXECUTOR.set_account_mode("real", allow_real=True)
-                    real_port_ttl = 15.0 if _PREV_OPEN_REAL_CIDS else 60.0
+                    real_port_ttl = 5.0 if (_PREV_OPEN_REAL_CIDS or REAL_SCALP_CONTRACT_IDS) else 60.0
                     r_book = await REAL_EXECUTOR.get_demo_trades(limit=200, portfolio_ttl=real_port_ttl, profit_table_ttl=45.0)
                     r_open = r_book.get("open_trades", [])
                     # Auto-adopt open Real Scalp Pilot trades across redeploys when Day-Trading Real Mode is OFF
@@ -3423,6 +3431,16 @@ class _RuntimeState:
                             REAL_SCALP_CONTRACT_IDS.add(int(cid_val))
                         except (TypeError, ValueError):
                             pass
+                saved_peaks = raw.get("real_profit_lock_peaks")
+                if isinstance(saved_peaks, dict):
+                    for k_cid, v_pk in saved_peaks.items():
+                        try:
+                            cid_i = int(k_cid)
+                            pk_f = float(v_pk)
+                            if pk_f > _PROFIT_LOCK_PEAKS.get(cid_i, 0.0):
+                                _PROFIT_LOCK_PEAKS[cid_i] = pk_f
+                        except (TypeError, ValueError):
+                            pass
                 return
             except Exception:
                 pass
@@ -3447,6 +3465,11 @@ class _RuntimeState:
                     "scalp_real_symbols": self.scalp_real_symbols,
                     "scalp_real_stake_usd": self.scalp_real_stake_usd,
                     "real_scalp_contract_ids": sorted(REAL_SCALP_CONTRACT_IDS)[-200:],
+                    "real_profit_lock_peaks": {
+                        str(k): round(float(v), 4)
+                        for k, v in _PROFIT_LOCK_PEAKS.items()
+                        if k in REAL_SCALP_CONTRACT_IDS and float(v) > 0.0
+                    },
                 },
                 indent=2,
             ),
