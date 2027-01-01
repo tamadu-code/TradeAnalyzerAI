@@ -316,7 +316,7 @@ private fun ScalpLabScreen(
                         onClick = { onToggle(on, null, null, null, !realEarly) },
                         enabled = !busy,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (realEarly) c.mt5Green else c.surfaceAlt,
+                            containerColor = if (realEarly) c.mt5Green else c.border,
                             contentColor = if (realEarly) c.bg else c.textMuted,
                         ),
                     ) {

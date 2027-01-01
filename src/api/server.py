@@ -3380,7 +3380,7 @@ def _rate_limit_clear(bucket: str) -> None:
     _AUTH_RATE_BUCKETS.pop(bucket, None)
 
 
-VAULT_PATH = PROJECT_ROOT / "data" / "vault.json"
+VAULT_PATH = _ARCHIVE_DIR / "vault.json"
 
 
 class _RuntimeState:
