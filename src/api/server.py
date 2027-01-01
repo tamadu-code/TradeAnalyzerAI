@@ -2937,13 +2937,67 @@ def _process_owner_closed_trade_alerts(
     return True
 
 
+def _sample_live_tick_peaks_1s() -> bool:
+    """Sample live 1s streaming prices from SCANNERS to capture Real/Demo profit spikes between polls.
+
+    Returns True if any open Real position appears to have retraced to or below its locked floor
+    so `_profit_lock_watcher` can verify & close immediately without waiting 5 seconds.
+    """
+    trigger_urgent_real_check = False
+    r_open = (_DERIV_REAL_TRADES_CACHE.get("data") or {}).get("open_trades") or []
+    d_open = (_DERIV_TRADES_CACHE.get("data") or {}).get("open_trades") or []
+    for is_real, trades in ((True, r_open), (False, d_open)):
+        for tr in trades:
+            cid = tr.get("contract_id")
+            if cid is None:
+                continue
+            cid_int = int(cid)
+            sym = str(tr.get("symbol") or "")
+            sc = SCANNERS.get(sym)
+            live_px = sc.status.last_price if sc is not None else None
+            if live_px is None:
+                continue
+            try:
+                sl_px = float(tr["stop_loss_price"]) if tr.get("stop_loss_price") is not None else None
+                tp_px = float(tr["take_profit_price"]) if tr.get("take_profit_price") is not None else None
+                stake = max(0.01, abs(float(tr.get("buy_price") or 0.0)))
+                sl_usd = abs(float(tr.get("stop_loss_usd") if tr.get("stop_loss_usd") is not None else stake))
+                tp_usd = abs(float(tr.get("take_profit_usd") or 0.0))
+                if sl_px is None or tp_px is None or abs(tp_px - sl_px) < 1e-12 or (tp_usd + sl_usd) <= 0.01:
+                    continue
+                est_profit = (float(live_px) - sl_px) * ((tp_usd + sl_usd) / (tp_px - sl_px)) - sl_usd
+                est_r = est_profit / stake
+                # Sanity clamp against outlier ticks
+                if est_r < -1.5 or est_r > 10.0:
+                    continue
+                peak_r = _effective_peak_r(cid_int, est_r, stake)
+                if is_real and cid_int in REAL_SCALP_CONTRACT_IDS:
+                    ov = SCALP_LEARNER.get_symbol_overrides(sym)
+                    floor_r = compute_scalp_trailing_floor_r(
+                        peak_r,
+                        arm_r=float(ov.get("ratchet_arm_r", 1.35)),
+                        lock_r=float(ov.get("ratchet_lock_r", 0.90)),
+                        early_trail=bool(STATE.scalp_real_early_trail),
+                    )
+                    if floor_r is not None and est_r <= floor_r + 0.02:
+                        trigger_urgent_real_check = True
+            except (TypeError, ValueError, ZeroDivisionError):
+                continue
+    return trigger_urgent_real_check
+
+
 async def _profit_lock_watcher() -> None:
-    """Rate-limit-safe 5s watcher: protects Owner & Friends with Trailing Stop + Momentum Guard."""
+    """Rate-limit-safe watcher with 1-second streaming peak capture for Owner & Friends."""
     global _CLOSED_ALERT_SEEDED, _REAL_CLOSED_ALERT_SEEDED, _PREV_OPEN_DEMO_CIDS, _PREV_OPEN_REAL_CIDS
     cycle_num = 0
     while True:
         try:
-            await asyncio.sleep(5)
+            # Capture live streaming peaks EVERY 1 second (0 extra API calls); wake early if a Real floor is hit
+            sleep_ticks = 2 if _PREV_OPEN_REAL_CIDS else 5
+            for _ in range(sleep_ticks):
+                await asyncio.sleep(1.0)
+                if not STATE.emergency_stop and _sample_live_tick_peaks_1s():
+                    break
             cycle_num += 1
             if STATE.emergency_stop:
                 continue
@@ -3010,6 +3064,7 @@ async def _profit_lock_watcher() -> None:
 
             # Also protect Owner Real open positions in background 24/7 whenever Real mode OR Real Scalp Pilot is active,
             # on first startup check (ts == 0), or while any Real trade remains open!
+            real_active_cids: set[int] = set()
             if (
                 STATE.trading_account_mode == "real"
                 or STATE.scalp_real_enabled
@@ -3020,7 +3075,7 @@ async def _profit_lock_watcher() -> None:
                 try:
                     REAL_EXECUTOR.client = _get_owner_deriv_client()
                     REAL_EXECUTOR.set_account_mode("real", allow_real=True)
-                    real_port_ttl = 5.0 if (_PREV_OPEN_REAL_CIDS or REAL_SCALP_CONTRACT_IDS) else 60.0
+                    real_port_ttl = 2.0 if (_PREV_OPEN_REAL_CIDS or REAL_SCALP_CONTRACT_IDS) else 60.0
                     r_book = await REAL_EXECUTOR.get_demo_trades(limit=200, portfolio_ttl=real_port_ttl, profit_table_ttl=45.0)
                     r_open = r_book.get("open_trades", [])
                     # Auto-adopt open Real Scalp Pilot trades across redeploys when Day-Trading Real Mode is OFF
@@ -3070,6 +3125,7 @@ async def _profit_lock_watcher() -> None:
                         track_dna=False,
                         balance=r_bal,
                     )
+                    real_active_cids = set(r_active)
                     r_still = [t for t in r_open if t.get("contract_id") is not None and int(t["contract_id"]) in r_active]
                     r_book["open_trades"] = _enrich_open_trades_with_trailing(r_still, default_rr=r_eff_rr, balance=r_bal)
                     _DERIV_REAL_TRADES_CACHE["ts"] = time.time()
@@ -3182,7 +3238,7 @@ async def _profit_lock_watcher() -> None:
 
             # Prune closed contract IDs from peak memory (only on cycles where friends were also checked, or if no friends)
             if cycle_num % 3 == 0 or not _FRIEND_EXECUTORS:
-                keep_cids = active_cids | friend_active_cids
+                keep_cids = active_cids | real_active_cids | friend_active_cids | _PREV_OPEN_REAL_CIDS
                 for stale_cid in [k for k in _PROFIT_LOCK_PEAKS if k not in keep_cids]:
                     _PROFIT_LOCK_PEAKS.pop(stale_cid, None)
         except asyncio.CancelledError:
