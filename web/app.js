@@ -77,13 +77,17 @@ function ownerViewQuery(prefix = "?") {
 function updateOwnerViewButtons() {
   const bar = document.getElementById("ownerViewSwitchBar");
   const isOwner = Boolean(currentUser && currentUser.role === "owner");
+  const isOwnerOrLocal = !currentUser || currentUser.role === "owner";
   if (bar) bar.style.display = isOwner ? "flex" : "none";
   const wsSwitch = document.getElementById("workspaceModeSwitch");
-  if (wsSwitch) wsSwitch.style.display = isOwner ? "inline-flex" : "none";
-  if (!isOwner) {
-    if (activeWorkspace !== "day") setWorkspaceMode("day", { persist: false, silent: true });
+  if (wsSwitch) wsSwitch.style.display = isOwnerOrLocal ? "inline-flex" : "none";
+  if (!isOwnerOrLocal) {
+    if (activeWorkspace !== "day" && typeof window.setWorkspaceMode === "function") {
+      window.setWorkspaceMode("day", { persist: false, silent: true });
+    }
     return;
   }
+  if (!isOwner) return;
   const eff = ownerViewMode || ((latestState && latestState.trading_account_mode) || "demo");
   const isRealView = eff === "real";
   const dot = document.getElementById("ownerViewDot");
@@ -2450,7 +2454,7 @@ async function init() {
     const changed = next !== activeWorkspace;
     // Save current workspace's chart symbol/timeframe before switching
     if (changed) {
-      workspaceChartState[activeWorkspace] = { symbol: currentSymbol, tf: currentTimeframe };
+      workspaceChartState[activeWorkspace] = { symbol: currentSymbol, tf: currentTf };
     }
     activeWorkspace = next;
     histSubFilter = "all";
@@ -2475,7 +2479,7 @@ async function init() {
     renderQuotesList();
     renderClosedHistoryList();
     if (!opts.silent) {
-      refreshDerivTrades(false);
+      loadDerivTrades(false);
       if (activeWorkspace === "scalp") refreshScalpLab();
     }
 
@@ -2485,19 +2489,19 @@ async function init() {
       const targetSym = saved.symbol && (activeWorkspace !== "scalp" || SCALP_WORKSPACE_SYMBOLS.has(saved.symbol))
         ? saved.symbol
         : (activeWorkspace === "scalp" ? "R_50" : currentSymbol);
-      const targetTf = saved.tf || (activeWorkspace === "scalp" ? "M5" : currentTimeframe);
+      const targetTf = saved.tf || (activeWorkspace === "scalp" ? "M5" : currentTf);
       if (targetSym && targetSym !== currentSymbol) {
         currentSymbol = targetSym;
         const sel = document.getElementById("chartSymbolSelect");
         if (sel) sel.value = targetSym;
       }
-      if (targetTf && targetTf !== currentTimeframe) {
-        currentTimeframe = targetTf;
+      if (targetTf && targetTf !== currentTf) {
+        currentTf = targetTf;
         document.querySelectorAll("#chartTfBar .tf-btn").forEach(b => {
           b.classList.toggle("active", b.dataset.tf === targetTf);
         });
       }
-      if (typeof loadChartData === "function") loadChartData();
+      if (typeof connectLiveChart === "function") connectLiveChart(currentSymbol, currentTf);
     }
   }
   window.setWorkspaceMode = setWorkspaceMode;
