@@ -3476,7 +3476,11 @@ class _RuntimeState:
                 self.scalp_invalidation_cut = bool(raw.get("scalp_invalidation_cut", False))
                 saved_syms = raw.get("scalp_symbols")
                 if isinstance(saved_syms, list) and saved_syms:
-                    self.scalp_symbols = [str(s) for s in saved_syms]
+                    merged_syms = [str(s) for s in saved_syms]
+                    for ds in SCALP_DEFAULT_SYMBOLS:
+                        if ds not in merged_syms:
+                            merged_syms.append(ds)
+                    self.scalp_symbols = merged_syms
                 self.scalp_real_enabled = bool(raw.get("scalp_real_enabled", False))
                 self.scalp_real_early_trail = bool(raw.get("scalp_real_early_trail", True))
                 saved_real_syms = raw.get("scalp_real_symbols")

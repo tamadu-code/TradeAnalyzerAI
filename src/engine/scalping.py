@@ -7,13 +7,17 @@ from typing import Any
 from src.engine.strength import InstrumentStrengthEvaluator, InstrumentStrengthSnapshot, StrengthConfig
 from src.models import Candle, Direction, TradeSignal
 
-# Top 5 pure 24/7 Volatility synthetics (no Boom/Crash spikes, no Jump shocks, no Forex news risk)
+# All 9 pure 24/7 Volatility synthetics (no Boom/Crash spikes, no Jump shocks)
 SCALP_DEFAULT_SYMBOLS: tuple[str, ...] = (
-    "1HZ75V",
     "1HZ100V",
+    "1HZ75V",
     "1HZ50V",
-    "R_50",
+    "1HZ25V",
+    "R_100",
     "R_75",
+    "R_50",
+    "R_25",
+    "R_10",
 )
 
 
