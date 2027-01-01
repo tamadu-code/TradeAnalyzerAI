@@ -170,7 +170,7 @@ private fun ScalpLabScreen(
 
     val st = status ?: ScalpLabStatus()
     val on = st.enabled
-    var scalpSubTab by remember { mutableIntStateOf(0) } // 0=Overview, 1=Markets, 2=Learner, 3=FX News
+    var scalpSubTab by rememberSaveable { mutableStateOf(0) } // 0=Overview, 1=Markets, 2=Learner, 3=FX News
 
     LazyColumn(
         modifier = Modifier
@@ -333,11 +333,42 @@ private fun ScalpLabScreen(
         }
 
         item {
-            Mt5SubTabRow(
-                tabs = listOf("Overview", "Markets (${st.strengthBoard.size.coerceAtLeast(9)})", "Learner", "FX News"),
-                selectedIndex = scalpSubTab,
-                onSelect = { scalpSubTab = it },
+            val subTabs = listOf(
+                "Overview",
+                "Markets (${st.strengthBoard.size.coerceAtLeast(9)})",
+                "Learner",
+                "FX News",
             )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.surface),
+            ) {
+                subTabs.forEachIndexed { idx, label ->
+                    val active = scalpSubTab == idx
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { scalpSubTab = idx },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) c.mt5Blue else c.textMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 10.dp),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp)
+                                .background(if (active) c.mt5Blue else Color.Transparent),
+                        )
+                    }
+                }
+            }
             HorizontalDivider(color = c.border, thickness = 1.dp)
         }
 
