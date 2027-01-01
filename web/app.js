@@ -2767,6 +2767,18 @@ async function init() {
     });
   });
 
+  // Decluttered Scalp Lab 4-tab switcher (Overview | Markets | Learner | FX News)
+  document.querySelectorAll("#scalpSubTabs .mt5-subtab").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#scalpSubTabs .mt5-subtab").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      const target = btn.dataset.stab;
+      document.querySelectorAll("#bpane-scalp .scalp-sec").forEach(p => {
+        p.style.display = p.dataset.ssecPane === target ? "" : "none";
+      });
+    });
+  });
+
   // Manage Accounts & Safety 3-tab sub-navigation (Risk & Safety | Connections | App & Friends)
   const setSafetySubTab = tabName => {
     document.querySelectorAll("#safetySubTabs .mt5-subtab").forEach(b => {

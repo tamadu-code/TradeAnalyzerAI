@@ -170,6 +170,7 @@ private fun ScalpLabScreen(
 
     val st = status ?: ScalpLabStatus()
     val on = st.enabled
+    var scalpSubTab by remember { mutableIntStateOf(0) } // 0=Overview, 1=Markets, 2=Learner, 3=FX News
 
     LazyColumn(
         modifier = Modifier
@@ -332,6 +333,15 @@ private fun ScalpLabScreen(
         }
 
         item {
+            Mt5SubTabRow(
+                tabs = listOf("Overview", "Markets (${st.strengthBoard.size.coerceAtLeast(9)})", "Learner", "FX News"),
+                selectedIndex = scalpSubTab,
+                onSelect = { scalpSubTab = it },
+            )
+            HorizontalDivider(color = c.border, thickness = 1.dp)
+        }
+
+        if (scalpSubTab == 0) item {
             Mt5SectionBar(
                 title = "Side-by-Side Demo Scorecards",
                 trailing = { Mt5TagPill(text = "ISOLATED", color = c.mt5Blue) },
@@ -373,15 +383,20 @@ private fun ScalpLabScreen(
             HorizontalDivider(color = c.border, thickness = 1.dp)
         }
 
-        // Isolated Scalp Leaderboard (100% separate from Day Trading)
-        if (st.scalpLeaderboard.isNotEmpty()) {
+        // Isolated Scalp Leaderboard (shown on Overview for active-trade symbols, and full list on Markets)
+        val lbRows = if (scalpSubTab == 0) {
+            st.scalpLeaderboard.filter { it.total > 0 }
+        } else {
+            st.scalpLeaderboard
+        }
+        if ((scalpSubTab == 0 || scalpSubTab == 1) && lbRows.isNotEmpty()) {
             item {
                 Mt5SectionBar(
-                    title = "Scalp Leaderboard (Isolated)",
+                    title = if (scalpSubTab == 0) "Top Scalp Performers" else "Scalp Leaderboard (Isolated)",
                     trailing = { Mt5TagPill(text = "SCALP ONLY", color = c.mt5Green) },
                 )
             }
-            items(st.scalpLeaderboard, key = { "lb_${it.symbol}" }) { row ->
+            items(lbRows, key = { "lb_${it.symbol}" }) { row ->
                 val netSign = if (row.netPnlUsd >= 0.0) "+" else "-"
                 val tierCol = when (row.tier) {
                     "SCALP_A_LIST", "SCALP_STAR" -> c.mt5Green
@@ -432,197 +447,202 @@ private fun ScalpLabScreen(
             }
         }
 
-        item {
-            Mt5SectionBar(
-                title = "Instrument Strength Board (5 Synthetics)",
-                trailing = { Mt5TagPill(text = "M15 ADX + H1", color = c.mt5Green) },
-            )
-        }
-
-        if (st.strengthBoard.isEmpty()) {
+        if (scalpSubTab == 1) {
             item {
-                Text(
-                    text = "Warming up instrument strength metrics...",
-                    color = c.textMuted,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(16.dp),
+                Mt5SectionBar(
+                    title = "Instrument Strength Board (${st.strengthBoard.size.coerceAtLeast(9)} Synthetics)",
+                    trailing = { Mt5TagPill(text = "M15 ADX + H1", color = c.mt5Green) },
                 )
             }
-        } else {
-            items(st.strengthBoard, key = { "str_${it.symbol}" }) { row ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+
+            if (st.strengthBoard.isEmpty()) {
+                item {
+                    Text(
+                        text = "Warming up instrument strength metrics...",
+                        color = c.textMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            } else {
+                items(st.strengthBoard, key = { "str_${it.symbol}" }) { row ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = row.name,
+                                    color = c.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Mt5TagPill(
+                                    text = if (row.scalpReady) "SCALP READY" else row.regime,
+                                    color = if (row.scalpReady) c.mt5Green else c.textMuted,
+                                )
+                            }
                             Text(
-                                text = row.name,
-                                color = c.textPrimary,
-                                fontSize = 13.sp,
+                                text = "${row.score}/100 · ${row.direction}",
+                                color = if (row.scalpReady) c.mt5Green else c.textPrimary,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                            )
-                            Mt5TagPill(
-                                text = if (row.scalpReady) "SCALP READY" else row.regime,
-                                color = if (row.scalpReady) c.mt5Green else c.textMuted,
+                                fontFamily = FontFamily.Monospace,
                             )
                         }
                         Text(
-                            text = "${row.score}/100 · ${row.direction}",
-                            color = if (row.scalpReady) c.mt5Green else c.textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
+                            text = row.reason,
+                            color = c.textMuted,
+                            fontSize = 11.5.sp,
                         )
                     }
-                    Text(
-                        text = row.reason,
-                        color = c.textMuted,
-                        fontSize = 11.5.sp,
-                    )
+                    HorizontalDivider(color = c.border, thickness = 0.8.dp)
                 }
-                HorizontalDivider(color = c.border, thickness = 0.8.dp)
             }
         }
 
         // Isolated Scalp Self-Learner (10+ Trade Sample)
-        item {
-            Mt5SectionBar(
-                title = "Isolated Scalp Self-Learner (${st.scalpLearningMinTrades}+ Trades)",
-                trailing = { Mt5TagPill(text = "AUTO-TUNING", color = c.mt5Blue) },
-            )
-        }
-
-        if (st.scalpLearnedRules.isEmpty()) {
+        if (scalpSubTab == 2) {
             item {
-                Text(
-                    text = "Collecting Demo scalp sample — auto-pause, ADX/Score gate tuning & MFE ratchet tuning activate per market at ${st.scalpLearningMinTrades}+ closed scalps.",
-                    color = c.textMuted,
-                    fontSize = 11.5.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                Mt5SectionBar(
+                    title = "Isolated Scalp Self-Learner (${st.scalpLearningMinTrades}+ Trades)",
+                    trailing = { Mt5TagPill(text = "AUTO-TUNING", color = c.mt5Blue) },
                 )
-                HorizontalDivider(color = c.border, thickness = 1.dp)
             }
-        } else {
-            items(st.scalpLearnedRules, key = { "lrn_${it.symbol}" }) { rule ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 9.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+
+            if (st.scalpLearnedRules.isEmpty()) {
+                item {
+                    Text(
+                        text = "Collecting Demo scalp sample — auto-pause, ADX/Score gate tuning & MFE ratchet tuning activate per market at ${st.scalpLearningMinTrades}+ closed scalps.",
+                        color = c.textMuted,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                    HorizontalDivider(color = c.border, thickness = 1.dp)
+                }
+            } else {
+                items(st.scalpLearnedRules, key = { "lrn_${it.symbol}" }) { rule ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = PlainEnglish.marketName(rule.symbol),
+                                    color = c.textPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                val pillTxt = when {
+                                    rule.autoPaused -> "AUTO-PAUSED"
+                                    rule.ready -> "ACTIVE"
+                                    else -> "${rule.sampleSize}/${rule.minRequired}"
+                                }
+                                val pillCol = when {
+                                    rule.autoPaused -> c.mt5Red
+                                    rule.ready -> c.mt5Green
+                                    else -> c.textMuted
+                                }
+                                Mt5TagPill(text = pillTxt, color = pillCol)
+                            }
                             Text(
-                                text = PlainEnglish.marketName(rule.symbol),
+                                text = "ADX ${rule.minAdxStrong.toInt()} · +${"%.2f".format(rule.ratchetArmR)}R",
                                 color = c.textPrimary,
-                                fontSize = 12.5.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
                             )
-                            val pillTxt = when {
-                                rule.autoPaused -> "AUTO-PAUSED"
-                                rule.ready -> "ACTIVE"
-                                else -> "${rule.sampleSize}/${rule.minRequired}"
-                            }
-                            val pillCol = when {
-                                rule.autoPaused -> c.mt5Red
-                                rule.ready -> c.mt5Green
-                                else -> c.textMuted
-                            }
-                            Mt5TagPill(text = pillTxt, color = pillCol)
                         }
-                        Text(
-                            text = "ADX ${rule.minAdxStrong.toInt()} · +${"%.2f".format(rule.ratchetArmR)}R",
-                            color = c.textPrimary,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                    }
-                    if (rule.reasons.isNotEmpty()) {
-                        Text(
-                            text = rule.reasons.joinToString(" · "),
-                            color = c.textMuted,
-                            fontSize = 11.sp,
-                        )
-                    }
-                    if (rule.autoPaused) {
-                        OutlinedButton(
-                            onClick = { onUnpauseSymbol(rule.symbol) },
-                            enabled = !busy,
-                        ) {
-                            Text(text = "Unpause ${PlainEnglish.marketName(rule.symbol)}", fontSize = 11.5.sp)
+                        if (rule.reasons.isNotEmpty()) {
+                            Text(
+                                text = rule.reasons.joinToString(" · "),
+                                color = c.textMuted,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        if (rule.autoPaused) {
+                            OutlinedButton(
+                                onClick = { onUnpauseSymbol(rule.symbol) },
+                                enabled = !busy,
+                            ) {
+                                Text(text = "Unpause ${PlainEnglish.marketName(rule.symbol)}", fontSize = 11.5.sp)
+                            }
                         }
                     }
+                    HorizontalDivider(color = c.border, thickness = 0.8.dp)
                 }
-                HorizontalDivider(color = c.border, thickness = 0.8.dp)
             }
         }
 
         // Fundamental FX Post-News Scalp (NFP / CPI / FOMC)
-        item {
-            val newsOn = st.newsScalpingEnabled
-            Mt5SectionBar(
-                title = "Fundamental FX Post-News Scalp",
-                trailing = {
-                    Mt5TagPill(
-                        text = if (newsOn) "ON (DEMO)" else "OFF",
-                        color = if (newsOn) c.mt5Green else c.textMuted,
-                    )
-                },
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(c.surface)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "Trades Gold, EUR/USD, GBP/USD & USD/JPY strictly at +10m..+90m after NFP/CPI/FOMC surprises.",
-                    color = c.textMuted,
-                    fontSize = 11.5.sp,
+        if (scalpSubTab == 3) {
+            item {
+                val newsOn = st.newsScalpingEnabled
+                Mt5SectionBar(
+                    title = "Fundamental FX Post-News Scalp",
+                    trailing = {
+                        Mt5TagPill(
+                            text = if (newsOn) "ON (DEMO)" else "OFF",
+                            color = if (newsOn) c.mt5Green else c.textMuted,
+                        )
+                    },
                 )
-                Button(
-                    onClick = { onToggle(on, null, !newsOn, null, null) },
-                    enabled = !busy,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (newsOn) c.mt5Red else c.mt5Blue,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(c.surface)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = if (newsOn) "Disable FX News Scalp" else "Enable FX News Scalp",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
+                        text = "Trades Gold, EUR/USD, GBP/USD & USD/JPY strictly at +10m..+90m after NFP/CPI/FOMC surprises.",
+                        color = c.textMuted,
+                        fontSize = 11.5.sp,
                     )
+                    Button(
+                        onClick = { onToggle(on, null, !newsOn, null, null) },
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (newsOn) c.mt5Red else c.mt5Blue,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = if (newsOn) "Disable FX News Scalp" else "Enable FX News Scalp",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
+                HorizontalDivider(color = c.border, thickness = 1.dp)
             }
-            HorizontalDivider(color = c.border, thickness = 1.dp)
-        }
 
-        if (st.upcomingNews.isEmpty()) {
-            item {
-                Text(
-                    text = "No economic events in the current window.",
-                    color = c.textMuted,
-                    fontSize = 12.sp,
+            if (st.upcomingNews.isEmpty()) {
+                item {
+                    Text(
+                        text = "No economic events in the current window.",
+                        color = c.textMuted,
+                        fontSize = 12.sp,
                     modifier = Modifier.padding(16.dp),
                 )
             }
@@ -689,6 +709,7 @@ private fun ScalpLabScreen(
                 }
                 HorizontalDivider(color = c.border, thickness = 0.8.dp)
             }
+        }
         }
     }
 }

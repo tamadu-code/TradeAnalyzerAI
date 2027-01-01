@@ -635,7 +635,7 @@
             <div class="mt5-status-strip" id="scalpRealPilotStrip" style="border-top:1px solid var(--border);">
               <div>
                 <strong style="font-size:13px;">💵 Real-Money Scalp Pilot ($1.00 · Vol 50 &amp; Vol 50 1s)</strong>
-                <div class="card-sub" id="scalpRealPilotSub">Fixed $1.00 stake · Max 2 open · No daily cap · Early Trail (+0.50R→+0.10R) · 2-loss 24h pause.</div>
+                <div class="card-sub" id="scalpRealPilotSub">Fixed $1.00 stake · Max 2 open · No daily cap · Early Trail (+0.50R→+0.10R) · 2-loss 4h pause.</div>
               </div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <span class="badge status" id="scalpRealPilotBadge">OFF</span>
@@ -644,63 +644,78 @@
               </div>
             </div>
 
-            <div class="mt5-section-bar">
-              <span>Side-by-Side Demo Scorecards (Scalp vs Day)</span>
-              <span class="badge cyan">ISOLATED STATS</span>
-            </div>
-            <div class="risk-list mono" id="scalpScorecardWrap">
-              <div class="mt5-empty-row">Loading Scalp Lab &amp; Day Trading scorecards...</div>
-            </div>
-
-            <div class="mt5-section-bar">
-              <span>🏆 Scalp Leaderboard (Isolated From Day Trade)</span>
-              <span class="badge long">SCALP ONLY</span>
-            </div>
-            <div class="risk-list mono" id="scalpLeaderboardList">
-              <div class="mt5-empty-row">Loading Scalp Lab leaderboard...</div>
+            <div class="mt5-subtabs" id="scalpSubTabs" style="border-top:1px solid var(--border);">
+              <button type="button" class="mt5-subtab active" data-stab="overview">Overview</button>
+              <button type="button" class="mt5-subtab" data-stab="markets">Markets (9)</button>
+              <button type="button" class="mt5-subtab" data-stab="learner">Learner</button>
+              <button type="button" class="mt5-subtab" data-stab="news">FX News</button>
             </div>
 
-            <div class="mt5-section-bar">
-              <span>Live Instrument Strength Board (9 Synthetics)</span>
-              <span class="badge long">M15 ADX + H1 BIAS</span>
-            </div>
-            <div class="risk-list mono" id="scalpStrengthBoard">
-              <div class="mt5-empty-row">Warming up instrument strength metrics...</div>
-            </div>
+            <div class="scalp-sec" data-ssec-pane="overview">
+              <div class="mt5-section-bar">
+                <span>Side-by-Side Demo Scorecards (Scalp vs Day)</span>
+                <span class="badge cyan">ISOLATED STATS</span>
+              </div>
+              <div class="risk-list mono" id="scalpScorecardWrap">
+                <div class="mt5-empty-row">Loading Scalp Lab &amp; Day Trading scorecards...</div>
+              </div>
 
-            <div class="mt5-section-bar">
-              <span>Isolated Scalp Safety &amp; Profit-Extraction Guards</span>
-              <button type="button" class="pill sm" id="btnToggleScalpInvCut">M5 Cut: OFF</button>
-            </div>
-            <div class="risk-list mono" id="scalpGuardsList">
-              <div class="mt5-empty-row">Loading Scalp circuit breaker...</div>
-            </div>
-
-            <div class="mt5-section-bar">
-              <span>🧠 Isolated Scalp Self-Learner (10+ Trade Sample)</span>
-              <span class="badge cyan">AUTO-TUNING</span>
-            </div>
-            <div class="risk-list mono" id="scalpLearnerList">
-              <div class="mt5-empty-row">Collecting Demo scalp sample (activates at 10 closed scalps per market)...</div>
-            </div>
-
-            <div class="mt5-section-bar">
-              <span>📰 Fundamental FX Post-News Scalp (NFP / CPI / FOMC)</span>
-              <div style="display:flex;align-items:center;gap:6px;">
-                <span class="badge status" id="newsScalpBadge">OFF</span>
-                <button type="button" class="pill sm" id="btnToggleNewsScalp">Enable FX News Scalp</button>
+              <div class="mt5-section-bar">
+                <span>Isolated Scalp Safety &amp; Profit-Extraction Guards</span>
+                <button type="button" class="pill sm" id="btnToggleScalpInvCut">M5 Cut: OFF</button>
+              </div>
+              <div class="risk-list mono" id="scalpGuardsList">
+                <div class="mt5-empty-row">Loading Scalp circuit breaker...</div>
               </div>
             </div>
-            <div id="newsImpactFilterBar" style="display:flex;gap:6px;padding:8px 14px;border-bottom:1px solid var(--border);background:var(--surface);align-items:center;flex-wrap:wrap;">
-              <span class="muted" style="font-size:11.5px;font-weight:600;">Impact:</span>
-              <button type="button" class="pill sm active" data-nimp="all" style="font-weight:700;">All</button>
-              <button type="button" class="pill sm" data-nimp="high">High</button>
-              <button type="button" class="pill sm" data-nimp="medium">Medium</button>
-              <button type="button" class="pill sm" data-nimp="low">Low</button>
-              <span class="muted" style="font-size:10.5px;margin-left:auto;">Auto-scalp triggers on HIGH impact only</span>
+
+            <div class="scalp-sec" data-ssec-pane="markets" style="display:none;">
+              <div class="mt5-section-bar">
+                <span>🏆 Scalp Leaderboard (Isolated From Day Trade)</span>
+                <span class="badge long">SCALP ONLY</span>
+              </div>
+              <div class="risk-list mono" id="scalpLeaderboardList">
+                <div class="mt5-empty-row">Loading Scalp Lab leaderboard...</div>
+              </div>
+
+              <div class="mt5-section-bar">
+                <span>Live Instrument Strength Board (9 Synthetics)</span>
+                <span class="badge long">M15 ADX + H1 BIAS</span>
+              </div>
+              <div class="risk-list mono" id="scalpStrengthBoard">
+                <div class="mt5-empty-row">Warming up instrument strength metrics...</div>
+              </div>
             </div>
-            <div class="risk-list mono" id="scalpNewsCalendar">
-              <div class="mt5-empty-row">Loading economic calendar (Low to High impact)...</div>
+
+            <div class="scalp-sec" data-ssec-pane="learner" style="display:none;">
+              <div class="mt5-section-bar">
+                <span>🧠 Isolated Scalp Self-Learner (10+ Trade Sample)</span>
+                <span class="badge cyan">AUTO-TUNING</span>
+              </div>
+              <div class="risk-list mono" id="scalpLearnerList">
+                <div class="mt5-empty-row">Collecting Demo scalp sample (activates at 10 closed scalps per market)...</div>
+              </div>
+            </div>
+
+            <div class="scalp-sec" data-ssec-pane="news" style="display:none;">
+              <div class="mt5-section-bar">
+                <span>📰 Fundamental FX Post-News Scalp (NFP / CPI / FOMC)</span>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span class="badge status" id="newsScalpBadge">OFF</span>
+                  <button type="button" class="pill sm" id="btnToggleNewsScalp">Enable FX News Scalp</button>
+                </div>
+              </div>
+              <div id="newsImpactFilterBar" style="display:flex;gap:6px;padding:8px 14px;border-bottom:1px solid var(--border);background:var(--surface);align-items:center;flex-wrap:wrap;">
+                <span class="muted" style="font-size:11.5px;font-weight:600;">Impact:</span>
+                <button type="button" class="pill sm active" data-nimp="all" style="font-weight:700;">All</button>
+                <button type="button" class="pill sm" data-nimp="high">High</button>
+                <button type="button" class="pill sm" data-nimp="medium">Medium</button>
+                <button type="button" class="pill sm" data-nimp="low">Low</button>
+                <span class="muted" style="font-size:10.5px;margin-left:auto;">Auto-scalp triggers on HIGH impact only</span>
+              </div>
+              <div class="risk-list mono" id="scalpNewsCalendar">
+                <div class="mt5-empty-row">Loading economic calendar (Low to High impact)...</div>
+              </div>
             </div>
           </div>
 
