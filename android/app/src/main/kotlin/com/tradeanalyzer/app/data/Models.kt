@@ -547,6 +547,12 @@ data class ScalpLeaderboardRow(
 data class ScalpLabStatus(
     val enabled: Boolean = false,
     val newsScalpingEnabled: Boolean = false,
+    val scalpRealEnabled: Boolean = false,
+    val scalpRealStakeUsd: Double = 1.0,
+    val scalpRealSymbols: List<String> = listOf("R_50", "1HZ50V"),
+    val scalpRealDailyTrades: Int = 0,
+    val scalpRealLossStreak: Int = 0,
+    val scalpRealPauseRemainingSec: Int = 0,
     val enableInvalidationCut: Boolean = false,
     val riskPerTradePct: Double = 0.5,
     val tpR: Double = 2.0,

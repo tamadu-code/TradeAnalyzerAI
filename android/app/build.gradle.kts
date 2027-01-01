@@ -33,8 +33,8 @@ android {
     applicationId = "com.tradeanalyzer.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 15
-    versionName = "1.0.14"
+    versionCode = 16
+    versionName = "1.0.15"
   }
 
   signingConfigs {

@@ -2392,6 +2392,27 @@ async function init() {
         newsBtn.textContent = newsOn ? "Disable FX News Scalp" : "Enable FX News Scalp";
         newsBtn.className = newsOn ? "pill sm danger" : "pill sm";
       }
+      const realPilotOn = Boolean(data.scalp_real_enabled);
+      const realStake = Number(data.scalp_real_stake_usd || 1.0);
+      const realCb = data.scalp_real_circuit_breaker || {};
+      const realSyms = (data.scalp_real_symbols || ["R_50", "1HZ50V"]).join(", ");
+      const rpBadge = document.getElementById("scalpRealPilotBadge");
+      const rpBtn = document.getElementById("btnToggleScalpRealPilot");
+      const rpSub = document.getElementById("scalpRealPilotSub");
+      if (rpBadge) {
+        const paused = Number(realCb.global_pause_remaining_sec || 0) > 0;
+        rpBadge.textContent = realPilotOn ? (paused ? "PAUSED (2L)" : `LIVE REAL ($${realStake.toFixed(2)})`) : "OFF";
+        rpBadge.className = `badge ${realPilotOn ? (paused ? "short" : "long") : "status"}`;
+      }
+      if (rpBtn) {
+        rpBtn.textContent = realPilotOn ? "Disable Real Pilot" : `Enable Real Pilot ($${realStake.toFixed(2)})`;
+        rpBtn.className = realPilotOn ? "pill sm danger" : "btn-primary sm";
+      }
+      if (rpSub) {
+        const dailyUsed = Number(realCb.daily_trades_count || 0);
+        const lossStreak = Number(realCb.global_loss_streak || 0);
+        rpSub.textContent = `Symbols: ${realSyms} · $${realStake.toFixed(2)} stake · Max 1 open · Today: ${dailyUsed}/3 · Loss streak: ${lossStreak}/2 (24h guard)`;
+      }
       renderScalpNewsCalendar();
 
       const scWrap = document.getElementById("scalpScorecardWrap");
@@ -2655,6 +2676,36 @@ async function init() {
         alert(`Could not toggle FX News Scalp: ${e.message}`);
       } finally {
         toggleNewsBtn.disabled = false;
+      }
+    });
+  }
+
+  const toggleRealPilotBtn = document.getElementById("btnToggleScalpRealPilot");
+  if (toggleRealPilotBtn) {
+    toggleRealPilotBtn.addEventListener("click", async () => {
+      const curEn = Boolean(latestScalpStatus && latestScalpStatus.enabled);
+      const nextReal = !(latestScalpStatus && latestScalpStatus.scalp_real_enabled);
+      if (nextReal) {
+        const ok = confirm(
+          "Enable Real-Money Scalp Pilot?\n\n" +
+          "• Symbols: Volatility 50 (R_50) & Volatility 50 (1s) (1HZ50V)\n" +
+          "• Fixed Stake: $1.00 REAL per trade (1:2.0R target)\n" +
+          "• Safety Caps: Max 1 open, max 3/day, 30m cooldown, 2-loss 24h auto-pause\n" +
+          "• Day Trading remains 100% isolated & unaffected."
+        );
+        if (!ok) return;
+      }
+      toggleRealPilotBtn.disabled = true;
+      try {
+        await api("/api/scalp/toggle", {
+          method: "POST",
+          body: JSON.stringify({ enabled: nextReal ? true : curEn, scalp_real_enabled: nextReal }),
+        });
+        await refreshScalpLab();
+      } catch (e) {
+        alert(`Could not toggle Real Scalp Pilot: ${e.message}`);
+      } finally {
+        toggleRealPilotBtn.disabled = false;
       }
     });
   }

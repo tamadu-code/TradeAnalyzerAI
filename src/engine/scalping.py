@@ -72,10 +72,6 @@ def compute_scalp_trailing_floor_r(
         return round(peak_r - 0.25, 3)
     if peak_r >= float(arm_r):
         return round(float(lock_r), 3)
-    if peak_r >= 0.85:
-        return 0.40
-    if peak_r >= 0.50:
-        return 0.10
     return None
 
 

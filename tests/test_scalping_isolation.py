@@ -59,9 +59,8 @@ def test_strength_evaluator_identifies_strong_trend_and_excludes_boom_crash() ->
 
 
 def test_scalp_late_stage_ratchet_and_optional_invalidation_cut() -> None:
-    assert compute_scalp_trailing_floor_r(0.45) is None
-    assert compute_scalp_trailing_floor_r(0.55) == 0.10
-    assert compute_scalp_trailing_floor_r(1.10) == 0.40
+    assert compute_scalp_trailing_floor_r(0.55) is None
+    assert compute_scalp_trailing_floor_r(1.10) is None
     assert compute_scalp_trailing_floor_r(1.35) == 0.90
     assert compute_scalp_trailing_floor_r(1.75) == 1.50
 
@@ -548,6 +547,15 @@ def test_fx_scalp_correlation_guard_and_day_late_ratchet() -> None:
     bear_ind = {"total_votes": 5, "bear_votes": 4, "bull_votes": 1, "supertrend": "DOWN"}
     assert should_close_failing_momentum(0.45, 0.75, "LONG", bear_ind)[0] is False
     assert should_close_failing_momentum(0.85, 1.30, "LONG", bear_ind)[0] is True
+
+    # 5. Option B Real-Money Scalp Pilot Breaker is isolated (R_50 & 1HZ50V, max 1 open, 3/day, 2-loss 24h pause)
+    from src.api.server import REAL_SCALP_BREAKER, REAL_SCALP_DEFAULT_PILOT_SYMBOLS
+    assert set(REAL_SCALP_DEFAULT_PILOT_SYMBOLS) == {"R_50", "1HZ50V"}
+    assert REAL_SCALP_BREAKER.cfg.max_total_open == 1
+    assert REAL_SCALP_BREAKER.cfg.max_daily_trades == 3
+    assert REAL_SCALP_BREAKER.cfg.max_consecutive_losses_global == 2
+    assert REAL_SCALP_BREAKER.cfg.streak_pause_sec == 86400.0
+
 
 
 

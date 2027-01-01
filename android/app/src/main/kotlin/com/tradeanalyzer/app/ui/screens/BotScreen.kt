@@ -56,7 +56,7 @@ fun BotScreen(
     onOpenDrawer: () -> Unit,
     onLoadLearning: () -> Unit,
     onLoadScalp: () -> Unit,
-    onToggleScalp: (enabled: Boolean, enableInvalidationCut: Boolean?, newsScalpingEnabled: Boolean?) -> Unit,
+    onToggleScalp: (enabled: Boolean, enableInvalidationCut: Boolean?, newsScalpingEnabled: Boolean?, scalpRealEnabled: Boolean?) -> Unit,
     onUnpauseScalpSymbol: (String) -> Unit,
     onLoadJournal: () -> Unit,
     onRunCycle: () -> Unit,
@@ -150,7 +150,7 @@ private fun ScalpLabScreen(
     busy: Boolean,
     isOwner: Boolean,
     onRefresh: () -> Unit,
-    onToggle: (enabled: Boolean, enableInvalidationCut: Boolean?, newsScalpingEnabled: Boolean?) -> Unit,
+    onToggle: (enabled: Boolean, enableInvalidationCut: Boolean?, newsScalpingEnabled: Boolean?, scalpRealEnabled: Boolean?) -> Unit,
     onUnpauseSymbol: (String) -> Unit,
 ) {
     val c = LocalBrandColors.current
@@ -212,7 +212,7 @@ private fun ScalpLabScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
-                        onClick = { onToggle(!on, null, null) },
+                        onClick = { onToggle(!on, null, null, null) },
                         enabled = !busy,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (on) c.mt5Red else c.mt5Blue,
@@ -226,7 +226,7 @@ private fun ScalpLabScreen(
                         )
                     }
                     OutlinedButton(
-                        onClick = { onToggle(on, !st.enableInvalidationCut, null) },
+                        onClick = { onToggle(on, !st.enableInvalidationCut, null, null) },
                         enabled = !busy,
                     ) {
                         Text(
@@ -235,6 +235,67 @@ private fun ScalpLabScreen(
                             color = c.textPrimary,
                         )
                     }
+                }
+            }
+            HorizontalDivider(color = c.border, thickness = 1.dp)
+        }
+
+        item {
+            val realOn = st.scalpRealEnabled
+            val realPaused = st.scalpRealPauseRemainingSec > 0
+            val stakeTxt = "${"%.2f".format(st.scalpRealStakeUsd)}"
+            val symsTxt = st.scalpRealSymbols.joinToString(", ")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.surface)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Real-Money Scalp Pilot ($$stakeTxt)",
+                            color = c.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "$symsTxt · Max 1 open · Today ${st.scalpRealDailyTrades}/3 · Streak ${st.scalpRealLossStreak}/2 (24h guard)",
+                            color = c.textMuted,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Mt5TagPill(
+                        text = when {
+                            !realOn -> "OFF"
+                            realPaused -> "PAUSED (2L)"
+                            else -> "LIVE REAL"
+                        },
+                        color = when {
+                            !realOn -> c.textMuted
+                            realPaused -> c.mt5Red
+                            else -> c.mt5Green
+                        },
+                    )
+                }
+                Button(
+                    onClick = { onToggle(if (!realOn) true else on, null, null, !realOn) },
+                    enabled = !busy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (realOn) c.mt5Red else c.mt5Green,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (realOn) "Disable Real Scalp Pilot" else "Enable Real Scalp Pilot ($$stakeTxt)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
             }
             HorizontalDivider(color = c.border, thickness = 1.dp)
@@ -509,7 +570,7 @@ private fun ScalpLabScreen(
                     fontSize = 11.5.sp,
                 )
                 Button(
-                    onClick = { onToggle(on, null, !newsOn) },
+                    onClick = { onToggle(on, null, !newsOn, null) },
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (newsOn) c.mt5Red else c.mt5Blue,

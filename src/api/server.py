@@ -128,6 +128,25 @@ _SCALP_GLOBAL_EXEC_LOCK: asyncio.Lock = asyncio.Lock()
 # In-memory guard for recently opened scalps (avoids 120s portfolio cache races on simultaneous signals)
 _RECENT_SCALP_OPENS: dict[str, tuple[str, float]] = {}  # symbol -> (direction, unix_ts)
 SCALP_BREAKER = ScalpCircuitBreaker(cfg=ScalpConfig(enabled=False, symbols=SCALP_DEFAULT_SYMBOLS))
+REAL_SCALP_DEFAULT_PILOT_SYMBOLS: tuple[str, ...] = ("R_50", "1HZ50V")
+REAL_SCALP_CONTRACT_IDS: set[int] = set()
+_REAL_SCALP_CLOSED_FEED_CIDS: set[int] = set()
+REAL_SCALP_BREAKER = ScalpCircuitBreaker(
+    cfg=ScalpConfig(
+        enabled=False,
+        symbols=REAL_SCALP_DEFAULT_PILOT_SYMBOLS,
+        risk_per_trade_pct=0.5,
+        tp_r=2.0,
+        max_open_per_symbol=1,
+        max_total_open=1,
+        max_daily_trades=3,
+        symbol_cooldown_sec=1800.0,
+        max_consecutive_losses_symbol=2,
+        max_consecutive_losses_global=2,
+        streak_pause_sec=86400.0,
+        enable_invalidation_cut=False,
+    )
+)
 SCALP_LEARNER = ScalpAutoLearner()
 SCALP_LEARNER.refresh(LEARNER.dna_recorder.records)
 REAL_MONEY_SEED_WINNERS: set[str] = {"R_50", "cryBTCUSD"}
@@ -1460,7 +1479,7 @@ def _hot_apply_scalp_learned_rules() -> None:
 
 
 def _sync_scalp_breaker_from_state() -> None:
-    """Keep `SCALP_BREAKER.cfg` synchronized with persisted `_RuntimeState` scalp toggles."""
+    """Keep `SCALP_BREAKER.cfg` and `REAL_SCALP_BREAKER.cfg` synchronized with persisted `_RuntimeState`."""
     active_syms = list(STATE.scalp_symbols)
     if STATE.news_scalping_enabled:
         for fs in FUNDAMENTAL_SCALP_SYMBOLS:
@@ -1470,6 +1489,26 @@ def _sync_scalp_breaker_from_state() -> None:
         enabled=bool(STATE.scalping_enabled or STATE.news_scalping_enabled),
         symbols=tuple(active_syms),
         enable_invalidation_cut=bool(STATE.scalp_invalidation_cut),
+    )
+    real_syms = list(STATE.scalp_real_symbols)
+    a_list_fn = globals().get("is_scalp_real_money_ready")
+    if callable(a_list_fn):
+        for sym in STATE.scalp_symbols:
+            if sym not in real_syms and a_list_fn(sym)[0]:
+                real_syms.append(sym)
+    REAL_SCALP_BREAKER.cfg = ScalpConfig(
+        enabled=bool(STATE.scalping_enabled and STATE.scalp_real_enabled),
+        symbols=tuple(real_syms),
+        risk_per_trade_pct=0.5,
+        tp_r=2.0,
+        max_open_per_symbol=1,
+        max_total_open=1,
+        max_daily_trades=3,
+        symbol_cooldown_sec=1800.0,
+        max_consecutive_losses_symbol=2,
+        max_consecutive_losses_global=2,
+        streak_pause_sec=86400.0,
+        enable_invalidation_cut=False,
     )
 
 
@@ -1687,7 +1726,7 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
                     f"<b>{dir_txt}</b> · {sym_name}{mult_tag}\n"
                     f"{detail_line}\n"
                     f"Risking: <b>${stake_usd:.2f}</b> · Target: <b>1:{tp_r:g} (+${stake_usd * tp_r:.2f})</b>\n"
-                    f"Profit-Lock: +0.10R at +0.50R · +0.40R at +0.85R · +0.90R at +1.35R",
+                    f"Profit-Lock: +0.90R at +1.35R · Trails -0.25R at +1.65R",
                     symbol=sig.symbol,
                     direction=sig.direction.value,
                     entry=float(sig.entry_price),
@@ -1696,6 +1735,73 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
                 )
         except Exception as exc:
             logger.warning("Scalp Lab execution failed on %s: %s", sig.symbol, exc)
+
+        # Option B: Isolated Real-Money Scalp Pilot (explicit Owner opt-in, strict $1.00 / 1-open / 3-day / 2-loss guard)
+        if STATE.scalp_real_enabled and not is_news_scalp and not STATE.emergency_stop:
+            await _execute_real_scalp_pilot(sig)
+
+
+async def _execute_real_scalp_pilot(sig: TradeSignal) -> None:
+    """Execute one isolated Owner Real-Money Scalp Pilot trade on approved pilot/A-List symbols."""
+    _sync_scalp_breaker_from_state()
+    if sig.symbol not in REAL_SCALP_BREAKER.cfg.symbols:
+        return
+    try:
+        REAL_EXECUTOR.client = _get_owner_deriv_client()
+        REAL_EXECUTOR.set_account_mode("real", allow_real=True)
+        real_acc = _get_owner_deriv_client().get_active_account(account_mode="real", allow_real=True)
+        real_bal = float(real_acc.get("balance", 0.0) or 0.0)
+        stake_usd = round(max(1.0, min(5.0, float(STATE.scalp_real_stake_usd or 1.0))), 2)
+        if real_bal < stake_usd:
+            logger.info("Real Scalp Pilot skipped on %s: Real balance $%.2f < stake $%.2f", sig.symbol, real_bal, stake_usd)
+            return
+        r_book = await REAL_EXECUTOR.get_demo_trades(limit=25, portfolio_ttl=15.0, profit_table_ttl=45.0)
+        open_real_scalps = [
+            t
+            for t in r_book.get("open_trades", [])
+            if t.get("contract_id") is not None and int(t["contract_id"]) in REAL_SCALP_CONTRACT_IDS
+        ]
+        now_ts = time.time()
+        allowed, reject_reason = REAL_SCALP_BREAKER.can_open(sig.symbol, open_real_scalps, now_ts, real_bal)
+        if not allowed:
+            logger.info("Real Scalp Pilot skipped on %s: %s", sig.symbol, reject_reason)
+            return
+        tp_r = float(REAL_SCALP_BREAKER.cfg.tp_r)
+        recs = await REAL_EXECUTOR.execute_split_trade(
+            symbol=sig.symbol,
+            direction=sig.direction.value,
+            total_risk_usd=stake_usd,
+            tp1_r=1.0,
+            tp2_r=tp_r,
+            entry_price=float(sig.entry_price),
+            stop_loss=float(sig.stop_loss),
+        )
+        REAL_SCALP_BREAKER.record_trade_opened(sig.symbol, now_ts)
+        for rec in recs:
+            cid = rec.get("contract_id")
+            if cid is not None:
+                REAL_SCALP_CONTRACT_IDS.add(int(cid))
+        if recs:
+            _DERIV_REAL_TRADES_CACHE["ts"] = 0.0
+            _DERIV_REAL_ACC_CACHE["ts"] = 0.0
+            sym_name = friendly_symbol(sig.symbol)
+            dir_txt = friendly_direction(sig.direction.value)
+            used_mult = recs[0].get("multiplier")
+            mult_tag = f" · {used_mult}x" if used_mult else ""
+            _notify_owner_with_chart_bg(
+                f"💵⚡ <b>[REAL MONEY] SCALP PILOT Opened</b>\n"
+                f"<b>{dir_txt}</b> · {sym_name}{mult_tag}\n"
+                f"Strength: <b>{sig.metadata.get('strength_score', 0)}/100</b> (M15 ADX {sig.metadata.get('m15_adx', 0):.1f})\n"
+                f"Risking: <b>${stake_usd:.2f} REAL</b> · Target: <b>1:{tp_r:g} (+${stake_usd * tp_r:.2f})</b>\n"
+                f"Profit-Lock: +0.90R at +1.35R · Trails -0.25R at +1.65R",
+                symbol=sig.symbol,
+                direction=sig.direction.value,
+                entry=float(sig.entry_price),
+                stop_loss=float(sig.stop_loss),
+                target_rr=tp_r,
+            )
+    except Exception as exc:
+        logger.warning("Real Scalp Pilot execution failed on %s: %s", sig.symbol, exc)
 
 
 def _build_scanner_for_symbol(
@@ -2486,8 +2592,9 @@ async def _evaluate_and_protect_open_trades(
         purchase_ep = int(tr.get("purchase_time") or 0)
         age_sec = max(0.0, time.time() - purchase_ep) if purchase_ep > 0 else 0.0
 
-        # 100% Isolated Scalp Lab Protection Path (never touches Day-Trading rules)
-        if cid_int in SCALP_CONTRACT_IDS:
+        # 100% Isolated Scalp Lab Protection Path (Demo & Real Pilot; never touches Day-Trading rules)
+        is_real_scalp_cid = cid_int in REAL_SCALP_CONTRACT_IDS
+        if cid_int in SCALP_CONTRACT_IDS or is_real_scalp_cid:
             _sync_scalp_breaker_from_state()
             ov = SCALP_LEARNER.get_symbol_overrides(sym)
             m5_rsi_val = sc._scalp_engine.strength.m5_rsi if sc is not None else None
@@ -2501,7 +2608,7 @@ async def _evaluate_and_protect_open_trades(
                 m5_rsi=m5_rsi_val,
                 m5_close=m5_close_val,
                 m5_ema21=m5_ema21_val,
-                cfg=SCALP_BREAKER.cfg,
+                cfg=REAL_SCALP_BREAKER.cfg if is_real_scalp_cid else SCALP_BREAKER.cfg,
                 ratchet_arm_r=float(ov.get("ratchet_arm_r", 1.35)),
                 ratchet_lock_r=float(ov.get("ratchet_lock_r", 0.90)),
             )
@@ -2528,10 +2635,14 @@ async def _evaluate_and_protect_open_trades(
                         _mark_closed_contract_notified(cid_int, kind="scalp_exit")
                         _DERIV_TRADES_CACHE["ts"] = 0.0
                         _DERIV_ACC_CACHE["ts"] = 0.0
+                    else:
+                        _DERIV_REAL_TRADES_CACHE["ts"] = 0.0
+                        _DERIV_REAL_ACC_CACHE["ts"] = 0.0
                     active_cids.discard(cid_int)
                     _PROFIT_LOCK_PEAKS.pop(cid_int, None)
+                    scalp_tag = "💵⚡ <b>[REAL MONEY] SCALP PILOT Exit</b>" if is_real_scalp_cid else "⚡ <b>SCALP LAB (DEMO) Exit</b>"
                     notify_fn(
-                        f"⚡ <b>SCALP LAB (DEMO) Exit</b>\n"
+                        f"{scalp_tag}\n"
                         f"{friendly_symbol(sym)} · Closed <b>${profit:+.2f}</b> ({cur_r:+.2f}R)\n"
                         f"{scalp_dec.reason}"
                     )
@@ -2673,6 +2784,9 @@ async def _evaluate_and_protect_open_trades(
                     _mark_closed_contract_notified(cid_int, kind="stale_loser_cut")
                     _DERIV_TRADES_CACHE["ts"] = 0.0
                     _DERIV_ACC_CACHE["ts"] = 0.0
+                else:
+                    _DERIV_REAL_TRADES_CACHE["ts"] = 0.0
+                    _DERIV_REAL_ACC_CACHE["ts"] = 0.0
                 active_cids.discard(cid_int)
                 _PROFIT_LOCK_PEAKS.pop(cid_int, None)
                 if sc is not None and track_dna:
@@ -2766,7 +2880,11 @@ def _process_owner_closed_trade_alerts(
             else ("SELL" if raw_dir in ("SHORT", "MULTDOWN", "SELL") else "")
         )
         sym_label = friendly_symbol(raw_sym) if raw_sym else ""
-        is_scalp_tr = _is_scalp_contract(str(c_int), ct) or str(rec_dna.get("trade_mode", "")).lower() == "scalp"
+        is_scalp_tr = (
+            _is_scalp_contract(str(c_int), ct)
+            or c_int in REAL_SCALP_CONTRACT_IDS
+            or str(rec_dna.get("trade_mode", "")).lower() == "scalp"
+        )
         trade_type_label = "Scalp Trade" if is_scalp_tr else "Day Trade"
         market_line = ""
         if sym_label:
@@ -2857,10 +2975,12 @@ async def _profit_lock_watcher() -> None:
             _DERIV_TRADES_CACHE["ts"] = time.time()
             _DERIV_TRADES_CACHE["data"] = book
 
-            # Also protect Owner Real open positions in background 24/7 whenever Real mode is active,
+            # Also protect Owner Real open positions in background 24/7 whenever Real mode OR Real Scalp Pilot is active,
             # on first startup check (ts == 0), or while any Real trade remains open!
             if (
                 STATE.trading_account_mode == "real"
+                or STATE.scalp_real_enabled
+                or bool(REAL_SCALP_CONTRACT_IDS)
                 or float(_DERIV_REAL_TRADES_CACHE.get("ts") or 0.0) == 0.0
                 or (_DERIV_REAL_TRADES_CACHE.get("data") or {}).get("open_trades")
             ):
@@ -2877,10 +2997,24 @@ async def _profit_lock_watcher() -> None:
                         cur_real_cids = {int(t["contract_id"]) for t in r_open if t.get("contract_id") is not None}
                     _PREV_OPEN_REAL_CIDS = cur_real_cids
                     r_closed = r_book.get("closed_trades", [])
+                    r_bal = float((_DERIV_REAL_ACC_CACHE.get("data") or {}).get("balance") or 10.0)
+                    # Feed newly closed Real Scalp Pilot contracts into REAL_SCALP_BREAKER (2-loss 24h guard)
+                    for rct in r_closed:
+                        rc_raw = rct.get("contract_id")
+                        if rc_raw is None:
+                            continue
+                        rc_i = int(rc_raw)
+                        if rc_i in REAL_SCALP_CONTRACT_IDS and rc_i not in _REAL_SCALP_CLOSED_FEED_CIDS:
+                            _REAL_SCALP_CLOSED_FEED_CIDS.add(rc_i)
+                            REAL_SCALP_BREAKER.record_trade_closed(
+                                str(rct.get("symbol") or "R_50"),
+                                float(rct.get("profit", 0.0) or 0.0),
+                                float(rct.get("sell_time") or time.time()),
+                                balance=r_bal,
+                            )
                     _REAL_CLOSED_ALERT_SEEDED = _process_owner_closed_trade_alerts(
                         r_closed, seeded=_REAL_CLOSED_ALERT_SEEDED, account_tag="REAL MONEY"
                     )
-                    r_bal = float((_DERIV_REAL_ACC_CACHE.get("data") or {}).get("balance") or 10.0)
                     r_eff_rr = min(owner_rr, max_allowed_rr_for_balance(r_bal))
                     r_active = await _evaluate_and_protect_open_trades(
                         REAL_EXECUTOR,
@@ -3212,6 +3346,9 @@ class _RuntimeState:
         self.news_scalping_enabled: bool = False      # Demo-only Post-News Fundamental FX Scalp switch
         self.scalp_invalidation_cut: bool = False     # A/B-tested stop-gap toggle (False = Hard SL wins)
         self.scalp_symbols: list[str] = list(SCALP_DEFAULT_SYMBOLS)
+        self.scalp_real_enabled: bool = False         # Option B: Isolated Real-Money Scalp Pilot (OFF by default)
+        self.scalp_real_symbols: list[str] = list(REAL_SCALP_DEFAULT_PILOT_SYMBOLS)
+        self.scalp_real_stake_usd: float = 1.0        # Fixed $1.00 micro-risk cap (clamped $1..$5)
         self.pending_signal: dict[str, Any] | None = None
         self.members: list[dict[str, Any]] = []
         self.member_secrets: dict[str, dict[str, str]] = {}
@@ -3231,6 +3368,14 @@ class _RuntimeState:
                 saved_syms = raw.get("scalp_symbols")
                 if isinstance(saved_syms, list) and saved_syms:
                     self.scalp_symbols = [str(s) for s in saved_syms]
+                self.scalp_real_enabled = bool(raw.get("scalp_real_enabled", False))
+                saved_real_syms = raw.get("scalp_real_symbols")
+                if isinstance(saved_real_syms, list) and saved_real_syms:
+                    self.scalp_real_symbols = [str(s) for s in saved_real_syms]
+                try:
+                    self.scalp_real_stake_usd = round(max(1.0, min(5.0, float(raw.get("scalp_real_stake_usd", 1.0)))), 2)
+                except (TypeError, ValueError):
+                    self.scalp_real_stake_usd = 1.0
                 return
             except Exception:
                 pass
@@ -3250,6 +3395,9 @@ class _RuntimeState:
                     "news_scalping_enabled": self.news_scalping_enabled,
                     "scalp_invalidation_cut": self.scalp_invalidation_cut,
                     "scalp_symbols": self.scalp_symbols,
+                    "scalp_real_enabled": self.scalp_real_enabled,
+                    "scalp_real_symbols": self.scalp_real_symbols,
+                    "scalp_real_stake_usd": self.scalp_real_stake_usd,
                 },
                 indent=2,
             ),
@@ -4882,6 +5030,9 @@ class ScalpToggleRequest(BaseModel):
     enabled: bool
     news_scalping_enabled: bool | None = None
     enable_invalidation_cut: bool | None = None
+    scalp_real_enabled: bool | None = None
+    scalp_real_stake_usd: float | None = None
+    scalp_real_symbols: list[str] | None = None
 
 
 @app.get("/api/scalp/status")
@@ -4926,7 +5077,11 @@ def get_scalp_status(request: Request) -> dict[str, Any]:
         "news_scalping_enabled": bool(STATE.news_scalping_enabled),
         "news_scalp_symbols": list(FUNDAMENTAL_SCALP_SYMBOLS),
         "upcoming_news": NEWS_SHIELD.get_calendar_summary(now_epoch=int(now_ts), limit=30),
-        "demo_only_locked": True,
+        "demo_only_locked": not bool(STATE.scalp_real_enabled),
+        "scalp_real_enabled": bool(STATE.scalp_real_enabled),
+        "scalp_real_symbols": list(REAL_SCALP_BREAKER.cfg.symbols),
+        "scalp_real_stake_usd": float(STATE.scalp_real_stake_usd),
+        "scalp_real_circuit_breaker": REAL_SCALP_BREAKER.status_dict(now_ts),
         "day_trading_isolated": True,
         "enable_invalidation_cut": bool(STATE.scalp_invalidation_cut),
         "symbols": list(STATE.scalp_symbols),
@@ -4962,28 +5117,41 @@ def unpause_scalp_symbol(req: ScalpUnpauseRequest, request: Request) -> dict[str
 
 @app.post("/api/scalp/toggle")
 def toggle_scalp_mode(req: ScalpToggleRequest, request: Request) -> dict[str, Any]:
-    """Toggle isolated Demo-Only Scalp Lab (Synthetics & Fundamental FX News) without affecting Day Trading."""
+    """Toggle isolated Scalp Lab (Demo, FX News & Option B Real-Money Pilot) without affecting Day Trading."""
     _require_owner(request)
     STATE.scalping_enabled = bool(req.enabled)
     if req.news_scalping_enabled is not None:
         STATE.news_scalping_enabled = bool(req.news_scalping_enabled)
     if req.enable_invalidation_cut is not None:
         STATE.scalp_invalidation_cut = bool(req.enable_invalidation_cut)
+    if req.scalp_real_enabled is not None:
+        STATE.scalp_real_enabled = bool(req.scalp_real_enabled)
+    if req.scalp_real_stake_usd is not None:
+        STATE.scalp_real_stake_usd = round(max(1.0, min(5.0, float(req.scalp_real_stake_usd))), 2)
+    if req.scalp_real_symbols is not None:
+        valid = [str(s) for s in req.scalp_real_symbols if str(s) in STATE.scalp_symbols]
+        if valid:
+            STATE.scalp_real_symbols = valid
     _sync_scalp_breaker_from_state()
     STATE.save_vault()
     logger.info(
-        "Owner toggled Scalp Lab (Demo-Only): synthetics=%s, news_fx=%s, invalidation_cut=%s",
+        "Owner toggled Scalp Lab: synthetics=%s, news_fx=%s, real_pilot=%s ($%.2f on %s)",
         STATE.scalping_enabled,
         STATE.news_scalping_enabled,
-        STATE.scalp_invalidation_cut,
+        STATE.scalp_real_enabled,
+        STATE.scalp_real_stake_usd,
+        STATE.scalp_real_symbols,
     )
     return {
         "ok": True,
         "enabled": STATE.scalping_enabled,
         "news_scalping_enabled": STATE.news_scalping_enabled,
         "enable_invalidation_cut": STATE.scalp_invalidation_cut,
+        "scalp_real_enabled": STATE.scalp_real_enabled,
+        "scalp_real_stake_usd": STATE.scalp_real_stake_usd,
+        "scalp_real_symbols": list(REAL_SCALP_BREAKER.cfg.symbols),
         "day_trading_affected": False,
-        "message": "Scalp Lab (Demo-Only) settings updated — Day Trading unaffected.",
+        "message": "Scalp Lab settings updated — Day Trading unaffected.",
     }
 
 
