@@ -296,9 +296,14 @@ body.chart-mode .sidebar {
   color: var(--text);
 }
 .ws-mode-btn.active {
-  background: var(--surface-2, var(--surface));
+  background: rgba(41, 121, 255, 0.18);
   color: var(--text);
-  border-color: var(--border);
+  border-color: rgba(41, 121, 255, 0.55);
+  font-weight: 700;
+}
+.ws-mode-btn[data-ws="scalp"].active {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.55);
 }
 
 .btn-logout {

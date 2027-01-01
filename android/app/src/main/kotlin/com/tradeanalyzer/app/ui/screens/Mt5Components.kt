@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Menu
@@ -123,33 +124,47 @@ fun Mt5WorkspaceSwitchPill(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalBrandColors.current
+    val trackBg = if (c.isDark) c.bg else c.surfaceElevated
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(c.bg)
-            .border(1.dp, c.border, RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(8.dp))
+            .background(trackBg)
+            .border(1.dp, c.border, RoundedCornerShape(8.dp))
             .padding(2.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         listOf("day" to "Day", "scalp" to "Scalp").forEach { (key, lbl) ->
             val active = current.equals(key, ignoreCase = true)
-            Box(
+            val accent = if (key == "scalp") c.amber else c.mt5Blue
+            val activeBg = accent.copy(alpha = if (c.isDark) 0.22f else 0.16f)
+            val activeBorder = accent.copy(alpha = if (c.isDark) 0.65f else 0.55f)
+            val activeText = if (c.isDark) Color.White else accent
+            Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (active) c.surface else Color.Transparent)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (active) activeBg else Color.Transparent)
                     .then(
-                        if (active) Modifier.border(1.dp, c.border, RoundedCornerShape(4.dp)) else Modifier
+                        if (active) Modifier.border(1.dp, activeBorder, RoundedCornerShape(6.dp)) else Modifier
                     )
                     .clickable { onSelect(key) }
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                contentAlignment = Alignment.Center,
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
+                if (active) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(accent),
+                    )
+                }
                 Text(
                     text = lbl,
-                    color = if (active) c.textPrimary else c.textMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    color = if (active) activeText else c.textMuted,
+                    fontSize = 11.5.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                 )
             }
