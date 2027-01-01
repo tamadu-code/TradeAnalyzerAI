@@ -3043,8 +3043,10 @@ async function init() {
     await api("/api/risk/emergency-stop", { method: "POST", body: JSON.stringify({ active: !st.emergency_stop }) });
     renderState(await api("/api/state"));
   };
-  document.getElementById("killSwitchBtn").addEventListener("click", toggleKill);
-  document.getElementById("killSwitchBtn2").addEventListener("click", toggleKill);
+  const killBtnTop = document.getElementById("killSwitchBtn");
+  if (killBtnTop) killBtnTop.addEventListener("click", toggleKill);
+  const killBtnSafety = document.getElementById("killSwitchBtn2");
+  if (killBtnSafety) killBtnSafety.addEventListener("click", toggleKill);
 
   document.querySelectorAll(".mode-btn").forEach(b => {
     b.addEventListener("click", async () => {
