@@ -167,34 +167,50 @@ private fun ScalpLabScreen(
                         onClick = { onToggle(!on, null, null, null, null, null) },
                         enabled = !busy,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (on) c.mt5Red else c.mt5Blue,
+                            containerColor = if (on) c.mt5Green else c.mt5Red,
+                            contentColor = Color.White,
                         ),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = if (on) "Turn Scalping OFF" else "Turn Scalping ON",
+                            text = if (on) "Scalping: ON" else "Scalping: OFF",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )
                     }
-                    OutlinedButton(
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
                         onClick = { onToggle(on, null, null, null, null, !st.fxScalpingEnabled) },
                         enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (st.fxScalpingEnabled) c.mt5Green else c.mt5Red,
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Text(
                             text = if (st.fxScalpingEnabled) "FX Tech: ON" else "FX Tech: OFF",
                             fontSize = 11.5.sp,
-                            color = c.textPrimary,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
-                    OutlinedButton(
+                    Button(
                         onClick = { onToggle(on, !st.enableInvalidationCut, null, null, null, null) },
                         enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (st.enableInvalidationCut) c.mt5Green else c.mt5Red,
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Text(
                             text = if (st.enableInvalidationCut) "M5 Cut: ON" else "M5 Cut: OFF",
                             fontSize = 11.5.sp,
-                            color = c.textPrimary,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 }
@@ -264,12 +280,13 @@ private fun ScalpLabScreen(
                         onClick = { onToggle(if (!realOn) true else on, null, null, !realOn, null, null) },
                         enabled = !busy,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (realOn) c.mt5Red else c.mt5Green,
+                            containerColor = if (realOn) c.mt5Green else c.mt5Red,
+                            contentColor = Color.White,
                         ),
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(
-                            text = if (realOn) "Disable Real Pilot" else "Enable Real ($$stakeTxt)",
+                            text = if (realOn) "Real Pilot: LIVE" else "Real Pilot: OFF ($$stakeTxt)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -278,8 +295,8 @@ private fun ScalpLabScreen(
                         onClick = { onToggle(on, null, null, null, !realEarly, null) },
                         enabled = !busy,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (realEarly) c.mt5Green else c.border,
-                            contentColor = if (realEarly) c.bg else c.textMuted,
+                            containerColor = if (realEarly) c.mt5Green else c.mt5Red,
+                            contentColor = Color.White,
                         ),
                     ) {
                         Text(
@@ -615,12 +632,13 @@ private fun ScalpLabScreen(
                         onClick = { onToggle(on, null, !newsOn, null, null, null) },
                         enabled = !busy,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (newsOn) c.mt5Red else c.mt5Blue,
+                            containerColor = if (newsOn) c.mt5Green else c.mt5Red,
+                            contentColor = Color.White,
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = if (newsOn) "Disable FX News Scalp" else "Enable FX News Scalp",
+                            text = if (newsOn) "FX News Scalp: ON" else "FX News Scalp: OFF",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )

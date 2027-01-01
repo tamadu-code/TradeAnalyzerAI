@@ -2520,33 +2520,42 @@ async function init() {
       const badge = document.getElementById("scalpModeBadge");
       const btn = document.getElementById("btnToggleScalpMode");
       const invBtn = document.getElementById("btnToggleScalpInvCut");
+      const applyToggleColor = (el, isOn, baseCls = "pill sm") => {
+        if (!el) return;
+        el.className = `${baseCls} ${isOn ? "toggle-state-on" : "toggle-state-off"}`;
+        el.style.background = "";
+        el.style.color = "";
+        el.style.fontWeight = "";
+      };
       if (badge) {
         badge.textContent = on ? "ON (DEMO)" : "OFF";
-        badge.className = `badge ${on ? "long" : "status"}`;
+        badge.className = `badge ${on ? "long" : "short"}`;
       }
       if (btn) {
-        btn.textContent = on ? "Turn Scalping OFF" : "Turn Scalping ON";
-        btn.className = on ? "pill danger" : "btn-primary sm";
+        btn.textContent = on ? "Scalping: ON" : "Scalping: OFF";
+        applyToggleColor(btn, on, "pill sm");
       }
       if (invBtn) {
-        invBtn.textContent = data.enable_invalidation_cut ? "M5 Cut: ON" : "M5 Cut: OFF (Hard SL)";
+        const invOn = Boolean(data.enable_invalidation_cut);
+        invBtn.textContent = invOn ? "M5 Cut: ON" : "M5 Cut: OFF";
+        applyToggleColor(invBtn, invOn, "pill sm");
       }
       const fxOn = data.fx_scalping_enabled !== false;
       const fxBtn = document.getElementById("btnToggleFxScalp");
       if (fxBtn) {
-        fxBtn.textContent = fxOn ? "Always-On FX: ON" : "Always-On FX: OFF";
-        fxBtn.className = fxOn ? "pill sm active" : "pill sm";
+        fxBtn.textContent = fxOn ? "FX Tech: ON" : "FX Tech: OFF";
+        applyToggleColor(fxBtn, fxOn, "pill sm");
       }
       const newsOn = Boolean(data.news_scalping_enabled);
       const newsBadge = document.getElementById("newsScalpBadge");
       const newsBtn = document.getElementById("btnToggleNewsScalp");
       if (newsBadge) {
         newsBadge.textContent = newsOn ? "ON (DEMO)" : "OFF";
-        newsBadge.className = `badge ${newsOn ? "long" : "status"}`;
+        newsBadge.className = `badge ${newsOn ? "long" : "short"}`;
       }
       if (newsBtn) {
-        newsBtn.textContent = newsOn ? "Disable FX News Scalp" : "Enable FX News Scalp";
-        newsBtn.className = newsOn ? "pill sm danger" : "pill sm";
+        newsBtn.textContent = newsOn ? "FX News: ON" : "FX News: OFF";
+        applyToggleColor(newsBtn, newsOn, "pill sm");
       }
       const realPilotOn = Boolean(data.scalp_real_enabled);
       const realEarlyOn = data.scalp_real_early_trail !== false;
@@ -2560,28 +2569,25 @@ async function init() {
       if (rpBadge) {
         const paused = Number(realCb.global_pause_remaining_sec || 0) > 0;
         rpBadge.textContent = realPilotOn ? (paused ? "PAUSED (2L)" : `LIVE REAL ($${realStake.toFixed(2)})`) : "OFF";
-        rpBadge.className = `badge ${realPilotOn ? (paused ? "short" : "long") : "status"}`;
+        rpBadge.className = `badge ${realPilotOn ? (paused ? "short" : "long") : "short"}`;
       }
       if (rpBtn) {
-        rpBtn.textContent = realPilotOn ? "Disable Real Pilot" : `Enable Real Pilot ($${realStake.toFixed(2)})`;
-        rpBtn.className = realPilotOn ? "pill sm danger" : "btn-primary sm";
+        rpBtn.textContent = realPilotOn ? `Real Pilot: LIVE ($${realStake.toFixed(2)})` : `Real Pilot: OFF ($${realStake.toFixed(2)})`;
+        applyToggleColor(rpBtn, realPilotOn, "pill sm");
       }
       const safetyRpBadge = document.getElementById("safetyScalpRealBadge");
       const safetyRpBtn = document.getElementById("btnSafetyToggleScalpReal");
       if (safetyRpBadge) {
         safetyRpBadge.textContent = realPilotOn ? `LIVE ($${realStake.toFixed(2)})` : "OFF";
-        safetyRpBadge.className = `badge ${realPilotOn ? "long" : "status"}`;
+        safetyRpBadge.className = `badge ${realPilotOn ? "long" : "short"}`;
       }
       if (safetyRpBtn) {
-        safetyRpBtn.textContent = realPilotOn ? "Disable" : "Enable";
-        safetyRpBtn.className = realPilotOn ? "pill sm danger" : "pill sm";
+        safetyRpBtn.textContent = realPilotOn ? "LIVE" : "OFF";
+        applyToggleColor(safetyRpBtn, realPilotOn, "pill sm");
       }
       if (rpEarlyBtn) {
-        rpEarlyBtn.textContent = realEarlyOn ? "🟢 Early Trail: ON (+0.50R)" : "⚪ Early Trail: OFF (+1.35R)";
-        rpEarlyBtn.className = realEarlyOn ? "btn-primary sm" : "pill sm";
-        rpEarlyBtn.style.background = realEarlyOn ? "var(--long)" : "";
-        rpEarlyBtn.style.color = realEarlyOn ? "#06120c" : "";
-        rpEarlyBtn.style.fontWeight = realEarlyOn ? "700" : "";
+        rpEarlyBtn.textContent = realEarlyOn ? "Early Trail: ON (+0.50R)" : "Early Trail: OFF (+1.35R)";
+        applyToggleColor(rpEarlyBtn, realEarlyOn, "pill sm");
       }
       if (rpSub) {
         const dailyUsed = Number(realCb.daily_trades_opened || 0);

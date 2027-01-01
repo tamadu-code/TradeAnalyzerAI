@@ -306,6 +306,20 @@ body.chart-mode .sidebar {
   border-color: rgba(245, 158, 11, 0.55);
 }
 
+/* Unified Toggle Button State Colors: Green = ON/LIVE, Red = OFF */
+.toggle-state-on {
+  background: var(--long, #26a69a) !important;
+  border-color: var(--long, #26a69a) !important;
+  color: #fff !important;
+  font-weight: 700 !important;
+}
+.toggle-state-off {
+  background: var(--short, #f23645) !important;
+  border-color: var(--short, #f23645) !important;
+  color: #fff !important;
+  font-weight: 700 !important;
+}
+
 .btn-logout {
   width: 100%;
   background: transparent;
