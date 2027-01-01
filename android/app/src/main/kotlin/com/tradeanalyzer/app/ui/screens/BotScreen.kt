@@ -270,6 +270,16 @@ private fun ScalpLabScreen(
                             color = c.textMuted,
                             fontSize = 11.sp,
                         )
+                        Text(
+                            text = if (realEarly) {
+                                "Early Trail ACTIVE: locks +0.10R at +0.50R · +0.40R at +0.85R"
+                            } else {
+                                "Early Trail OFF: late-stage lock only (+0.90R at +1.35R)"
+                            },
+                            color = if (realEarly) c.mt5Green else c.textMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                     Mt5TagPill(
                         text = when {
@@ -302,14 +312,18 @@ private fun ScalpLabScreen(
                             fontWeight = FontWeight.Bold,
                         )
                     }
-                    OutlinedButton(
+                    Button(
                         onClick = { onToggle(on, null, null, null, !realEarly) },
                         enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (realEarly) c.mt5Green else c.surfaceAlt,
+                            contentColor = if (realEarly) c.bg else c.textMuted,
+                        ),
                     ) {
                         Text(
                             text = if (realEarly) "Early Trail: ON" else "Early Trail: OFF",
                             fontSize = 11.5.sp,
-                            color = if (realEarly) c.mt5Green else c.textPrimary,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 }

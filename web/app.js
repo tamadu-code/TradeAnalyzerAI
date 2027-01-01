@@ -2411,12 +2411,17 @@ async function init() {
         rpBtn.className = realPilotOn ? "pill sm danger" : "btn-primary sm";
       }
       if (rpEarlyBtn) {
-        rpEarlyBtn.textContent = realEarlyOn ? "Early Trail: ON (+0.50R)" : "Early Trail: OFF (+1.35R)";
+        rpEarlyBtn.textContent = realEarlyOn ? "🟢 Early Trail: ON (+0.50R)" : "⚪ Early Trail: OFF (+1.35R)";
+        rpEarlyBtn.className = realEarlyOn ? "btn-primary sm" : "pill sm";
+        rpEarlyBtn.style.background = realEarlyOn ? "var(--long)" : "";
+        rpEarlyBtn.style.color = realEarlyOn ? "#06120c" : "";
+        rpEarlyBtn.style.fontWeight = realEarlyOn ? "700" : "";
       }
       if (rpSub) {
         const dailyUsed = Number(realCb.daily_trades_opened || 0);
         const lossStreak = Number(realCb.global_loss_streak || 0);
-        rpSub.textContent = `Symbols: ${realSyms} · $${realStake.toFixed(2)} stake · Max 2 open · Today: ${dailyUsed} (no cap) · Loss streak: ${lossStreak}/2`;
+        const lockMode = realEarlyOn ? "Locks +0.10R@+0.50R, +0.40R@+0.85R" : "Late-Stage Only (+0.90R@+1.35R)";
+        rpSub.textContent = `Symbols: ${realSyms} · $${realStake.toFixed(2)} stake · Max 2 open · Today: ${dailyUsed} (no cap) · Streak: ${lossStreak}/2 · ${lockMode}`;
       }
       renderScalpNewsCalendar();
 
