@@ -11,10 +11,14 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# Official ForexFactory weekly JSON calendar (primary + CDN mirror; free, no API key)
+# Official ForexFactory weekly JSON calendars (this week + next week, primary + CDN mirror; free, no API key)
 FF_CALENDAR_URLS: tuple[str, ...] = (
     "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
     "https://cdn-nfs.faireconomy.media/ff_calendar_thisweek.json",
+)
+FF_NEXTWEEK_URLS: tuple[str, ...] = (
+    "https://nfs.faireconomy.media/ff_calendar_nextweek.json",
+    "https://cdn-nfs.faireconomy.media/ff_calendar_nextweek.json",
 )
 FF_CALENDAR_URL = FF_CALENDAR_URLS[0]
 _DEFAULT_CACHE_PATH = Path(os.environ.get("DATA_DIR") or (Path(__file__).resolve().parents[2] / "data")) / "ff_calendar_cache.json"
@@ -134,12 +138,9 @@ class EconomicNewsShield:
         ]
         self._last_fetch_ts = time.time()
 
-    def refresh_if_stale(self, force: bool = False) -> None:
-        now = time.time()
-        if not force and self._last_fetch_ts > 0 and (now - self._last_fetch_ts) < self.refresh_interval_sec:
-            return
+    def _fetch_first_ok(self, urls: tuple[str, ...]) -> tuple[list[Any] | None, Exception | None]:
         last_exc: Exception | None = None
-        for url in FF_CALENDAR_URLS:
+        for url in urls:
             try:
                 req = urllib.request.Request(
                     url,
@@ -150,23 +151,48 @@ class EconomicNewsShield:
                 )
                 with urllib.request.urlopen(req, timeout=10) as resp:
                     raw = json.loads(resp.read().decode("utf-8"))
-                if isinstance(raw, list) and raw:
-                    self._ingest_raw_calendar(raw)
-                    self._save_disk_cache(raw)
-                    self._last_fetch_ts = now
-                    self._last_error = None
-                    logger.info(
-                        "EconomicNewsShield loaded %d total events (%d High-impact) from %s.",
-                        len(self._all_events),
-                        len(self._events),
-                        url,
-                    )
-                    return
+                if isinstance(raw, list):
+                    return raw, None
             except Exception as exc:
                 last_exc = exc
                 continue
+        return None, last_exc
+
+    def refresh_if_stale(self, force: bool = False) -> None:
+        now = time.time()
+        if not force and self._last_fetch_ts > 0 and (now - self._last_fetch_ts) < self.refresh_interval_sec:
+            return
+        this_raw, err1 = self._fetch_first_ok(FF_CALENDAR_URLS)
+        next_raw, err2 = self._fetch_first_ok(FF_NEXTWEEK_URLS)
+        combined: list[Any] = []
+        seen_keys: set[tuple[str, str, str]] = set()
+        for batch in (this_raw or [], next_raw or []):
+            for item in batch:
+                if not isinstance(item, dict):
+                    continue
+                key = (
+                    str(item.get("title") or "").strip(),
+                    str(item.get("country") or "").strip().upper(),
+                    str(item.get("date") or "").strip(),
+                )
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                combined.append(item)
+        if combined:
+            self._ingest_raw_calendar(combined)
+            self._save_disk_cache(combined)
+            self._last_fetch_ts = now
+            self._last_error = None
+            logger.info(
+                "EconomicNewsShield loaded %d total events (%d High-impact) across this+next week.",
+                len(self._all_events),
+                len(self._events),
+            )
+            return
         # Fail open & retry in 2 minutes instead of locking out for 3 hours on transient 429/network error
         self._last_fetch_ts = now - self.refresh_interval_sec + 120.0
+        last_exc = err1 or err2
         self._last_error = str(last_exc) if last_exc else "Empty calendar response"
         logger.warning("EconomicNewsShield refresh failed (retrying in 2m): %s", self._last_error)
 
