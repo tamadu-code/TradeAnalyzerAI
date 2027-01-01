@@ -56,12 +56,23 @@ fun QuotesScreen(
         user?.isPro == true && user.accountMode.equals("real", ignoreCase = true)
     }
 
+    val openTradeSymbols = state.openTrades.map { it.symbol }.toSet()
+    val scalpSt = state.scalpStatus
+    val activeScalpSyms = if (isRealAListView) {
+        if (scalpSt?.scalpRealEnabled == true) scalpSt.scalpRealSymbols.toSet() else emptySet()
+    } else {
+        if (scalpSt?.enabled == true) scalpSt.strengthBoard.map { it.symbol }.toSet() else emptySet()
+    }
     val visibleSymbols = MT5_SYMBOLS.filter { item ->
-        val sc = state.scanners[item.symbol]
-        if (sc != null) {
-            !sc.paused && (!isRealAListView || sc.realMoneyApproved)
+        if (item.symbol in openTradeSymbols || item.symbol in activeScalpSyms) {
+            true
         } else {
-            item.symbol != "frxEURJPY" && item.symbol != "frxGBPJPY"
+            val sc = state.scanners[item.symbol]
+            if (sc != null) {
+                !sc.paused && (!isRealAListView || sc.realMoneyApproved)
+            } else {
+                item.symbol != "frxEURJPY" && item.symbol != "frxGBPJPY"
+            }
         }
     }
 

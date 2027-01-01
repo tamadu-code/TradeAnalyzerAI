@@ -131,6 +131,16 @@ SCALP_BREAKER = ScalpCircuitBreaker(cfg=ScalpConfig(enabled=False, symbols=SCALP
 REAL_SCALP_DEFAULT_PILOT_SYMBOLS: tuple[str, ...] = ("R_50", "1HZ50V")
 REAL_SCALP_CONTRACT_IDS: set[int] = set()
 _REAL_SCALP_CLOSED_FEED_CIDS: set[int] = set()
+def compute_real_scalp_max_open(balance: float) -> int:
+    """Balance-scaled concurrent open trade cap for Real-Money Scalp Pilot (always 1/symbol)."""
+    bal = max(0.0, float(balance or 0.0))
+    if bal >= 35.0:
+        return 4
+    if bal >= 15.0:
+        return 3
+    return 2
+
+
 REAL_SCALP_BREAKER = ScalpCircuitBreaker(
     cfg=ScalpConfig(
         enabled=False,
@@ -144,7 +154,7 @@ REAL_SCALP_BREAKER = ScalpCircuitBreaker(
         symbol_cooldown_sec=1800.0,
         max_consecutive_losses_symbol=2,
         max_consecutive_losses_global=2,
-        streak_pause_sec=86400.0,
+        streak_pause_sec=14400.0,  # 4-hour pause after 2 consecutive losses (sweet spot for 24/7 synthetics)
         enable_invalidation_cut=False,
     )
 )
@@ -1497,19 +1507,21 @@ def _sync_scalp_breaker_from_state() -> None:
         for sym in STATE.scalp_symbols:
             if sym not in real_syms and a_list_fn(sym)[0]:
                 real_syms.append(sym)
+    real_acc_cache = globals().get("_DERIV_REAL_ACC_CACHE") or {}
+    real_bal_now = float((real_acc_cache.get("data") or {}).get("balance") or 0.0)
     REAL_SCALP_BREAKER.cfg = ScalpConfig(
         enabled=bool(STATE.scalping_enabled and STATE.scalp_real_enabled),
         symbols=tuple(real_syms),
         risk_per_trade_pct=0.5,
         tp_r=2.0,
         max_open_per_symbol=1,
-        max_total_open=2,
+        max_total_open=compute_real_scalp_max_open(real_bal_now),
         max_daily_trades=0,
         daily_loss_lock_pct=35.0,
         symbol_cooldown_sec=1800.0,
         max_consecutive_losses_symbol=2,
         max_consecutive_losses_global=2,
-        streak_pause_sec=86400.0,
+        streak_pause_sec=14400.0,
         enable_invalidation_cut=False,
     )
 
@@ -2998,9 +3010,8 @@ async def _profit_lock_watcher() -> None:
     cycle_num = 0
     while True:
         try:
-            # Capture live streaming peaks EVERY 1 second (0 extra API calls); wake early if a Real floor is hit
-            sleep_ticks = 2 if _PREV_OPEN_REAL_CIDS else 5
-            for _ in range(sleep_ticks):
+            # Capture live streaming peaks EVERY 1 second (0 extra API calls) while keeping Deriv RPCs at a rate-limit-safe 5s cadence
+            for _ in range(5):
                 await asyncio.sleep(1.0)
                 if not STATE.emergency_stop and _sample_live_tick_peaks_1s():
                     break
@@ -3081,8 +3092,8 @@ async def _profit_lock_watcher() -> None:
                 try:
                     REAL_EXECUTOR.client = _get_owner_deriv_client()
                     REAL_EXECUTOR.set_account_mode("real", allow_real=True)
-                    real_port_ttl = 2.0 if (_PREV_OPEN_REAL_CIDS or REAL_SCALP_CONTRACT_IDS) else 60.0
-                    r_book = await REAL_EXECUTOR.get_demo_trades(limit=200, portfolio_ttl=real_port_ttl, profit_table_ttl=45.0)
+                    real_port_ttl = 60.0
+                    r_book = await REAL_EXECUTOR.get_demo_trades(limit=200, portfolio_ttl=real_port_ttl, profit_table_ttl=60.0)
                     r_open = r_book.get("open_trades", [])
                     # Auto-adopt open Real Scalp Pilot trades across redeploys when Day-Trading Real Mode is OFF
                     if STATE.scalp_real_enabled and STATE.trading_account_mode != "real":

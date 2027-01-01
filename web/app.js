@@ -341,6 +341,20 @@ function isSymbolPaused(sym) {
 }
 
 function isSymbolHiddenForView(sym) {
+  // Always show any instrument currently in an open trade (Demo or Real)
+  if (Array.isArray(latestOpenTrades) && latestOpenTrades.some(t => t && t.symbol === sym)) {
+    return false;
+  }
+  // Always show active Scalp Lab instruments for the current view (even if paused in Day Trading)
+  if (latestScalpStatus) {
+    if (isRealMoneyAListView()) {
+      if (latestScalpStatus.scalp_real_enabled && Array.isArray(latestScalpStatus.scalp_real_symbols) && latestScalpStatus.scalp_real_symbols.includes(sym)) {
+        return false;
+      }
+    } else if (latestScalpStatus.enabled && Array.isArray(latestScalpStatus.symbols) && latestScalpStatus.symbols.includes(sym)) {
+      return false;
+    }
+  }
   if (isSymbolPaused(sym)) return true;
   if (isRealMoneyAListView()) {
     const sc = latestScanners && latestScanners[sym];

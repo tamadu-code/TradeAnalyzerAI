@@ -29,8 +29,8 @@ class ScalpConfig:
     symbols: tuple[str, ...] = SCALP_DEFAULT_SYMBOLS
     risk_per_trade_pct: float = 0.50
     max_open_per_symbol: int = 1
-    max_total_open: int = 2
-    max_daily_trades: int = 8
+    max_total_open: int = 0          # 0 = no total cap on Demo Scalp Lab (still 1/symbol + 30m cooldown)
+    max_daily_trades: int = 0        # 0 = no daily cap on Demo Scalp Lab (faster sample collection across 9 synthetics)
     symbol_cooldown_sec: float = 1800.0  # 30-minute per-symbol cooldown (prevents rapid overtrading)
     daily_loss_lock_pct: float = 1.50
     max_consecutive_losses_symbol: int = 2
