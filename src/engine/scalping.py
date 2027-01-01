@@ -58,20 +58,27 @@ def compute_scalp_trailing_floor_r(
     *,
     arm_r: float = 1.35,
     lock_r: float = 0.90,
+    early_trail: bool = False,
 ) -> float | None:
     """Multi-tier Peak-Trailing Ratchet for M5 synthetic scalps.
 
-    Supports per-symbol auto-learned `(arm_r, lock_r)` from `ScalpAutoLearner`:
-    - Peak >= arm_r + 0.30R -> Tight trail at peak - 0.25R (lets strong bursts run!)
-    - Peak >= arm_r         -> Lock `lock_r` (default +0.90R after +1.35R peak)
-    - Peak >= 0.85R         -> Lock +0.40R (banks solid green win on near-100% reversals)
-    - Peak >= 0.50R         -> Lock +0.10R (early Break-Even+ so +50% trades never flip to losses)
+    - Default (`early_trail=False`, Demo backtest-proven):
+      - Peak >= arm_r + 0.30R -> Tight trail at peak - 0.25R
+      - Peak >= arm_r         -> Lock `lock_r` (default +0.90R after +1.35R peak)
+    - Small-Account Rebuild Mode (`early_trail=True`, Real Scalp Pilot):
+      - Peak >= 0.85R -> Lock +0.40R
+      - Peak >= 0.50R -> Lock +0.10R (early Break-Even+ so green trades never flip to -1.0R losses)
     """
     runner_r = round(float(arm_r) + 0.30, 3)
     if peak_r >= runner_r:
         return round(peak_r - 0.25, 3)
     if peak_r >= float(arm_r):
         return round(float(lock_r), 3)
+    if early_trail:
+        if peak_r >= 0.85:
+            return 0.40
+        if peak_r >= 0.50:
+            return 0.10
     return None
 
 
@@ -88,6 +95,7 @@ def evaluate_scalp_position_exit(
     cfg: ScalpConfig | None = None,
     ratchet_arm_r: float = 1.35,
     ratchet_lock_r: float = 0.90,
+    early_trail: bool = False,
 ) -> ScalpExitDecision:
     """Evaluate all Scalp Profit-Extraction & Stop-Gap layers deterministically.
 
@@ -95,7 +103,9 @@ def evaluate_scalp_position_exit(
     """
     c = cfg or ScalpConfig()
     dir_up = direction.upper()
-    floor_r = compute_scalp_trailing_floor_r(peak_r, arm_r=ratchet_arm_r, lock_r=ratchet_lock_r)
+    floor_r = compute_scalp_trailing_floor_r(
+        peak_r, arm_r=ratchet_arm_r, lock_r=ratchet_lock_r, early_trail=early_trail
+    )
 
     # Layer 1: Late-Stage Peak-Trailing Ratchet (locks +0.90R after +1.35R peak; trails peak-0.25R after +1.65R)
     if floor_r is not None and cur_r <= floor_r:

@@ -635,10 +635,11 @@
             <div class="mt5-status-strip" id="scalpRealPilotStrip" style="border-top:1px solid var(--border);">
               <div>
                 <strong style="font-size:13px;">💵 Real-Money Scalp Pilot ($1.00 · Vol 50 &amp; Vol 50 1s)</strong>
-                <div class="card-sub" id="scalpRealPilotSub">Fixed $1.00 stake · Max 1 open · Max 3/day · 2-loss 24h pause · 100% isolated from Day Trading.</div>
+                <div class="card-sub" id="scalpRealPilotSub">Fixed $1.00 stake · Max 2 open · No daily cap · Early Trail (+0.50R→+0.10R) · 2-loss 24h pause.</div>
               </div>
-              <div style="display:flex;align-items:center;gap:8px;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <span class="badge status" id="scalpRealPilotBadge">OFF</span>
+                <button type="button" class="pill sm" id="btnToggleScalpRealEarlyTrail">Early Trail: ON</button>
                 <button type="button" class="pill sm" id="btnToggleScalpRealPilot">Enable Real Pilot</button>
               </div>
             </div>

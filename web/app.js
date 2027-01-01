@@ -2393,11 +2393,13 @@ async function init() {
         newsBtn.className = newsOn ? "pill sm danger" : "pill sm";
       }
       const realPilotOn = Boolean(data.scalp_real_enabled);
+      const realEarlyOn = data.scalp_real_early_trail !== false;
       const realStake = Number(data.scalp_real_stake_usd || 1.0);
       const realCb = data.scalp_real_circuit_breaker || {};
       const realSyms = (data.scalp_real_symbols || ["R_50", "1HZ50V"]).join(", ");
       const rpBadge = document.getElementById("scalpRealPilotBadge");
       const rpBtn = document.getElementById("btnToggleScalpRealPilot");
+      const rpEarlyBtn = document.getElementById("btnToggleScalpRealEarlyTrail");
       const rpSub = document.getElementById("scalpRealPilotSub");
       if (rpBadge) {
         const paused = Number(realCb.global_pause_remaining_sec || 0) > 0;
@@ -2408,10 +2410,13 @@ async function init() {
         rpBtn.textContent = realPilotOn ? "Disable Real Pilot" : `Enable Real Pilot ($${realStake.toFixed(2)})`;
         rpBtn.className = realPilotOn ? "pill sm danger" : "btn-primary sm";
       }
+      if (rpEarlyBtn) {
+        rpEarlyBtn.textContent = realEarlyOn ? "Early Trail: ON (+0.50R)" : "Early Trail: OFF (+1.35R)";
+      }
       if (rpSub) {
-        const dailyUsed = Number(realCb.daily_trades_count || 0);
+        const dailyUsed = Number(realCb.daily_trades_opened || 0);
         const lossStreak = Number(realCb.global_loss_streak || 0);
-        rpSub.textContent = `Symbols: ${realSyms} · $${realStake.toFixed(2)} stake · Max 1 open · Today: ${dailyUsed}/3 · Loss streak: ${lossStreak}/2 (24h guard)`;
+        rpSub.textContent = `Symbols: ${realSyms} · $${realStake.toFixed(2)} stake · Max 2 open · Today: ${dailyUsed} (no cap) · Loss streak: ${lossStreak}/2`;
       }
       renderScalpNewsCalendar();
 
@@ -2690,7 +2695,8 @@ async function init() {
           "Enable Real-Money Scalp Pilot?\n\n" +
           "• Symbols: Volatility 50 (R_50) & Volatility 50 (1s) (1HZ50V)\n" +
           "• Fixed Stake: $1.00 REAL per trade (1:2.0R target)\n" +
-          "• Safety Caps: Max 1 open, max 3/day, 30m cooldown, 2-loss 24h auto-pause\n" +
+          "• Safety Caps: Max 2 open (1/symbol), no daily cap, 30m cooldown, 2-loss 24h auto-pause\n" +
+          "• Early Trail: Locks +0.10R at +0.50R & +0.40R at +0.85R (toggleable anytime)\n" +
           "• Day Trading remains 100% isolated & unaffected."
         );
         if (!ok) return;
@@ -2706,6 +2712,26 @@ async function init() {
         alert(`Could not toggle Real Scalp Pilot: ${e.message}`);
       } finally {
         toggleRealPilotBtn.disabled = false;
+      }
+    });
+  }
+
+  const toggleRealEarlyBtn = document.getElementById("btnToggleScalpRealEarlyTrail");
+  if (toggleRealEarlyBtn) {
+    toggleRealEarlyBtn.addEventListener("click", async () => {
+      const curEn = Boolean(latestScalpStatus && latestScalpStatus.enabled);
+      const nextEarly = !(latestScalpStatus && latestScalpStatus.scalp_real_early_trail !== false);
+      toggleRealEarlyBtn.disabled = true;
+      try {
+        await api("/api/scalp/toggle", {
+          method: "POST",
+          body: JSON.stringify({ enabled: curEn, scalp_real_early_trail: nextEarly }),
+        });
+        await refreshScalpLab();
+      } catch (e) {
+        alert(`Could not toggle Early Trail: ${e.message}`);
+      } finally {
+        toggleRealEarlyBtn.disabled = false;
       }
     });
   }

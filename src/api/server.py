@@ -138,8 +138,9 @@ REAL_SCALP_BREAKER = ScalpCircuitBreaker(
         risk_per_trade_pct=0.5,
         tp_r=2.0,
         max_open_per_symbol=1,
-        max_total_open=1,
-        max_daily_trades=3,
+        max_total_open=2,
+        max_daily_trades=0,
+        daily_loss_lock_pct=35.0,
         symbol_cooldown_sec=1800.0,
         max_consecutive_losses_symbol=2,
         max_consecutive_losses_global=2,
@@ -1502,8 +1503,9 @@ def _sync_scalp_breaker_from_state() -> None:
         risk_per_trade_pct=0.5,
         tp_r=2.0,
         max_open_per_symbol=1,
-        max_total_open=1,
-        max_daily_trades=3,
+        max_total_open=2,
+        max_daily_trades=0,
+        daily_loss_lock_pct=35.0,
         symbol_cooldown_sec=1800.0,
         max_consecutive_losses_symbol=2,
         max_consecutive_losses_global=2,
@@ -1788,12 +1790,17 @@ async def _execute_real_scalp_pilot(sig: TradeSignal) -> None:
             dir_txt = friendly_direction(sig.direction.value)
             used_mult = recs[0].get("multiplier")
             mult_tag = f" · {used_mult}x" if used_mult else ""
+            lock_txt = (
+                "+0.10R at +0.50R · +0.40R at +0.85R · +0.90R at +1.35R"
+                if STATE.scalp_real_early_trail
+                else "+0.90R at +1.35R · Trails -0.25R at +1.65R"
+            )
             _notify_owner_with_chart_bg(
                 f"💵⚡ <b>[REAL MONEY] SCALP PILOT Opened</b>\n"
                 f"<b>{dir_txt}</b> · {sym_name}{mult_tag}\n"
                 f"Strength: <b>{sig.metadata.get('strength_score', 0)}/100</b> (M15 ADX {sig.metadata.get('m15_adx', 0):.1f})\n"
                 f"Risking: <b>${stake_usd:.2f} REAL</b> · Target: <b>1:{tp_r:g} (+${stake_usd * tp_r:.2f})</b>\n"
-                f"Profit-Lock: +0.90R at +1.35R · Trails -0.25R at +1.65R",
+                f"Profit-Lock: {lock_txt}",
                 symbol=sig.symbol,
                 direction=sig.direction.value,
                 entry=float(sig.entry_price),
@@ -2611,6 +2618,7 @@ async def _evaluate_and_protect_open_trades(
                 cfg=REAL_SCALP_BREAKER.cfg if is_real_scalp_cid else SCALP_BREAKER.cfg,
                 ratchet_arm_r=float(ov.get("ratchet_arm_r", 1.35)),
                 ratchet_lock_r=float(ov.get("ratchet_lock_r", 0.90)),
+                early_trail=bool(is_real_scalp_cid and STATE.scalp_real_early_trail),
             )
             if track_dna:
                 LEARNER.dna_recorder.update_open_excursion(
@@ -3349,6 +3357,7 @@ class _RuntimeState:
         self.scalp_real_enabled: bool = False         # Option B: Isolated Real-Money Scalp Pilot (OFF by default)
         self.scalp_real_symbols: list[str] = list(REAL_SCALP_DEFAULT_PILOT_SYMBOLS)
         self.scalp_real_stake_usd: float = 1.0        # Fixed $1.00 micro-risk cap (clamped $1..$5)
+        self.scalp_real_early_trail: bool = True      # Small-account rebuild mode (+0.50R->+0.10R, +0.85R->+0.40R)
         self.pending_signal: dict[str, Any] | None = None
         self.members: list[dict[str, Any]] = []
         self.member_secrets: dict[str, dict[str, str]] = {}
@@ -3369,6 +3378,7 @@ class _RuntimeState:
                 if isinstance(saved_syms, list) and saved_syms:
                     self.scalp_symbols = [str(s) for s in saved_syms]
                 self.scalp_real_enabled = bool(raw.get("scalp_real_enabled", False))
+                self.scalp_real_early_trail = bool(raw.get("scalp_real_early_trail", True))
                 saved_real_syms = raw.get("scalp_real_symbols")
                 if isinstance(saved_real_syms, list) and saved_real_syms:
                     self.scalp_real_symbols = [str(s) for s in saved_real_syms]
@@ -3396,6 +3406,7 @@ class _RuntimeState:
                     "scalp_invalidation_cut": self.scalp_invalidation_cut,
                     "scalp_symbols": self.scalp_symbols,
                     "scalp_real_enabled": self.scalp_real_enabled,
+                    "scalp_real_early_trail": self.scalp_real_early_trail,
                     "scalp_real_symbols": self.scalp_real_symbols,
                     "scalp_real_stake_usd": self.scalp_real_stake_usd,
                 },
@@ -5031,6 +5042,7 @@ class ScalpToggleRequest(BaseModel):
     news_scalping_enabled: bool | None = None
     enable_invalidation_cut: bool | None = None
     scalp_real_enabled: bool | None = None
+    scalp_real_early_trail: bool | None = None
     scalp_real_stake_usd: float | None = None
     scalp_real_symbols: list[str] | None = None
 
@@ -5079,6 +5091,7 @@ def get_scalp_status(request: Request) -> dict[str, Any]:
         "upcoming_news": NEWS_SHIELD.get_calendar_summary(now_epoch=int(now_ts), limit=30),
         "demo_only_locked": not bool(STATE.scalp_real_enabled),
         "scalp_real_enabled": bool(STATE.scalp_real_enabled),
+        "scalp_real_early_trail": bool(STATE.scalp_real_early_trail),
         "scalp_real_symbols": list(REAL_SCALP_BREAKER.cfg.symbols),
         "scalp_real_stake_usd": float(STATE.scalp_real_stake_usd),
         "scalp_real_circuit_breaker": REAL_SCALP_BREAKER.status_dict(now_ts),
@@ -5126,6 +5139,8 @@ def toggle_scalp_mode(req: ScalpToggleRequest, request: Request) -> dict[str, An
         STATE.scalp_invalidation_cut = bool(req.enable_invalidation_cut)
     if req.scalp_real_enabled is not None:
         STATE.scalp_real_enabled = bool(req.scalp_real_enabled)
+    if req.scalp_real_early_trail is not None:
+        STATE.scalp_real_early_trail = bool(req.scalp_real_early_trail)
     if req.scalp_real_stake_usd is not None:
         STATE.scalp_real_stake_usd = round(max(1.0, min(5.0, float(req.scalp_real_stake_usd))), 2)
     if req.scalp_real_symbols is not None:
@@ -5148,6 +5163,7 @@ def toggle_scalp_mode(req: ScalpToggleRequest, request: Request) -> dict[str, An
         "news_scalping_enabled": STATE.news_scalping_enabled,
         "enable_invalidation_cut": STATE.scalp_invalidation_cut,
         "scalp_real_enabled": STATE.scalp_real_enabled,
+        "scalp_real_early_trail": STATE.scalp_real_early_trail,
         "scalp_real_stake_usd": STATE.scalp_real_stake_usd,
         "scalp_real_symbols": list(REAL_SCALP_BREAKER.cfg.symbols),
         "day_trading_affected": False,

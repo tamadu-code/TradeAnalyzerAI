@@ -548,13 +548,16 @@ def test_fx_scalp_correlation_guard_and_day_late_ratchet() -> None:
     assert should_close_failing_momentum(0.45, 0.75, "LONG", bear_ind)[0] is False
     assert should_close_failing_momentum(0.85, 1.30, "LONG", bear_ind)[0] is True
 
-    # 5. Option B Real-Money Scalp Pilot Breaker is isolated (R_50 & 1HZ50V, max 1 open, 3/day, 2-loss 24h pause)
+    # 5. Option B Real-Money Scalp Pilot Breaker is isolated (R_50 & 1HZ50V, max 2 open, no daily cap, 2-loss 24h pause, early trail)
     from src.api.server import REAL_SCALP_BREAKER, REAL_SCALP_DEFAULT_PILOT_SYMBOLS
     assert set(REAL_SCALP_DEFAULT_PILOT_SYMBOLS) == {"R_50", "1HZ50V"}
-    assert REAL_SCALP_BREAKER.cfg.max_total_open == 1
-    assert REAL_SCALP_BREAKER.cfg.max_daily_trades == 3
+    assert REAL_SCALP_BREAKER.cfg.max_total_open == 2
+    assert REAL_SCALP_BREAKER.cfg.max_daily_trades == 0
     assert REAL_SCALP_BREAKER.cfg.max_consecutive_losses_global == 2
     assert REAL_SCALP_BREAKER.cfg.streak_pause_sec == 86400.0
+    assert compute_scalp_trailing_floor_r(0.55, early_trail=True) == 0.10
+    assert compute_scalp_trailing_floor_r(0.90, early_trail=True) == 0.40
+    assert compute_scalp_trailing_floor_r(0.55, early_trail=False) is None
 
 
 
