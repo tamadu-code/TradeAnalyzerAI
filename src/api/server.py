@@ -1784,6 +1784,7 @@ async def _execute_real_scalp_pilot(sig: TradeSignal) -> None:
             if cid is not None:
                 REAL_SCALP_CONTRACT_IDS.add(int(cid))
         if recs:
+            STATE.save_vault()
             _DERIV_REAL_TRADES_CACHE["ts"] = 0.0
             _DERIV_REAL_ACC_CACHE["ts"] = 0.0
             sym_name = friendly_symbol(sig.symbol)
@@ -2442,21 +2443,37 @@ def _enrich_open_trades_with_trailing(
         item = dict(tr)
         cid = item.get("contract_id")
         cid_int = int(cid) if cid is not None else None
-        is_scalp = cid_int is not None and cid_int in SCALP_CONTRACT_IDS
+        sym_str = str(item.get("symbol") or "")
+        # Auto-adopt open Real Pilot trade if Real Day-Trading is OFF (survives redeploys cleanly)
+        if (
+            cid_int is not None
+            and cid_int not in REAL_SCALP_CONTRACT_IDS
+            and cid_int not in SCALP_CONTRACT_IDS
+            and STATE.scalp_real_enabled
+            and STATE.trading_account_mode != "real"
+            and sym_str in REAL_SCALP_BREAKER.cfg.symbols
+            and balance < 100.0
+        ):
+            REAL_SCALP_CONTRACT_IDS.add(cid_int)
+        is_real_scalp = cid_int is not None and cid_int in REAL_SCALP_CONTRACT_IDS
+        is_scalp = (cid_int is not None and cid_int in SCALP_CONTRACT_IDS) or is_real_scalp
         item["trade_mode"] = "scalp" if is_scalp else "day"
         stake = max(0.01, float(item.get("buy_price", 1.0) or 1.0))
         profit = float(item.get("profit", 0.0) or 0.0)
         cur_r = profit / stake
         peak_r = _effective_peak_r(cid_int, cur_r, stake) if cid_int is not None else max(0.0, cur_r)
         if is_scalp:
-            ov = SCALP_LEARNER.get_symbol_overrides(str(item.get("symbol") or ""))
+            ov = SCALP_LEARNER.get_symbol_overrides(sym_str)
             arm_r = float(ov.get("ratchet_arm_r", 1.35))
             lock_r = float(ov.get("ratchet_lock_r", 0.90))
-            floor_r = compute_scalp_trailing_floor_r(peak_r, arm_r=arm_r, lock_r=lock_r)
+            use_early = bool(is_real_scalp and STATE.scalp_real_early_trail)
+            floor_r = compute_scalp_trailing_floor_r(
+                peak_r, arm_r=arm_r, lock_r=lock_r, early_trail=use_early
+            )
             floor_usd = round(floor_r * stake, 2) if floor_r is not None else None
             item["trailing_active"] = floor_r is not None
-            item["trailing_arm_r"] = arm_r
-            item["protection_style"] = "scalp_ratchet"
+            item["trailing_arm_r"] = 0.50 if use_early else arm_r
+            item["protection_style"] = "scalp_early_trail" if use_early else "scalp_ratchet"
             item["momentum_guard_r"] = 1.25
             item["momentum_guard_active"] = peak_r >= 1.25
             item["trailing_peak_usd"] = round(peak_r * stake, 2)
@@ -2998,6 +3015,19 @@ async def _profit_lock_watcher() -> None:
                     real_port_ttl = 15.0 if _PREV_OPEN_REAL_CIDS else 60.0
                     r_book = await REAL_EXECUTOR.get_demo_trades(limit=200, portfolio_ttl=real_port_ttl, profit_table_ttl=45.0)
                     r_open = r_book.get("open_trades", [])
+                    # Auto-adopt open Real Scalp Pilot trades across redeploys when Day-Trading Real Mode is OFF
+                    if STATE.scalp_real_enabled and STATE.trading_account_mode != "real":
+                        adopted_any = False
+                        for rt in r_open:
+                            rcid = rt.get("contract_id")
+                            rsym = str(rt.get("symbol") or "")
+                            if rcid is not None and rsym in REAL_SCALP_BREAKER.cfg.symbols:
+                                rcid_i = int(rcid)
+                                if rcid_i not in REAL_SCALP_CONTRACT_IDS:
+                                    REAL_SCALP_CONTRACT_IDS.add(rcid_i)
+                                    adopted_any = True
+                        if adopted_any:
+                            STATE.save_vault()
                     cur_real_cids = {int(t["contract_id"]) for t in r_open if t.get("contract_id") is not None}
                     if _PREV_OPEN_REAL_CIDS and (_PREV_OPEN_REAL_CIDS - cur_real_cids):
                         r_book = await REAL_EXECUTOR.get_demo_trades(limit=200, portfolio_ttl=15.0, profit_table_ttl=0.0)
@@ -3386,6 +3416,13 @@ class _RuntimeState:
                     self.scalp_real_stake_usd = round(max(1.0, min(5.0, float(raw.get("scalp_real_stake_usd", 1.0)))), 2)
                 except (TypeError, ValueError):
                     self.scalp_real_stake_usd = 1.0
+                saved_real_cids = raw.get("real_scalp_contract_ids")
+                if isinstance(saved_real_cids, list):
+                    for cid_val in saved_real_cids:
+                        try:
+                            REAL_SCALP_CONTRACT_IDS.add(int(cid_val))
+                        except (TypeError, ValueError):
+                            pass
                 return
             except Exception:
                 pass
@@ -3409,6 +3446,7 @@ class _RuntimeState:
                     "scalp_real_early_trail": self.scalp_real_early_trail,
                     "scalp_real_symbols": self.scalp_real_symbols,
                     "scalp_real_stake_usd": self.scalp_real_stake_usd,
+                    "real_scalp_contract_ids": sorted(REAL_SCALP_CONTRACT_IDS)[-200:],
                 },
                 indent=2,
             ),
@@ -6055,7 +6093,7 @@ def _is_scalp_contract(cid: Any, trade_obj: dict[str, Any] | None = None) -> boo
     if trade_obj and str(trade_obj.get("trade_mode", "")).lower() == "scalp":
         return True
     clean = str(cid or "").strip().removesuffix(".0")
-    if clean.isdigit() and int(clean) in SCALP_CONTRACT_IDS:
+    if clean.isdigit() and (int(clean) in SCALP_CONTRACT_IDS or int(clean) in REAL_SCALP_CONTRACT_IDS):
         return True
     rec = LEARNER.dna_recorder.records.get(clean) if clean else None
     if rec and str(rec.get("trade_mode", "day")).lower() == "scalp":
