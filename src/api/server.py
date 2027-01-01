@@ -5441,21 +5441,56 @@ async def close_deriv_demo_trade(contract_id: int, request: Request) -> dict[str
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
     _require_owner(request)
+    cid_int = int(contract_id)
+    real_open_cids = {
+        int(t["contract_id"])
+        for t in (_DERIV_REAL_TRADES_CACHE.get("data") or {}).get("open_trades", [])
+        if t.get("contract_id") is not None
+    }
+    prefer_real = (
+        str(request.query_params.get("view_mode") or "").lower() == "real"
+        or cid_int in real_open_cids
+        or cid_int in REAL_SCALP_CONTRACT_IDS
+    )
+    closed_on_real = False
     try:
-        res = await EXECUTOR.close_demo_contract(contract_id)
-        cid_int = int(contract_id)
-        _start_manual_close_post_exit_watch(cid_int, sold_for=res.get("sold_for"))
+        if prefer_real:
+            REAL_EXECUTOR.client = _get_owner_deriv_client()
+            REAL_EXECUTOR.set_account_mode("real", allow_real=True)
+            try:
+                res = await REAL_EXECUTOR.close_demo_contract(cid_int)
+                closed_on_real = True
+            except Exception as real_exc:
+                if "not found" in str(real_exc).lower():
+                    res = await EXECUTOR.close_demo_contract(cid_int)
+                else:
+                    raise
+        else:
+            try:
+                res = await EXECUTOR.close_demo_contract(cid_int)
+            except Exception as demo_exc:
+                if "not found" in str(demo_exc).lower():
+                    REAL_EXECUTOR.client = _get_owner_deriv_client()
+                    REAL_EXECUTOR.set_account_mode("real", allow_real=True)
+                    res = await REAL_EXECUTOR.close_demo_contract(cid_int)
+                    closed_on_real = True
+                else:
+                    raise
+        if not closed_on_real:
+            _start_manual_close_post_exit_watch(cid_int, sold_for=res.get("sold_for"))
         _PROFIT_LOCK_PEAKS.pop(cid_int, None)
         _mark_closed_contract_notified(cid_int, kind="manual_close")
         # Immediately evict closed contract from cached open_trades so UI never flickers stale rows
-        if _DERIV_TRADES_CACHE.get("data") is not None:
-            _DERIV_TRADES_CACHE["data"]["open_trades"] = [
-                t for t in _DERIV_TRADES_CACHE["data"].get("open_trades", [])
+        target_trades_cache = _DERIV_REAL_TRADES_CACHE if closed_on_real else _DERIV_TRADES_CACHE
+        target_acc_cache = _DERIV_REAL_ACC_CACHE if closed_on_real else _DERIV_ACC_CACHE
+        if target_trades_cache.get("data") is not None:
+            target_trades_cache["data"]["open_trades"] = [
+                t for t in target_trades_cache["data"].get("open_trades", [])
                 if t.get("contract_id") is None or int(t["contract_id"]) != cid_int
             ]
-        if _DERIV_ACC_CACHE.get("data") is not None and res.get("balance_after") is not None:
+        if target_acc_cache.get("data") is not None and res.get("balance_after") is not None:
             try:
-                _DERIV_ACC_CACHE["data"]["balance"] = float(res["balance_after"])
+                target_acc_cache["data"]["balance"] = float(res["balance_after"])
             except Exception:
                 pass
         _DERIV_TRADES_CACHE["ts"] = 0.0
