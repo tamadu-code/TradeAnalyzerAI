@@ -1735,12 +1735,17 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
                     if is_news_scalp
                     else f"Strength: <b>{sig.metadata.get('strength_score', 0)}/100</b> (M15 ADX {sig.metadata.get('m15_adx', 0):.1f})"
                 )
+                demo_lock_txt = (
+                    "+0.10R at +0.50R · +0.40R at +0.85R · +0.90R at +1.35R"
+                    if STATE.scalp_real_early_trail
+                    else "+0.90R at +1.35R · Trails -0.25R at +1.65R"
+                )
                 _notify_owner_with_chart_bg(
                     f"{header}\n"
                     f"<b>{dir_txt}</b> · {sym_name}{mult_tag}\n"
                     f"{detail_line}\n"
                     f"Risking: <b>${stake_usd:.2f}</b> · Target: <b>1:{tp_r:g} (+${stake_usd * tp_r:.2f})</b>\n"
-                    f"Profit-Lock: +0.90R at +1.35R · Trails -0.25R at +1.65R",
+                    f"Profit-Lock: {demo_lock_txt}",
                     symbol=sig.symbol,
                     direction=sig.direction.value,
                     entry=float(sig.entry_price),
@@ -2486,7 +2491,7 @@ def _enrich_open_trades_with_trailing(
             ov = SCALP_LEARNER.get_symbol_overrides(sym_str)
             arm_r = float(ov.get("ratchet_arm_r", 1.35))
             lock_r = float(ov.get("ratchet_lock_r", 0.90))
-            use_early = bool(is_real_scalp and STATE.scalp_real_early_trail)
+            use_early = bool(STATE.scalp_real_early_trail)
             floor_r = compute_scalp_trailing_floor_r(
                 peak_r, arm_r=arm_r, lock_r=lock_r, early_trail=use_early
             )
@@ -2655,7 +2660,7 @@ async def _evaluate_and_protect_open_trades(
                 cfg=REAL_SCALP_BREAKER.cfg if is_real_scalp_cid else SCALP_BREAKER.cfg,
                 ratchet_arm_r=float(ov.get("ratchet_arm_r", 1.35)),
                 ratchet_lock_r=float(ov.get("ratchet_lock_r", 0.90)),
-                early_trail=bool(is_real_scalp_cid and STATE.scalp_real_early_trail),
+                early_trail=bool(STATE.scalp_real_early_trail),
             )
             if track_dna:
                 LEARNER.dna_recorder.update_open_excursion(
