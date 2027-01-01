@@ -2963,9 +2963,15 @@ def _sample_live_tick_peaks_1s() -> bool:
                 stake = max(0.01, abs(float(tr.get("buy_price") or 0.0)))
                 sl_usd = abs(float(tr.get("stop_loss_usd") if tr.get("stop_loss_usd") is not None else stake))
                 tp_usd = abs(float(tr.get("take_profit_usd") or 0.0))
-                if sl_px is None or tp_px is None or abs(tp_px - sl_px) < 1e-12 or (tp_usd + sl_usd) <= 0.01:
+                est_profit: float | None = None
+                if sl_px is not None and tp_px is not None and abs(tp_px - sl_px) >= 1e-12 and (tp_usd + sl_usd) > 0.01:
+                    est_profit = (float(live_px) - sl_px) * ((tp_usd + sl_usd) / (tp_px - sl_px)) - sl_usd
+                else:
+                    entry_px = float(tr["entry_spot"]) if tr.get("entry_spot") is not None else None
+                    if entry_px is not None and tp_px is not None and abs(tp_px - entry_px) >= 1e-12 and tp_usd > 0.01:
+                        est_profit = (float(live_px) - entry_px) * (tp_usd / (tp_px - entry_px))
+                if est_profit is None:
                     continue
-                est_profit = (float(live_px) - sl_px) * ((tp_usd + sl_usd) / (tp_px - sl_px)) - sl_usd
                 est_r = est_profit / stake
                 # Sanity clamp against outlier ticks
                 if est_r < -1.5 or est_r > 10.0:
@@ -5399,26 +5405,54 @@ def _start_manual_close_post_exit_watch(cid_int: int, sold_for: Any = None) -> N
 @app.post("/api/deriv/trades/close-all")
 async def close_all_deriv_demo_trades(request: Request) -> dict[str, Any]:
     _require_owner(request)
+    view_mode = str(request.query_params.get("view_mode") or "").lower()
     try:
-        res = await EXECUTOR.close_all_demo_contracts()
-        closed_map = {
-            int(c["contract_id"]): c.get("sold_for")
-            for c in res.get("closed", [])
-            if c.get("contract_id") is not None
+        demo_res: dict[str, Any] = {"closed_count": 0, "closed": [], "errors": []}
+        real_res: dict[str, Any] = {"closed_count": 0, "closed": [], "errors": []}
+        if view_mode != "real":
+            demo_res = await EXECUTOR.close_all_demo_contracts()
+            closed_map = {
+                int(c["contract_id"]): c.get("sold_for")
+                for c in demo_res.get("closed", [])
+                if c.get("contract_id") is not None
+            }
+            closed_ids = set(closed_map.keys())
+            for cid_int, sold_for in closed_map.items():
+                _start_manual_close_post_exit_watch(cid_int, sold_for=sold_for)
+                _PROFIT_LOCK_PEAKS.pop(cid_int, None)
+                _mark_closed_contract_notified(cid_int, kind="manual_close_all")
+            if _DERIV_TRADES_CACHE.get("data") is not None:
+                _DERIV_TRADES_CACHE["data"]["open_trades"] = [
+                    t for t in _DERIV_TRADES_CACHE["data"].get("open_trades", [])
+                    if t.get("contract_id") is None or int(t["contract_id"]) not in closed_ids
+                ]
+            _DERIV_TRADES_CACHE["ts"] = 0.0
+            _DERIV_ACC_CACHE["ts"] = 0.0
+        if view_mode == "real" or STATE.trading_account_mode == "real" or STATE.scalp_real_enabled or _PREV_OPEN_REAL_CIDS:
+            try:
+                REAL_EXECUTOR.client = _get_owner_deriv_client()
+                REAL_EXECUTOR.set_account_mode("real", allow_real=True)
+                real_res = await REAL_EXECUTOR.close_all_demo_contracts()
+                r_closed_ids = {
+                    int(c["contract_id"]) for c in real_res.get("closed", []) if c.get("contract_id") is not None
+                }
+                for rcid in r_closed_ids:
+                    _PROFIT_LOCK_PEAKS.pop(rcid, None)
+                    _mark_closed_contract_notified(rcid, kind="manual_close_all")
+                if _DERIV_REAL_TRADES_CACHE.get("data") is not None:
+                    _DERIV_REAL_TRADES_CACHE["data"]["open_trades"] = [
+                        t for t in _DERIV_REAL_TRADES_CACHE["data"].get("open_trades", [])
+                        if t.get("contract_id") is None or int(t["contract_id"]) not in r_closed_ids
+                    ]
+                _DERIV_REAL_TRADES_CACHE["ts"] = 0.0
+                _DERIV_REAL_ACC_CACHE["ts"] = 0.0
+            except Exception as real_exc:
+                real_res["errors"].append(str(real_exc))
+        return {
+            "closed_count": int(demo_res.get("closed_count", 0)) + int(real_res.get("closed_count", 0)),
+            "closed": list(demo_res.get("closed", [])) + list(real_res.get("closed", [])),
+            "errors": list(demo_res.get("errors", [])) + list(real_res.get("errors", [])),
         }
-        closed_ids = set(closed_map.keys())
-        for cid_int, sold_for in closed_map.items():
-            _start_manual_close_post_exit_watch(cid_int, sold_for=sold_for)
-            _PROFIT_LOCK_PEAKS.pop(cid_int, None)
-            _mark_closed_contract_notified(cid_int, kind="manual_close_all")
-        if _DERIV_TRADES_CACHE.get("data") is not None:
-            _DERIV_TRADES_CACHE["data"]["open_trades"] = [
-                t for t in _DERIV_TRADES_CACHE["data"].get("open_trades", [])
-                if t.get("contract_id") is None or int(t["contract_id"]) not in closed_ids
-            ]
-        _DERIV_TRADES_CACHE["ts"] = 0.0
-        _DERIV_ACC_CACHE["ts"] = 0.0
-        return res
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
