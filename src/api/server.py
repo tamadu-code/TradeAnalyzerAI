@@ -1285,25 +1285,15 @@ async def _auto_execute_demo_locked(
                                 dna_context=dna_ctx,
                             )
                 if leg_recs:
-                    sym_name = friendly_symbol(sig.symbol)
-                    dir_txt = friendly_direction(sig.direction.value)
-                    mode_tag = "REAL MONEY" if is_real_leg else "DEMO LAB"
-                    used_mult = leg_recs[0].get("multiplier")
-                    mult_tag = f" · {used_mult}x" if used_mult else ""
-                    be_r = leg_shield.get("be_arm_r", 1.15)
-                    _notify_owner_with_chart_bg(
-                        f"🚀 <b>Trade Opened ({mode_tag})</b>\n"
-                        f"<b>{dir_txt}</b> · {sym_name}{mult_tag}\n"
-                        f"Risking: <b>${risk_usd:.2f}</b> · Target: <b>1:{leg_tp2_r:g} (+${risk_usd * leg_tp2_r:.2f})</b>\n"
-                        f"Break-Even+ locks at +${risk_usd * be_r:.2f} (+{be_r:g}R)",
-                        symbol=sig.symbol,
-                        direction=sig.direction.value,
-                        entry=float(sig.entry_price),
-                        stop_loss=float(sig.stop_loss),
-                        target_rr=leg_tp2_r,
-                    )
+                    owner_leg_alerts["real" if is_real_leg else "demo"] = {
+                        "risk_usd": risk_usd,
+                        "tp2_r": leg_tp2_r,
+                        "be_r": leg_shield.get("be_arm_r", 1.35),
+                        "multiplier": leg_recs[0].get("multiplier"),
+                    }
                 return leg_recs
 
+            owner_leg_alerts: dict[str, dict[str, Any]] = {}
             # Owner True Dual-Run: Demo Lab ALWAYS runs 24/7; Real Money runs IN PARALLEL on A-List winners when enabled!
             if STATE.trading_account_mode == "real":
                 demo_res, real_res = await asyncio.gather(
@@ -1317,6 +1307,46 @@ async def _auto_execute_demo_locked(
                     recs.extend(real_res)
             else:
                 recs = await _run_owner_leg(False)
+
+            # Send ONE unified Day-Trade Telegram open alert (+ 1 chart) when Real and/or Demo opened
+            if owner_leg_alerts:
+                sym_name = friendly_symbol(sig.symbol)
+                dir_txt = friendly_direction(sig.direction.value)
+                r_al = owner_leg_alerts.get("real")
+                d_al = owner_leg_alerts.get("demo")
+                primary = r_al or d_al or {}
+                used_mult = primary.get("multiplier")
+                mult_tag = f" · {used_mult}x" if used_mult else ""
+                primary_rr = float(primary.get("tp2_r", 2.0))
+                if r_al and d_al:
+                    r_rk, r_rr = float(r_al["risk_usd"]), float(r_al["tp2_r"])
+                    d_rk, d_rr = float(d_al["risk_usd"]), float(d_al["tp2_r"])
+                    be_r = float(r_al.get("be_r", 1.35))
+                    caption = (
+                        f"🚀 <b>Day Trade Opened (REAL + DEMO)</b>\n"
+                        f"<b>{dir_txt}</b> · {sym_name}{mult_tag}\n"
+                        f"REAL: Risking <b>${r_rk:.2f}</b> · Target <b>1:{r_rr:g} (+${r_rk * r_rr:.2f})</b>\n"
+                        f"DEMO: Risking <b>${d_rk:.2f}</b> · Target <b>1:{d_rr:g} (+${d_rk * d_rr:.2f})</b>\n"
+                        f"Profit-Lock arms at +{be_r:g}R"
+                    )
+                else:
+                    mode_tag = "REAL MONEY" if r_al else "DEMO LAB"
+                    rk = float(primary["risk_usd"])
+                    be_r = float(primary.get("be_r", 1.35))
+                    caption = (
+                        f"🚀 <b>Trade Opened ({mode_tag})</b>\n"
+                        f"<b>{dir_txt}</b> · {sym_name}{mult_tag}\n"
+                        f"Risking: <b>${rk:.2f}</b> · Target: <b>1:{primary_rr:g} (+${rk * primary_rr:.2f})</b>\n"
+                        f"Break-Even+ locks at +${rk * be_r:.2f} (+{be_r:g}R)"
+                    )
+                _notify_owner_with_chart_bg(
+                    caption,
+                    symbol=sig.symbol,
+                    direction=sig.direction.value,
+                    entry=float(sig.entry_price),
+                    stop_loss=float(sig.stop_loss),
+                    target_rr=primary_rr,
+                )
 
         # 2. Friends handling: TRUE 20-way bounded non-blocking parallel fan-out!
         _pro_exec_sem = asyncio.Semaphore(20)
