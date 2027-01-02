@@ -702,6 +702,116 @@ def test_real_cross_bot_one_trade_per_market_guard() -> None:
     assert expired_recent is False
 
 
+def test_strict_h4_h1_and_indicator_alignment_gate_for_day_and_scalp() -> None:
+    """Both Day Trading and Scalping require H4 + H1 + Indicator confluence (symmetric BUY/SELL)."""
+    from src.config import load_config
+    from src.live.scanner import LiveLSFScanner
+
+    sc = LiveLSFScanner(load_config(), symbol="R_50", strategy="h4_breakout_retest")
+    sc.get_indicator_summary = lambda: {  # type: ignore[method-assign]
+        "verdict": "STRONG BUY",
+        "bull_votes": 4,
+        "bear_votes": 1,
+        "total_votes": 5,
+        "rsi": 58.0,
+        "signals": [],
+    }
+
+    # Partial HTF alignment (H4=NEUTRAL + H1=LONG or H4=LONG + H1=NEUTRAL) must be blocked
+    sc._ctx_h4_dir = lambda: "NEUTRAL"  # type: ignore[method-assign]
+    sc._ctx_h1_dir = lambda: "LONG"  # type: ignore[method-assign]
+    res_h4_flat = sc.evaluate_indicator_confluence("LONG")
+    assert res_h4_flat["allow_trade"] is False
+    assert "LONG_NEEDS_HTF_BULLISH" in str(res_h4_flat["block_reason"])
+
+    sc._ctx_h4_dir = lambda: "LONG"  # type: ignore[method-assign]
+    sc._ctx_h1_dir = lambda: "NEUTRAL"  # type: ignore[method-assign]
+    res_h1_flat = sc.evaluate_indicator_confluence("LONG")
+    assert res_h1_flat["allow_trade"] is False
+    assert "LONG_NEEDS_HTF_BULLISH" in str(res_h1_flat["block_reason"])
+
+    # Full alignment: H4=LONG + H1=LONG + indicators STRONG BUY -> allowed
+    sc._ctx_h4_dir = lambda: "LONG"  # type: ignore[method-assign]
+    sc._ctx_h1_dir = lambda: "LONG"  # type: ignore[method-assign]
+    res_long_ok = sc.evaluate_indicator_confluence("LONG")
+    assert res_long_ok["allow_trade"] is True
+
+    # Symmetric SHORT: H4=SHORT + H1=NEUTRAL -> blocked; H4=SHORT + H1=SHORT + SELL indicators -> allowed
+    sc.get_indicator_summary = lambda: {  # type: ignore[method-assign]
+        "verdict": "STRONG SELL",
+        "bull_votes": 1,
+        "bear_votes": 4,
+        "total_votes": 5,
+        "rsi": 42.0,
+        "signals": [],
+    }
+    sc._ctx_h4_dir = lambda: "SHORT"  # type: ignore[method-assign]
+    sc._ctx_h1_dir = lambda: "NEUTRAL"  # type: ignore[method-assign]
+    res_short_partial = sc.evaluate_indicator_confluence("SHORT")
+    assert res_short_partial["allow_trade"] is False
+    assert "SHORT_NEEDS_HTF_BEARISH" in str(res_short_partial["block_reason"])
+
+    sc._ctx_h1_dir = lambda: "SHORT"  # type: ignore[method-assign]
+    res_short_ok = sc.evaluate_indicator_confluence("SHORT")
+    assert res_short_ok["allow_trade"] is True
+
+    # Scalp bypass guard: even on a mean-reversion day symbol (e.g. R_10), scalping enforces H4+H1+Indicator gate
+    sc_mr = LiveLSFScanner(load_config(), symbol="R_10", strategy="mt5_mean_reversion")
+    sc_mr._ctx_h4_dir = lambda: "NEUTRAL"  # type: ignore[method-assign]
+    sc_mr._ctx_h1_dir = lambda: "LONG"  # type: ignore[method-assign]
+    assert sc_mr.evaluate_indicator_confluence("LONG", ignore_mean_reversion_bypass=True)["allow_trade"] is False
+
+
+def test_scalp_handler_blocks_synthetic_when_h4_h1_not_aligned(monkeypatch) -> None:
+    """Synthetic scalps (e.g. R_50) must be blocked by _handle_scalp_signal_async if 4H+1H+Indicator aren't aligned."""
+    import asyncio
+    import src.api.server as srv
+    from src.config import load_config
+    from src.live.scanner import LiveLSFScanner
+    from src.models import Direction, TradeSignal
+
+    sc = LiveLSFScanner(load_config(), symbol="R_50", strategy="h4_breakout_retest")
+    sc._ctx_h4_dir = lambda: "NEUTRAL"  # type: ignore[method-assign]
+    sc._ctx_h1_dir = lambda: "LONG"  # type: ignore[method-assign]
+    sc.get_indicator_summary = lambda: {  # type: ignore[method-assign]
+        "verdict": "STRONG BUY",
+        "bull_votes": 4,
+        "bear_votes": 1,
+        "total_votes": 5,
+        "rsi": 55.0,
+        "signals": [],
+    }
+
+    monkeypatch.setitem(srv.SCANNERS, "R_50", sc)
+    monkeypatch.setattr(srv.STATE, "emergency_stop", False)
+    monkeypatch.setattr(srv.STATE, "scalping_enabled", True)
+    monkeypatch.setattr(srv.SCALP_LEARNER, "is_symbol_paused", lambda _s: (False, None))
+
+    called = {"exec": False}
+
+    def _fail_if_called():
+        called["exec"] = True
+        raise AssertionError("Should not reach Deriv execution when H4+H1+Indicator gate blocks")
+
+    monkeypatch.setattr(srv, "_get_owner_deriv_client", _fail_if_called)
+
+    sig = TradeSignal(
+        symbol="R_50",
+        direction=Direction.LONG,
+        entry_price=200.0,
+        stop_loss=198.0,
+        tp1=202.0,
+        tp2=204.0,
+        confluence_score=80,
+        reason="test scalp",
+        timestamp=1700000000,
+        metadata={"strategy": "m5_strength_scalp", "h1_bias": "LONG", "strength_score": 82, "m15_adx": 34.0},
+    )
+    asyncio.run(srv._handle_scalp_signal_async(sig))
+    assert called["exec"] is False
+
+
+
 
 
 

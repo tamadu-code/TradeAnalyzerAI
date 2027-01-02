@@ -1709,7 +1709,28 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
             logger.info("Scalp Lab auto-paused on %s: %s", sig.symbol, sc_pause_reason)
             return
 
-        # Forex / Gold scalp quality gates: news handoff + H4/H1 trend + live indicator confluence + FX currency strength
+        # Strict 4H + 1H + Live Indicator Confluence Gate for ALL scalp instruments (Synthetics + FX/Gold)
+        sc_obj = SCANNERS.get(sig.symbol)
+        ind_check: dict[str, Any] | None = None
+        if sc_obj is not None:
+            ind_check = sc_obj.evaluate_indicator_confluence(
+                sig.direction.value, ignore_mean_reversion_bypass=True
+            )
+            if not ind_check["allow_trade"]:
+                block_reason = str(ind_check.get("block_reason") or "HTF_INDICATOR_CONFLUENCE_BLOCK")
+                logger.info(
+                    "Scalp skipped on %s (%s): %s",
+                    sig.symbol,
+                    sig.direction.value,
+                    block_reason,
+                )
+                sc_obj._log_event(
+                    "SCALP HTF/INDICATOR FILTER",
+                    f"Skipped {sig.direction.value} scalp: {block_reason}",
+                )
+                return
+
+        # Forex / Gold scalp quality gates: news handoff + FX currency strength
         if sig.symbol.startswith("frx"):
             if not is_news_scalp:
                 if not STATE.fx_scalping_enabled:
@@ -1724,17 +1745,6 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
                     sig.symbol, now_epoch=now_ep, min_after_min=0, max_after_min=90
                 ):
                     logger.info("Always-On FX Scalp deferred to Post-News Engine on %s", sig.symbol)
-                    return
-            sc_obj = SCANNERS.get(sig.symbol)
-            if sc_obj is not None:
-                ind_check = sc_obj.evaluate_indicator_confluence(sig.direction.value)
-                if not ind_check["allow_trade"]:
-                    logger.info(
-                        "Forex Scalp skipped on %s (%s): %s",
-                        sig.symbol,
-                        sig.direction.value,
-                        ind_check.get("block_reason"),
-                    )
                     return
             fx_snap = compute_fx_currency_strength(SCANNERS)
             fx_ok, fx_reason = check_fx_strength_alignment(sig.symbol, sig.direction, fx_snap)
@@ -1788,23 +1798,31 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
                         SCALP_BREAKER.record_trade_opened(sig.symbol, now_ts)
                         if recs:
                             _RECENT_SCALP_OPENS[sig.symbol] = (sig.direction.value, now_ts)
+                        live_dna = sc_obj.get_market_dna_context() if sc_obj is not None else {}
+                        real_h4 = str(live_dna.get("h4_bias") or sig.metadata.get("h1_bias", "NEUTRAL"))
+                        real_h1 = str(live_dna.get("h1_bias") or sig.metadata.get("h1_bias", "NEUTRAL"))
+                        real_ind_verdict = (
+                            str(ind_check.get("verdict"))
+                            if ind_check and ind_check.get("verdict")
+                            else (
+                                f"NEWS_{sig.metadata.get('news_event', 'MACRO')}"
+                                if is_news_scalp
+                                else f"STRENGTH_{sig.metadata.get('strength_score', 0)}"
+                            )
+                        )
                         dna_ctx = {
                             "strategy": (
                                 "fundamental_news_scalp"
                                 if is_news_scalp
                                 else ("m5_fx_tech_scalp" if is_fx_tech_scalp else "m5_strength_scalp")
                             ),
-                            "h4_bias": sig.metadata.get("h1_bias", "NEUTRAL"),
-                            "h1_bias": sig.metadata.get("h1_bias", "NEUTRAL"),
-                            "h4_h1_aligned": True,
+                            "h4_bias": real_h4,
+                            "h1_bias": real_h1,
+                            "h4_h1_aligned": (real_h1 != "NEUTRAL" and real_h1 == real_h4),
                             "adx": sig.metadata.get("m15_adx"),
                             "rsi": sig.metadata.get("m5_rsi"),
                             "atr": sig.metadata.get("m5_atr"),
-                            "indicator_verdict": (
-                                f"NEWS_{sig.metadata.get('news_event', 'MACRO')}"
-                                if is_news_scalp
-                                else f"STRENGTH_{sig.metadata.get('strength_score', 0)}"
-                            ),
+                            "indicator_verdict": real_ind_verdict,
                             "indicator_score_pct": sig.metadata.get("strength_score", 0),
                         }
                         for rec in recs:

@@ -403,8 +403,13 @@ class LiveLSFScanner:
             "signals": signals,
         }
 
-    def evaluate_indicator_confluence(self, direction: str) -> dict[str, Any]:
-        """Evaluate live chart indicators before executing a trade (blocks extreme exhaustion & 4/5 traps)."""
+    def evaluate_indicator_confluence(
+        self,
+        direction: str,
+        *,
+        ignore_mean_reversion_bypass: bool = False,
+    ) -> dict[str, Any]:
+        """Evaluate live chart indicators & strict 4H+1H alignment before executing a trade."""
         ind = self.get_indicator_summary()
         dir_u = direction.upper()
         total = int(ind["total_votes"])
@@ -413,9 +418,10 @@ class LiveLSFScanner:
         score_pct = int(round((agree / total) * 100)) if total > 0 else 50
         rsi = ind.get("rsi")
 
-        # Mean-reversion intentionally buys oversold / sells overbought -> skip trend/RSI gates,
-        # but STILL guard against extreme 65%+ rejection/exhaustion wicks right against entry.
-        if self.strategy == "mt5_mean_reversion":
+        # Mean-reversion intentionally buys oversold / sells overbought -> skip trend/RSI gates
+        # for Day-Trading mean-reversion only (never bypassed for trend-following Scalping),
+        # while STILL guarding against extreme 65%+ rejection/exhaustion wicks right against entry.
+        if self.strategy == "mt5_mean_reversion" and not ignore_mean_reversion_bypass:
             if self._recent_m5:
                 last_c = self._recent_m5[-1]
                 c_rng = float(last_c.high) - float(last_c.low)
@@ -452,9 +458,9 @@ class LiveLSFScanner:
                 "details": ind["signals"],
             }
 
-        # 0. Strict Big-Picture HTF Alignment Gate (symmetric for BOTH LONG and SHORT):
-        # Never trade against the H4 or H1 trend, and require at least one of H4/H1 to confirm
-        # the trade's direction (prevents buying into H4=FLAT + H1=DOWN or selling into H4/H1=UP).
+        # 0. Strict Big-Picture 4H + 1H Alignment Gate (symmetric for BOTH LONG and SHORT):
+        # Require BOTH H4 and H1 trends to align with the trade direction (never trade against
+        # either timeframe or into a flat/unconfirmed H4 or H1).
         h4_dir = self._ctx_h4_dir()
         h1_dir = self._ctx_h1_dir()
         if dir_u == "LONG":
@@ -468,14 +474,14 @@ class LiveLSFScanner:
                     "block_reason": f"LONG_HTF_CONFLICT (H4={h4_dir}, H1={h1_dir})",
                     "details": ind["signals"],
                 }
-            if h4_dir != "LONG" and h1_dir != "LONG":
+            if h4_dir != "LONG" or h1_dir != "LONG":
                 return {
                     "allow_trade": False,
                     "score_pct": score_pct,
                     "agree_count": agree,
                     "total_checks": total,
                     "verdict": ind["verdict"],
-                    "block_reason": f"LONG_NEEDS_HTF_BULLISH (H4={h4_dir}, H1={h1_dir})",
+                    "block_reason": f"LONG_NEEDS_HTF_BULLISH (both H4 & H1 required: H4={h4_dir}, H1={h1_dir})",
                     "details": ind["signals"],
                 }
         elif dir_u == "SHORT":
@@ -489,14 +495,14 @@ class LiveLSFScanner:
                     "block_reason": f"SHORT_HTF_CONFLICT (H4={h4_dir}, H1={h1_dir})",
                     "details": ind["signals"],
                 }
-            if h4_dir != "SHORT" and h1_dir != "SHORT":
+            if h4_dir != "SHORT" or h1_dir != "SHORT":
                 return {
                     "allow_trade": False,
                     "score_pct": score_pct,
                     "agree_count": agree,
                     "total_checks": total,
                     "verdict": ind["verdict"],
-                    "block_reason": f"SHORT_NEEDS_HTF_BEARISH (H4={h4_dir}, H1={h1_dir})",
+                    "block_reason": f"SHORT_NEEDS_HTF_BEARISH (both H4 & H1 required: H4={h4_dir}, H1={h1_dir})",
                     "details": ind["signals"],
                 }
 
@@ -578,7 +584,7 @@ class LiveLSFScanner:
                     }
 
         # 2. Hard counter-indicator & majority-agreement filter:
-        # Block whenever 3+ indicators oppose OR fewer than 3 of 4+ indicators agree (cuts choppy/weak entries)
+        # Block whenever 3+ indicators oppose, fewer than 3 of 4+ indicators agree, or verdict is not aligned
         if total >= 4 and oppose >= 3:
             return {
                 "allow_trade": False,
@@ -589,7 +595,7 @@ class LiveLSFScanner:
                 "block_reason": f"INDICATOR_CONFLUENCE_OPPOSED ({oppose}/{total} opposed · {ind['verdict']})",
                 "details": ind["signals"],
             }
-        if total >= 4 and agree < 3:
+        if (total >= 4 and agree < 3) or (total > 0 and agree <= oppose):
             return {
                 "allow_trade": False,
                 "score_pct": score_pct,
