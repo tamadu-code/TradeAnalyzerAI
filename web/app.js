@@ -469,7 +469,7 @@ function renderQuotesList() {
     const zones = isFxClosed
       ? "Closed"
       : (isScalpWs
-        ? (sb ? `Score ${sb.score ?? 0}${sb.scalp_ready ? " · READY" : ""}` : "M5 Scalp")
+        ? (sb ? `Score ${sb.score ?? 0}${(sb.scalp_ready && sb.htf_gate_ok !== false) ? " · READY" : (sb.scalp_ready ? " · WAIT 4H" : "")}` : "M5 Scalp")
         : (sc && sc.active_m15_pools != null ? `${sc.active_m15_pools} zones` : "Live"));
     const activeCls = item.symbol === currentSymbol ? " selected" : "";
 
@@ -2649,17 +2649,31 @@ async function init() {
         const board = data.strength_board || [];
         sbWrap.innerHTML = board.length
           ? board.map(row => {
-            const ready = Boolean(row.scalp_ready);
+            const rawReady = Boolean(row.scalp_ready);
+            const htfOk = row.htf_gate_ok !== false;
+            const fullyReady = rawReady && htfOk;
             const dirTxt = row.direction === "LONG" ? "UP" : (row.direction === "SHORT" ? "DOWN" : "FLAT");
+            const h4Val = String(row.h4_bias || "NEUTRAL").toUpperCase();
+            const h4Lbl = h4Val === "LONG" ? "4H UP" : (h4Val === "SHORT" ? "4H DOWN" : "4H FLAT");
+            const h4Cls = h4Val === "LONG" ? "long" : (h4Val === "SHORT" ? "short" : "status");
+            const indTxt = row.indicator_verdict ? ` · Ind: ${row.indicator_verdict}` : "";
             const adxTxt = row.m15_adx != null ? `ADX ${Number(row.m15_adx).toFixed(1)}` : "Warming";
+            const statusBadge = fullyReady
+              ? `<span class="badge long" style="font-size:10px;margin-left:6px;">SCALP READY</span>`
+              : (rawReady
+                ? `<span class="badge status" style="font-size:10px;margin-left:6px;">WAIT 4H/IND</span>`
+                : `<span class="badge status" style="font-size:10px;margin-left:6px;">${escapeHtml(row.regime || "WAIT")}</span>`);
+            const h4Badge = `<span class="badge ${h4Cls}" style="font-size:10px;margin-left:4px;">${h4Lbl}</span>`;
+            const gateNote = (rawReady && !htfOk && row.htf_gate_reason)
+              ? ` · Blocked: ${row.htf_gate_reason}`
+              : "";
             return `
               <div class="risk-row">
                 <div>
-                  <strong>${escapeHtml(row.name || row.symbol)}</strong>
-                  <span class="badge ${ready ? "long" : "status"}" style="font-size:10px;margin-left:6px;">${ready ? "SCALP READY" : escapeHtml(row.regime || "WAIT")}</span>
-                  <div class="muted" style="font-size:11px;margin-top:2px;">${escapeHtml(row.reason || "")}</div>
+                  <strong>${escapeHtml(row.name || row.symbol)}</strong>${statusBadge}${h4Badge}
+                  <div class="muted" style="font-size:11px;margin-top:2px;">${escapeHtml((row.reason || "") + indTxt + gateNote)}</div>
                 </div>
-                <strong class="${ready ? "mt5-pos" : ""}">${row.score || 0}/100 · ${dirTxt} · ${adxTxt}</strong>
+                <strong class="${fullyReady ? "mt5-pos" : ""}">${row.score || 0}/100 · ${dirTxt} · ${adxTxt}</strong>
               </div>`;
           }).join("")
           : `<div class="mt5-empty-row">No scalp instruments configured</div>`;

@@ -5369,13 +5369,31 @@ def get_scalp_status(request: Request) -> dict[str, Any]:
         sc = SCANNERS.get(sym)
         if sc is not None:
             snap = sc.get_strength_snapshot()
+            h4_b = sc._ctx_h4_dir()
+            ind_sum = sc.get_indicator_summary()
+            snap["h4_bias"] = h4_b
+            snap["indicator_verdict"] = ind_sum.get("verdict", "NEUTRAL")
+            sig_dir = str(snap.get("direction") or "NEUTRAL").upper()
+            if sig_dir in ("LONG", "SHORT"):
+                gate = sc.evaluate_indicator_confluence(
+                    sig_dir, ignore_mean_reversion_bypass=True
+                )
+                snap["htf_gate_ok"] = bool(gate.get("allow_trade"))
+                snap["htf_gate_reason"] = gate.get("block_reason")
+            else:
+                snap["htf_gate_ok"] = False
+                snap["htf_gate_reason"] = None
         else:
             snap = {
                 "symbol": sym,
                 "score": 0,
                 "regime": "OFFLINE",
                 "direction": "NEUTRAL",
+                "h4_bias": "NEUTRAL",
                 "h1_bias": "NEUTRAL",
+                "indicator_verdict": "LOADING",
+                "htf_gate_ok": False,
+                "htf_gate_reason": None,
                 "m15_adx": None,
                 "m15_rsi": None,
                 "m5_rsi": None,
