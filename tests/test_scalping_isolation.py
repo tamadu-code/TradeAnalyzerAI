@@ -755,15 +755,46 @@ def test_strict_h4_h1_and_indicator_alignment_gate_for_day_and_scalp() -> None:
     res_short_ok = sc.evaluate_indicator_confluence("SHORT")
     assert res_short_ok["allow_trade"] is True
 
-    # Scalp bypass guard: even on a mean-reversion day symbol (e.g. R_10), scalping enforces H4+H1+Indicator gate
+    # Hybrid Scalping mode: allows H4=NEUTRAL when H1 + Indicators align & RSI <= 75 (still blocks Day Trading)
+    sc.get_indicator_summary = lambda: {  # type: ignore[method-assign]
+        "verdict": "STRONG BUY",
+        "bull_votes": 4,
+        "bear_votes": 1,
+        "total_votes": 5,
+        "rsi": 72.5,
+        "signals": [],
+    }
+    sc._ctx_h4_dir = lambda: "NEUTRAL"  # type: ignore[method-assign]
+    sc._ctx_h1_dir = lambda: "LONG"  # type: ignore[method-assign]
+    assert sc.evaluate_indicator_confluence("LONG")["allow_trade"] is False  # Day Trading stays strict
+    assert (
+        sc.evaluate_indicator_confluence(
+            "LONG", ignore_mean_reversion_bypass=True, allow_h4_neutral=True, rsi_overbought=75.0, rsi_oversold=25.0
+        )["allow_trade"]
+        is True
+    )
+    # Hybrid Scalping STILL blocks when H4 opposes (H4=SHORT vs LONG)
+    sc._ctx_h4_dir = lambda: "SHORT"  # type: ignore[method-assign]
+    res_scalp_oppose = sc.evaluate_indicator_confluence(
+        "LONG", ignore_mean_reversion_bypass=True, allow_h4_neutral=True, rsi_overbought=75.0, rsi_oversold=25.0
+    )
+    assert res_scalp_oppose["allow_trade"] is False
+    assert "LONG_HTF_CONFLICT" in str(res_scalp_oppose["block_reason"])
+
+    # Scalp bypass guard: even on a mean-reversion day symbol (e.g. R_10), scalping enforces H4-not-opposed + H1 gate
     sc_mr = LiveLSFScanner(load_config(), symbol="R_10", strategy="mt5_mean_reversion")
-    sc_mr._ctx_h4_dir = lambda: "NEUTRAL"  # type: ignore[method-assign]
+    sc_mr._ctx_h4_dir = lambda: "SHORT"  # type: ignore[method-assign]
     sc_mr._ctx_h1_dir = lambda: "LONG"  # type: ignore[method-assign]
-    assert sc_mr.evaluate_indicator_confluence("LONG", ignore_mean_reversion_bypass=True)["allow_trade"] is False
+    assert (
+        sc_mr.evaluate_indicator_confluence(
+            "LONG", ignore_mean_reversion_bypass=True, allow_h4_neutral=True, rsi_overbought=75.0, rsi_oversold=25.0
+        )["allow_trade"]
+        is False
+    )
 
 
 def test_scalp_handler_blocks_synthetic_when_h4_h1_not_aligned(monkeypatch) -> None:
-    """Synthetic scalps (e.g. R_50) must be blocked by _handle_scalp_signal_async if 4H+1H+Indicator aren't aligned."""
+    """Synthetic scalps (e.g. R_50) must be blocked by _handle_scalp_signal_async when H4 opposes."""
     import asyncio
     import src.api.server as srv
     from src.config import load_config
@@ -771,7 +802,7 @@ def test_scalp_handler_blocks_synthetic_when_h4_h1_not_aligned(monkeypatch) -> N
     from src.models import Direction, TradeSignal
 
     sc = LiveLSFScanner(load_config(), symbol="R_50", strategy="h4_breakout_retest")
-    sc._ctx_h4_dir = lambda: "NEUTRAL"  # type: ignore[method-assign]
+    sc._ctx_h4_dir = lambda: "SHORT"  # type: ignore[method-assign]
     sc._ctx_h1_dir = lambda: "LONG"  # type: ignore[method-assign]
     sc.get_indicator_summary = lambda: {  # type: ignore[method-assign]
         "verdict": "STRONG BUY",

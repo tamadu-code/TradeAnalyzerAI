@@ -1709,12 +1709,16 @@ async def _handle_scalp_signal_async(sig: TradeSignal) -> None:
             logger.info("Scalp Lab auto-paused on %s: %s", sig.symbol, sc_pause_reason)
             return
 
-        # Strict 4H + 1H + Live Indicator Confluence Gate for ALL scalp instruments (Synthetics + FX/Gold)
+        # Hybrid 4H-Not-Opposed + 1H + Live Indicator Confluence Gate (RSI 75/25) for ALL scalp instruments
         sc_obj = SCANNERS.get(sig.symbol)
         ind_check: dict[str, Any] | None = None
         if sc_obj is not None:
             ind_check = sc_obj.evaluate_indicator_confluence(
-                sig.direction.value, ignore_mean_reversion_bypass=True
+                sig.direction.value,
+                ignore_mean_reversion_bypass=True,
+                allow_h4_neutral=True,
+                rsi_overbought=75.0,
+                rsi_oversold=25.0,
             )
             if not ind_check["allow_trade"]:
                 block_reason = str(ind_check.get("block_reason") or "HTF_INDICATOR_CONFLUENCE_BLOCK")
@@ -5376,7 +5380,11 @@ def get_scalp_status(request: Request) -> dict[str, Any]:
             sig_dir = str(snap.get("direction") or "NEUTRAL").upper()
             if sig_dir in ("LONG", "SHORT"):
                 gate = sc.evaluate_indicator_confluence(
-                    sig_dir, ignore_mean_reversion_bypass=True
+                    sig_dir,
+                    ignore_mean_reversion_bypass=True,
+                    allow_h4_neutral=True,
+                    rsi_overbought=75.0,
+                    rsi_oversold=25.0,
                 )
                 snap["htf_gate_ok"] = bool(gate.get("allow_trade"))
                 snap["htf_gate_reason"] = gate.get("block_reason")

@@ -408,6 +408,9 @@ class LiveLSFScanner:
         direction: str,
         *,
         ignore_mean_reversion_bypass: bool = False,
+        allow_h4_neutral: bool = False,
+        rsi_overbought: float = 70.0,
+        rsi_oversold: float = 30.0,
     ) -> dict[str, Any]:
         """Evaluate live chart indicators & strict 4H+1H alignment before executing a trade."""
         ind = self.get_indicator_summary()
@@ -459,8 +462,8 @@ class LiveLSFScanner:
             }
 
         # 0. Strict Big-Picture 4H + 1H Alignment Gate (symmetric for BOTH LONG and SHORT):
-        # Require BOTH H4 and H1 trends to align with the trade direction (never trade against
-        # either timeframe or into a flat/unconfirmed H4 or H1).
+        # Never trade against H4 or H1. Day Trading (allow_h4_neutral=False) requires BOTH H4 & H1
+        # aligned; Hybrid Scalping (allow_h4_neutral=True) allows H4=NEUTRAL while requiring H1 aligned.
         h4_dir = self._ctx_h4_dir()
         h1_dir = self._ctx_h1_dir()
         if dir_u == "LONG":
@@ -474,14 +477,16 @@ class LiveLSFScanner:
                     "block_reason": f"LONG_HTF_CONFLICT (H4={h4_dir}, H1={h1_dir})",
                     "details": ind["signals"],
                 }
-            if h4_dir != "LONG" or h1_dir != "LONG":
+            htf_missing = (h1_dir != "LONG") if allow_h4_neutral else (h4_dir != "LONG" or h1_dir != "LONG")
+            if htf_missing:
+                req_txt = "H1=LONG required, H4 not opposing" if allow_h4_neutral else "both H4 & H1 required"
                 return {
                     "allow_trade": False,
                     "score_pct": score_pct,
                     "agree_count": agree,
                     "total_checks": total,
                     "verdict": ind["verdict"],
-                    "block_reason": f"LONG_NEEDS_HTF_BULLISH (both H4 & H1 required: H4={h4_dir}, H1={h1_dir})",
+                    "block_reason": f"LONG_NEEDS_HTF_BULLISH ({req_txt}: H4={h4_dir}, H1={h1_dir})",
                     "details": ind["signals"],
                 }
         elif dir_u == "SHORT":
@@ -495,37 +500,39 @@ class LiveLSFScanner:
                     "block_reason": f"SHORT_HTF_CONFLICT (H4={h4_dir}, H1={h1_dir})",
                     "details": ind["signals"],
                 }
-            if h4_dir != "SHORT" or h1_dir != "SHORT":
+            htf_missing = (h1_dir != "SHORT") if allow_h4_neutral else (h4_dir != "SHORT" or h1_dir != "SHORT")
+            if htf_missing:
+                req_txt = "H1=SHORT required, H4 not opposing" if allow_h4_neutral else "both H4 & H1 required"
                 return {
                     "allow_trade": False,
                     "score_pct": score_pct,
                     "agree_count": agree,
                     "total_checks": total,
                     "verdict": ind["verdict"],
-                    "block_reason": f"SHORT_NEEDS_HTF_BEARISH (both H4 & H1 required: H4={h4_dir}, H1={h1_dir})",
+                    "block_reason": f"SHORT_NEEDS_HTF_BEARISH ({req_txt}: H4={h4_dir}, H1={h1_dir})",
                     "details": ind["signals"],
                 }
 
         # 1. Overextension Guard (never chase stretched tops/bottoms — prevents bottom-wick SELLs & top-wick BUYs)
         if rsi is not None:
-            if dir_u == "LONG" and float(rsi) >= 70.0:
+            if dir_u == "LONG" and float(rsi) >= float(rsi_overbought):
                 return {
                     "allow_trade": False,
                     "score_pct": score_pct,
                     "agree_count": agree,
                     "total_checks": total,
                     "verdict": ind["verdict"],
-                    "block_reason": f"OVEREXTENSION_RSI_OVERBOUGHT (RSI {float(rsi):.1f} >= 70)",
+                    "block_reason": f"OVEREXTENSION_RSI_OVERBOUGHT (RSI {float(rsi):.1f} >= {float(rsi_overbought):.0f})",
                     "details": ind["signals"],
                 }
-            if dir_u == "SHORT" and float(rsi) <= 30.0:
+            if dir_u == "SHORT" and float(rsi) <= float(rsi_oversold):
                 return {
                     "allow_trade": False,
                     "score_pct": score_pct,
                     "agree_count": agree,
                     "total_checks": total,
                     "verdict": ind["verdict"],
-                    "block_reason": f"OVEREXTENSION_RSI_OVERSOLD (RSI {float(rsi):.1f} <= 30)",
+                    "block_reason": f"OVEREXTENSION_RSI_OVERSOLD (RSI {float(rsi):.1f} <= {float(rsi_oversold):.0f})",
                     "details": ind["signals"],
                 }
 
