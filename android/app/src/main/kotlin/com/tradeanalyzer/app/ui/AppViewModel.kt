@@ -799,13 +799,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     cachePrefs.edit().putString("scanners_json", arr.toString()).apply()
                 }
                 _ui.update { prev ->
-                    val curPaused = sc[prev.selectedSymbol]?.paused == true
+                    val hasOpenTradeOnSym = prev.openTrades.any { it.symbol == prev.selectedSymbol }
+                    val isScalpWorkspace = prev.workspaceMode.equals("scalp", ignoreCase = true)
+                    val isScalpSym = prev.scalpStatus?.strengthBoard?.any { it.symbol == prev.selectedSymbol } == true ||
+                        prev.scalpStatus?.scalpRealSymbols?.contains(prev.selectedSymbol) == true
+                    val curPaused = !isScalpWorkspace && !hasOpenTradeOnSym && !isScalpSym &&
+                        sc[prev.selectedSymbol]?.paused == true
                     val nextSym = if (curPaused) {
                         sc.values.firstOrNull { !it.paused }?.symbol ?: "cryBTCUSD"
                     } else {
                         prev.selectedSymbol
                     }
-                    val autoTf = sc[nextSym]?.setupTimeframe
+                    val autoTf = if (isScalpWorkspace) "M5" else sc[nextSym]?.setupTimeframe
                     val nextTf = if ((!tfManualOverride || curPaused) && !autoTf.isNullOrBlank()) {
                         autoTf
                     } else {

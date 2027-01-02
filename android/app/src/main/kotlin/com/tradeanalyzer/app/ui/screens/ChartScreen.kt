@@ -88,13 +88,19 @@ fun ChartScreen(
     }
     val openTradeSymbols = state.openTrades.map { it.symbol }.toSet()
     val scalpSt = state.scalpStatus
-    val activeScalpSyms = if (isRealAListView) {
-        if (scalpSt?.scalpRealEnabled == true) scalpSt.scalpRealSymbols.toSet() else emptySet()
-    } else {
-        if (scalpSt?.enabled == true) scalpSt.strengthBoard.map { it.symbol }.toSet() else emptySet()
+    val isScalpWorkspace = state.workspaceMode.equals("scalp", ignoreCase = true)
+    val defaultScalpSyms = setOf(
+        "1HZ100V", "1HZ75V", "1HZ50V", "1HZ25V",
+        "R_100", "R_75", "R_50", "R_25", "R_10",
+        "frxXAUUSD", "frxEURUSD", "frxGBPUSD", "frxUSDJPY",
+    )
+    val activeScalpSyms = when {
+        isScalpWorkspace -> defaultScalpSyms + (scalpSt?.strengthBoard?.map { it.symbol }?.toSet() ?: emptySet())
+        isRealAListView -> if (scalpSt?.scalpRealEnabled == true) scalpSt.scalpRealSymbols.toSet() else emptySet()
+        else -> if (scalpSt?.enabled == true) scalpSt.strengthBoard.map { it.symbol }.toSet() else emptySet()
     }
     val visibleSymbols = MT5_SYMBOLS.filter { item ->
-        if (item.symbol in openTradeSymbols || item.symbol in activeScalpSyms) {
+        if (item.symbol == state.selectedSymbol || item.symbol in openTradeSymbols || item.symbol in activeScalpSyms) {
             true
         } else {
             val sc = state.scanners[item.symbol]
@@ -103,11 +109,6 @@ fun ChartScreen(
             } else {
                 item.symbol != "frxEURJPY" && item.symbol != "frxGBPJPY"
             }
-        }
-    }
-    androidx.compose.runtime.LaunchedEffect(visibleSymbols, state.selectedSymbol) {
-        if (visibleSymbols.isNotEmpty() && visibleSymbols.none { it.symbol == state.selectedSymbol }) {
-            onSelectSymbol(visibleSymbols.first().symbol)
         }
     }
     val spec = mt5SymbolSpec(state.selectedSymbol)

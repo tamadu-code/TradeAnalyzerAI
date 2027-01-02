@@ -367,6 +367,10 @@ function isSymbolHiddenForView(sym) {
   if (Array.isArray(latestOpenTrades) && latestOpenTrades.some(t => t && t.symbol === sym)) {
     return false;
   }
+  // Always show Scalp workspace instruments immediately (even before latestScalpStatus finishes loading)
+  if (activeWorkspace === "scalp" && SCALP_WORKSPACE_SYMBOLS.has(sym)) {
+    return false;
+  }
   // Always show active Scalp Lab instruments for the current view (even if paused in Day Trading)
   if (latestScalpStatus) {
     if (isRealMoneyAListView()) {
