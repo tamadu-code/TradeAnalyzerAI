@@ -2698,33 +2698,68 @@ async function init() {
           <div class="risk-row"><span>Losing-Streak Circuit Breaker</span><strong>${pauseMin > 0 ? `PAUSED (${pauseMin}m left)` : `Loss Streak: ${cb.global_loss_streak || 0} / 3`}</strong></div>`;
       }
 
+      const sl = data.scalp_learning || {};
+      const rules = Object.values(sl.symbol_rules || {}).sort((a, b) => {
+        if (Boolean(b.ready) !== Boolean(a.ready)) return (b.ready ? 1 : 0) - (a.ready ? 1 : 0);
+        return Number(b.sample_size || 0) - Number(a.sample_size || 0);
+      });
+      const readyRules = rules.filter(r => Boolean(r.ready));
+      const lessons = Array.isArray(sl.lessons) ? sl.lessons : [];
+
+      const renderRuleRow = r => {
+        const paused = Boolean(r.auto_paused);
+        const badge = paused
+          ? `<span class="badge short" style="font-size:9.5px;margin-left:6px;">AUTO-PAUSED</span>`
+          : (r.ready
+            ? `<span class="badge long" style="font-size:9.5px;margin-left:6px;">LEARNED (${r.sample_size} TRADES)</span>`
+            : `<span class="badge status" style="font-size:9.5px;margin-left:6px;">${r.sample_size}/${r.min_required}</span>`);
+        const unpauseBtn = paused
+          ? `<button type="button" class="pill sm" style="margin-left:8px;" onclick="window.unpauseScalpSymbol('${escapeHtml(r.symbol)}')">Unpause</button>`
+          : "";
+        const adxVal = Number(r.min_adx_strong || 28);
+        const scoreVal = Number(r.min_scalp_score || 70);
+        const armR = Number(r.ratchet_arm_r || 1.35);
+        const lockR = Number(r.ratchet_lock_r || 0.90);
+        const net = Number(r.net_pnl_usd || 0);
+        const statsLine = r.sample_size > 0
+          ? `WR ${Number(r.win_rate_pct || 0).toFixed(1)}% · PF ${Number(r.profit_factor || 0).toFixed(2)} · ${net >= 0 ? "+" : "-"}$${Math.abs(net).toFixed(2)}`
+          : "";
+        const sub = (r.reasons || []).join(" · ");
+        return `
+          <div class="risk-row">
+            <div>
+              <strong>${escapeHtml(friendlySymbol(r.symbol))}</strong>${badge}
+              <div class="muted" style="font-size:11px;margin-top:2px;">${escapeHtml(sub)}</div>
+              ${statsLine ? `<div class="muted" style="font-size:10.5px;margin-top:2px;">${escapeHtml(statsLine)} · Score ≥ ${scoreVal} · Lock +${lockR.toFixed(2)}R</div>` : ""}
+            </div>
+            <div style="display:flex;align-items:center;">
+              <strong>ADX ≥ ${adxVal.toFixed(0)} · Ratchet +${armR.toFixed(2)}R → +${lockR.toFixed(2)}R</strong>${unpauseBtn}
+            </div>
+          </div>`;
+      };
+
+      const ovRulesWrap = document.getElementById("scalpOverviewRules");
+      if (ovRulesWrap) {
+        if (!readyRules.length) {
+          const topProg = rules.slice(0, 3).map(r => `${friendlySymbol(r.symbol)} (${r.sample_size}/${r.min_required})`).join(" · ");
+          ovRulesWrap.innerHTML = `<div class="mt5-empty-row">No instrument has reached ${sl.min_trades_per_symbol || 10} closed scalps yet.${topProg ? ` Closest: ${escapeHtml(topProg)}` : ""}</div>`;
+        } else {
+          const lessonBanner = lessons.length
+            ? `<div class="risk-row"><div><strong>Active Rule Adjustments</strong><div class="muted" style="font-size:11px;margin-top:2px;">${escapeHtml(lessons.join(" · "))}</div></div><span class="badge cyan">TUNED</span></div>`
+            : `<div class="risk-row"><div><strong>All ${readyRules.length} Mature Market(s) Healthy</strong><div class="muted" style="font-size:11px;margin-top:2px;">No penalties or pauses triggered — bot is keeping default ADX ≥ 28, Score ≥ 70, Ratchet +1.35R → +0.90R.</div></div><span class="badge long">HEALTHY</span></div>`;
+          ovRulesWrap.innerHTML = lessonBanner + readyRules.map(renderRuleRow).join("");
+        }
+      }
+
       const slWrap = document.getElementById("scalpLearnerList");
       if (slWrap) {
-        const sl = data.scalp_learning || {};
-        const rules = Object.values(sl.symbol_rules || {});
         if (!rules.length) {
           slWrap.innerHTML = `<div class="mt5-empty-row">Collecting Demo scalp trades — auto-pause, ADX/Score gate tuning &amp; MFE ratchet tuning activate per market at ${sl.min_trades_per_symbol || 10}+ closed scalps.</div>`;
         } else {
-          slWrap.innerHTML = rules.map(r => {
-            const paused = Boolean(r.auto_paused);
-            const badge = paused
-              ? `<span class="badge short" style="font-size:9.5px;margin-left:6px;">AUTO-PAUSED</span>`
-              : (r.ready ? `<span class="badge long" style="font-size:9.5px;margin-left:6px;">ACTIVE</span>` : `<span class="badge status" style="font-size:9.5px;margin-left:6px;">${r.sample_size}/${r.min_required}</span>`);
-            const unpauseBtn = paused
-              ? `<button type="button" class="pill sm" style="margin-left:8px;" onclick="window.unpauseScalpSymbol('${escapeHtml(r.symbol)}')">Unpause</button>`
-              : "";
-            const sub = (r.reasons || []).join(" · ");
-            return `
-              <div class="risk-row">
-                <div>
-                  <strong>${escapeHtml(friendlySymbol(r.symbol))}</strong>${badge}
-                  <div class="muted" style="font-size:11px;margin-top:2px;">${escapeHtml(sub)}</div>
-                </div>
-                <div style="display:flex;align-items:center;">
-                  <strong>ADX ${Number(r.min_adx_strong || 28).toFixed(0)} · Ratchet +${Number(r.ratchet_arm_r || 1.35).toFixed(2)}R</strong>${unpauseBtn}
-                </div>
-              </div>`;
-          }).join("");
+          const lessonBanner = lessons.length
+            ? `<div class="risk-row"><div><strong>Learned Adjustments (${lessons.length})</strong><div class="muted" style="font-size:11px;margin-top:2px;">${escapeHtml(lessons.join(" · "))}</div></div><span class="badge cyan">ACTIVE</span></div>`
+            : "";
+          slWrap.innerHTML = lessonBanner + rules.map(renderRuleRow).join("");
         }
       }
     } catch (e) {

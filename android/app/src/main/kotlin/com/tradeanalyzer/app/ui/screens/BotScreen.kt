@@ -542,6 +542,85 @@ private fun ScalpLabScreen(
             }
         }
 
+        // Isolated Scalp Self-Learner (shown on Overview for mature 10+ rules, and full list in Learner tab)
+        val sortedLearned = st.scalpLearnedRules.sortedWith(
+            compareByDescending<com.tradeanalyzer.app.data.ScalpLearnedRule> { it.ready }
+                .thenByDescending { it.sampleSize }
+        )
+        val readyLearned = sortedLearned.filter { it.ready }
+        if (scalpSubTab == 0) {
+            item {
+                Mt5SectionBar(
+                    title = "Learned Scalp Rules (${readyLearned.size} Active)",
+                    trailing = { Mt5TagPill(text = "AUTO-LEARNED", color = c.mt5Blue) },
+                )
+            }
+            if (readyLearned.isEmpty()) {
+                item {
+                    Text(
+                        text = "Collecting Demo scalps — rules activate per market once it reaches ${st.scalpLearningMinTrades}+ closed trades.",
+                        color = c.textMuted,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                    HorizontalDivider(color = c.border, thickness = 0.8.dp)
+                }
+            } else {
+                items(readyLearned, key = { "ov_lrn_${it.symbol}" }) { rule ->
+                    val netSign = if (rule.netPnlUsd >= 0.0) "+" else "-"
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = PlainEnglish.marketName(rule.symbol),
+                                    color = c.textPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Mt5TagPill(
+                                    text = if (rule.autoPaused) "AUTO-PAUSED" else "LEARNED (${rule.sampleSize})",
+                                    color = if (rule.autoPaused) c.mt5Red else c.mt5Green,
+                                )
+                            }
+                            Text(
+                                text = "ADX ≥ ${rule.minAdxStrong.toInt()} · +${"%.2f".format(rule.ratchetArmR)}R→+${"%.2f".format(rule.ratchetLockR)}R",
+                                color = c.textPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                        Text(
+                            text = "WR ${"%.1f".format(rule.winRatePct)}% · PF ${"%.2f".format(rule.profitFactor)} · $netSign$${"%.2f".format(abs(rule.netPnlUsd))} · Score ≥ ${rule.minScalpScore}",
+                            color = if (rule.netPnlUsd >= 0.0) c.mt5Green else c.mt5Red,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        if (rule.reasons.isNotEmpty()) {
+                            Text(
+                                text = rule.reasons.joinToString(" · "),
+                                color = c.textMuted,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = c.border, thickness = 0.8.dp)
+                }
+            }
+        }
+
         // Isolated Scalp Self-Learner (10+ Trade Sample)
         if (scalpSubTab == 2) {
             item {
@@ -551,7 +630,7 @@ private fun ScalpLabScreen(
                 )
             }
 
-            if (st.scalpLearnedRules.isEmpty()) {
+            if (sortedLearned.isEmpty()) {
                 item {
                     Text(
                         text = "Collecting Demo scalp sample — auto-pause, ADX/Score gate tuning & MFE ratchet tuning activate per market at ${st.scalpLearningMinTrades}+ closed scalps.",
@@ -562,7 +641,8 @@ private fun ScalpLabScreen(
                     HorizontalDivider(color = c.border, thickness = 1.dp)
                 }
             } else {
-                items(st.scalpLearnedRules, key = { "lrn_${it.symbol}" }) { rule ->
+                items(sortedLearned, key = { "lrn_${it.symbol}" }) { rule ->
+                    val netSign = if (rule.netPnlUsd >= 0.0) "+" else "-"
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -586,7 +666,7 @@ private fun ScalpLabScreen(
                                 )
                                 val pillTxt = when {
                                     rule.autoPaused -> "AUTO-PAUSED"
-                                    rule.ready -> "ACTIVE"
+                                    rule.ready -> "LEARNED (${rule.sampleSize})"
                                     else -> "${rule.sampleSize}/${rule.minRequired}"
                                 }
                                 val pillCol = when {
@@ -597,10 +677,18 @@ private fun ScalpLabScreen(
                                 Mt5TagPill(text = pillTxt, color = pillCol)
                             }
                             Text(
-                                text = "ADX ${rule.minAdxStrong.toInt()} · +${"%.2f".format(rule.ratchetArmR)}R",
+                                text = "ADX ≥ ${rule.minAdxStrong.toInt()} · +${"%.2f".format(rule.ratchetArmR)}R→+${"%.2f".format(rule.ratchetLockR)}R",
                                 color = c.textPrimary,
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                        if (rule.sampleSize > 0) {
+                            Text(
+                                text = "WR ${"%.1f".format(rule.winRatePct)}% · PF ${"%.2f".format(rule.profitFactor)} · $netSign$${"%.2f".format(abs(rule.netPnlUsd))} · Score ≥ ${rule.minScalpScore}",
+                                color = if (rule.netPnlUsd >= 0.0) c.mt5Green else c.mt5Red,
+                                fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace,
                             )
                         }
