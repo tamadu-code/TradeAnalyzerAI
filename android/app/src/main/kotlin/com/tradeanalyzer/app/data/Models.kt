@@ -491,6 +491,10 @@ data class ScalpStrengthRow(
     val m15Adx: Double?,
     val scalpReady: Boolean,
     val reason: String,
+    val h4Bias: String = "NEUTRAL",
+    val indicatorVerdict: String = "",
+    val htfGateOk: Boolean = true,
+    val htfGateReason: String? = null,
 )
 
 data class ScalpModeScorecard(

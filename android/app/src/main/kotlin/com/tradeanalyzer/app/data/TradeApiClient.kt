@@ -833,6 +833,10 @@ class TradeApiClient(
                 m15Adx = if (r.isNull("m15_adx")) null else r.optDouble("m15_adx"),
                 scalpReady = r.optBoolean("scalp_ready", false),
                 reason = r.optString("reason", ""),
+                h4Bias = r.optString("h4_bias", "NEUTRAL"),
+                indicatorVerdict = r.optString("indicator_verdict", ""),
+                htfGateOk = r.optBoolean("htf_gate_ok", true),
+                htfGateReason = if (r.isNull("htf_gate_reason")) null else r.optString("htf_gate_reason").ifBlank { null },
             )
         }
         val newsArr = j.optJSONArray("upcoming_news") ?: JSONArray()

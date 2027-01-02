@@ -459,8 +459,8 @@ private fun ScalpLabScreen(
         if (scalpSubTab == 1) {
             item {
                 Mt5SectionBar(
-                    title = "Instrument Strength Board (${st.strengthBoard.size.coerceAtLeast(9)} Synthetics)",
-                    trailing = { Mt5TagPill(text = "M15 ADX + H1", color = c.mt5Green) },
+                    title = "Instrument Strength Board (${st.strengthBoard.size.coerceAtLeast(9)} Markets)",
+                    trailing = { Mt5TagPill(text = "4H + 1H + IND", color = c.mt5Green) },
                 )
             }
 
@@ -475,6 +475,30 @@ private fun ScalpLabScreen(
                 }
             } else {
                 items(st.strengthBoard, key = { "str_${it.symbol}" }) { row ->
+                    val fullyReady = row.scalpReady && row.htfGateOk
+                    val statusLbl = when {
+                        fullyReady -> "SCALP READY"
+                        row.scalpReady -> "WAIT 4H/IND"
+                        else -> row.regime
+                    }
+                    val statusCol = if (fullyReady) c.mt5Green else c.textMuted
+                    val h4Up = row.h4Bias.uppercase()
+                    val h4Lbl = when (h4Up) {
+                        "LONG" -> "4H UP"
+                        "SHORT" -> "4H DOWN"
+                        else -> "4H FLAT"
+                    }
+                    val h4Col = when (h4Up) {
+                        "LONG" -> c.mt5Green
+                        "SHORT" -> c.mt5Red
+                        else -> c.textMuted
+                    }
+                    val indSuffix = if (row.indicatorVerdict.isNotBlank()) " · Ind: ${row.indicatorVerdict}" else ""
+                    val gateSuffix = if (row.scalpReady && !row.htfGateOk && !row.htfGateReason.isNullOrBlank()) {
+                        " · Blocked: ${row.htfGateReason}"
+                    } else {
+                        ""
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -487,7 +511,7 @@ private fun ScalpLabScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
@@ -496,21 +520,19 @@ private fun ScalpLabScreen(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
-                                Mt5TagPill(
-                                    text = if (row.scalpReady) "SCALP READY" else row.regime,
-                                    color = if (row.scalpReady) c.mt5Green else c.textMuted,
-                                )
+                                Mt5TagPill(text = statusLbl, color = statusCol)
+                                Mt5TagPill(text = h4Lbl, color = h4Col)
                             }
                             Text(
                                 text = "${row.score}/100 · ${row.direction}",
-                                color = if (row.scalpReady) c.mt5Green else c.textPrimary,
+                                color = if (fullyReady) c.mt5Green else c.textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace,
                             )
                         }
                         Text(
-                            text = row.reason,
+                            text = "${row.reason}$indSuffix$gateSuffix",
                             color = c.textMuted,
                             fontSize = 11.5.sp,
                         )

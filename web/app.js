@@ -335,6 +335,9 @@ function setView(viewName) {
   }
   if (viewName === "bot") {
     loadLearningReport();
+    if (activeWorkspace === "scalp" && typeof window.refreshScalpLab === "function") {
+      window.refreshScalpLab();
+    }
     if (allReports.length) renderSelectedReport();
   }
   if (viewName === "history" && allReports.length) {
@@ -2756,6 +2759,7 @@ async function init() {
       if (sbWrap) sbWrap.innerHTML = `<div class="mt5-empty-row">Scalp Lab status unavailable: ${escapeHtml(e.message)}</div>`;
     }
   }
+  window.refreshScalpLab = refreshScalpLab;
 
   const toggleFxScalpBtn = document.getElementById("btnToggleFxScalp");
   if (toggleFxScalpBtn) {
@@ -2977,6 +2981,7 @@ async function init() {
       document.querySelectorAll("#bpane-scalp .scalp-sec").forEach(p => {
         p.style.display = p.dataset.ssecPane === target ? "" : "none";
       });
+      if (!latestScalpStatus) refreshScalpLab();
     });
   });
 
@@ -4072,6 +4077,9 @@ async function init() {
     loadReports(),
   ]);
   renderState(state);
+  if (activeWorkspace === "scalp" && currentUser && currentUser.role === "owner") {
+    refreshScalpLab();
+  }
 
   const openRealModeConfirmModal = () => new Promise(resolve => {
     const modal = document.getElementById("realModeConfirmModal");
